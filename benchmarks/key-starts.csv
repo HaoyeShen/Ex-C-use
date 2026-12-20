@@ -1,0 +1,33 @@
+client,rate_hz,batch,first_key_ms,total_ms
+Codex API Key,60,1,54.28,1016.75
+Codex API Key,60,2,2.66,989.43
+Codex API Key,60,3,3.76,990.31
+Codex API Key,60,4,5.32,989.21
+Codex API Key,60,5,3.05,989.95
+Codex API Key,60,6,3.75,988.59
+Codex,60,1,5.05,988.83
+Codex,60,2,6.18,988.46
+Codex,60,3,5.09,988.74
+Codex,60,4,5.53,990.42
+Codex,60,5,5.42,989.06
+Codex,60,6,4.25,989.1
+Codex API Key,120,1,56.01,529.51
+Codex API Key,120,2,6.68,496.48
+Codex API Key,120,3,7.23,495.97
+Codex API Key,120,4,5.57,497.07
+Codex API Key,120,5,5.0,498.4
+Codex API Key,120,6,5.56,495.91
+Codex API Key,120,7,5.76,496.08
+Codex API Key,120,8,5.87,496.4
+Codex API Key,120,9,5.2,496.58
+Codex API Key,120,10,4.26,496.51
+Codex,120,1,3.13,496.57
+Codex,120,2,3.52,496.7
+Codex,120,3,5.52,495.8
+Codex,120,4,4.41,497.24
+Codex,120,5,3.8,496.91
+Codex,120,6,5.69,498.39
+Codex,120,7,4.31,496.92
+Codex,120,8,4.53,497.14
+Codex,120,9,4.42,495.99
+Codex,120,10,5.1,497.65

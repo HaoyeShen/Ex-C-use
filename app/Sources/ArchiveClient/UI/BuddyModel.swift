@@ -1,0 +1,591 @@
+import AppKit
+import Combine
+import ArchiveCore
+import QuartzCore
+import SwiftUI
+
+/// State of the companion and everything around it (label pill, bubble,
+/// confirmation pill, ink). Positions are Quartz global points. Advanced at
+/// the display refresh rate by `OverlayController`; views read `pose` and the published fields.
+public final class BuddyModel: ObservableObject {
+    public struct Pose: Equatable {
+        public var tip: CGPoint = .zero
+        public var tilt: Double = 0
+        public var scale: Double = 1
+        public var breath: Double = 0  // 0...1
+        public var trail = MotionTrail.Stroke()
+        public var shake: CGFloat = 0
+        public var time: Double = 0
+    }
+
+    public struct Bubble: Equatable {
+        public enum Style: Equatable { case transcript, say }
+        public var text: String
+        public var style: Style
+        public var start: Double
+        /// Characters visible at `time` (type-on 22 ms per char, capped 0.9 s).
+        public func visible(at time: Double) -> Int {
+            guard style == .say else { return text.count }
+            let per = min(0.022, 0.9 / Double(max(1, text.count)))
+            return min(text.count, max(0, Int((time - start) / per)))
+        }
+        public func expired(at time: Double) -> Bool {
+            guard style == .say else { return false }
+            let typed = min(0.9, 0.022 * Double(text.count))
+            let words = Double(text.split(separator: " ").count)
+            return time > start + typed + 3 + 0.04 * words + Theme.Duration.slow
+        }
+        public func opacity(at time: Double) -> Double {
+            guard style == .say else { return 1 }
+            let typed = min(0.9, 0.022 * Double(text.count))
+            let words = Double(text.split(separator: " ").count)
+            let fadeStart = start + typed + 3 + 0.04 * words
+            return time < fadeStart ? 1 : max(0, 1 - (time - fadeStart) / Theme.Duration.slow)
+        }
+    }
+
+    public struct Confirm: Equatable {
+        public var id: String
+        public var summary: String
+        public var total: Double
+        public var start: Double
+        public var pausedFor: Double = 0
+        public var hoverStart: Double?
+        public func remaining(at time: Double) -> Double {
+            let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
+            return max(0, total - (time - start - paused))
+        }
+    }
+
+    /// A drawing on the overlay. Shapes: circle, rect (inspect), highlight,
+    /// arrow (from `rect.origin` to `end`), label (a bubble next to `rect`),
+    /// text. Fades out over its last `fade` seconds.
+    public struct Ink: Identifiable, Equatable {
+        public var id = UUID()
+        public var shape: String
+        public var rect: CGRect  // global points
+        public var color: Color
+        public var until: Double
+        public var text: String?
+        /// Arrow head, global points.
+        public var end: CGPoint?
+        /// Draw only inside these rects (the target app's windows, global
+        /// points); nil draws anywhere.
+        public var clip: [CGRect]?
+        public var fade: Double = 0.8
+
+        public func opacity(at t: Double) -> Double {
+            guard fade > 0 else { return t < until ? 1 : 0 }
+            return max(0, min(1, (until - t) / fade))
+        }
+    }
+
+    /// How long Guide ink and points stay up (seconds), fading at the end.
+    public static let guideInkSeconds = 6.0
+
+    @Published public var state: BuddyState = .idle
+    @Published public var labelText: String = ""
+    @Published public private(set) var pose = Pose()
+    @Published public var bubble: Bubble?
+    @Published public var confirm: Confirm?
+    @Published public var micLevel: Double = 0
+    @Published public var ink: [Ink] = []
+    @Published public var visible = true { didSet { if !visible { clearEffects() } } }
+    @Published public var skin: PointerSkin = .azure { didSet { if skin != oldValue { clearEffects() } } }
+    @Published public var sparkLevel: SparkLevel = .full { didSet { if sparkLevel == .off { clearEffects() } } }
+    public var manualSparks = false
+    @Published public var showTrail = true {
+        didSet { if !showTrail { history.reset(); pose.trail = .init() } }
+    }
+    private var history=MotionTrail()
+    var pointerDisplay: CGRect?
+    var pillDisplay: CGPoint?
+    private(set) var sparks: [ClickSpark] = []
+    private var sparkSerial = 0
+    static let sparkLimit = 6
+    @Published public private(set) var burstStart: Double?
+    @Published public private(set) var ripple: (point: CGPoint, time: Double)? {
+        didSet {}
+    }
+
+    @Published public var followPointer = false
+    // Flights and microphone levels are plain properties. A parked display
+    // link also needs to wake for those, even before the first pose changes.
+    var requestFrame: (() -> Void)?
+    static var parkingSpot: CGPoint {
+        let s = CGDisplayBounds(CGMainDisplayID())
+        return CGPoint(x:s.maxX-96,y:s.minY+88)
+    }
+    private var lastShown = -Double.infinity
+    private var activityUntil = -Double.infinity
+    private enum PointerActivity { case transient, executing, ended }
+    @Published private var pointerActivity: PointerActivity = .transient
+    private var beforePreview: CGPoint?
+
+    func beginExecution() {
+        pointerActivity = .executing
+    }
+
+    func endExecution() {
+        // Finish at the last real target even when the result arrives before
+        // its animation lands. A withdrawn safety preview is never a target.
+        let tip = beforePreview ?? tracePath?.points.last ?? flight?.end ?? pose.tip
+        beforePreview = nil
+        previewing = false
+        flight = nil
+        tracePath = nil
+        holdUntil = nil
+        velocity = .zero
+        lastShown = -.infinity
+        activityUntil = -.infinity
+        pointerActivity = .ended
+        clearEffects()
+        pose = Pose(tip: tip, time: pose.time)
+    }
+
+    var displayOpacity: Double {
+        if pointerActivity == .executing || confirm != nil { return 1 }
+        if pointerActivity == .ended { return 0 }
+        if followPointer || state != .idle || bubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
+            || holdUntil != nil || pose.time < activityUntil { return 1 }
+        if Theme.Motion.reduce { return 0 }
+        return max(0,min(1,1-(pose.time-lastShown)/0.2))
+    }
+    // When parked the model need not wake SwiftUI every 16 ms.
+    var canRest: Bool {
+        (!followPointer || pointerActivity != .transient) && state == .idle &&
+        bubble == nil && confirm == nil && flight == nil && !previewing &&
+        holdUntil == nil && tracePath == nil && ink.isEmpty && sparks.isEmpty && ripple == nil &&
+        burstStart == nil && landing.isEmpty && rawLevel == 0 && micLevel < 0.01 &&
+        (displayOpacity == 0 || (pointerActivity == .executing && pose.trail.points.isEmpty))
+    }
+    /// Global frame of the visible pill (for click routing), set by the view.
+    public var pillRect: CGRect?
+    public var onStop: (() -> Void)?
+    public var onConfirm: ((String, Bool) -> Void)?
+
+    var flight: Flight?
+    var landing: [(Double, () -> Void)] = []
+    var velocity = CGPoint.zero
+    var lastAdvance: Double = 0
+    var lastStateChange: Double = 0
+    var errorStart: Double?
+    var stateReset: Double?
+    var rawLevel: Double = 0
+
+    public init() {
+        pose.tip = Self.parkingSpot
+    }
+
+    func rehome() {
+        history.reset()
+        flight = nil
+        velocity = .zero
+        var p = Pose()
+        p.tip = Self.parkingSpot
+        p.time = pose.time
+        pose = p
+    }
+
+    public static var now: Double { CACurrentMediaTime() }
+
+    // MARK: - Commands from the session
+
+    public func setLabel(_ label: String, detail: String? = nil) {
+        let s = BuddyState(label: label)
+        set(state: s, text: s == .working ? String((detail ?? label).prefix(28)) : (s == .idle ? "" : label))
+    }
+
+    public func set(state s: BuddyState, text: String? = nil) {
+        let changed = s != state
+        state = s
+        labelText = text ?? s.word
+        if changed {
+            lastStateChange = Self.now
+            Announcer.shared.announce("Ex C-use is \(labelText.isEmpty ? "idle" : labelText)")
+        }
+        errorStart = s == .error ? Self.now : nil
+        if s == .done { burstStart = Self.now }
+        stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
+        if s != .waiting, let c = confirm {
+            // Never drop a pending confirmation silently: the brain is blocked
+            // on the reply. Leaving the waiting state answers no.
+            confirm = nil
+            cancelPreview()  // the previewed line will not run
+            onConfirm?(c.id, false)
+        }
+    }
+
+    /// A few plain words on the pill: 40 characters at most, never cut mid-word.
+    public func showError(_ text: String) { set(state: .error, text: CompanionNotice.fit(text)) }
+
+    public func say(_ text: String) { bubble = Bubble(text: text, style: .say, start: Self.now) }
+    public func transcript(_ text: String) { bubble = Bubble(text: text, style: .transcript, start: Self.now) }
+
+    /// Who answered the confirmation pill; logged with every approval.
+    public enum ConfirmSource: String, Sendable {
+        case click, key
+        case accessibility = "accessibility action"
+        case program  // Ex C-use itself: a time-out, a state change, a demo
+    }
+
+    /// No approval counts in the first `approveSettle` seconds of a pill: an
+    /// input already on its way (a Return from the agent's typed line, a
+    /// click near where the pill appears) cannot press it.
+    public static let approveSettle = 0.5
+    var clock: () -> Double = { BuddyModel.now }
+    /// Why the input being handled now cannot be the user's (it was posted
+    /// by Ex C-use, or the executor is acting), or nil.
+    var injectedReason: () -> String? = { BuddyModel.liveInjectedReason() }
+    /// Local log lines (approvals and ignored approvals, with their source).
+    public var onLog: ((String) -> Void)?
+
+    static func liveInjectedReason() -> String? {
+        if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
+            return "the event was posted by Ex C-use"
+        }
+        return InjectedInput.shared.posting ? "Ex C-use was posting input" : nil
+    }
+
+    /// Why this approval does not count, or nil.
+    static func approvalRefusal(sinceShown: Double, injected: String?) -> String? {
+        if sinceShown < approveSettle { return "it came less than \(approveSettle) s after the pill appeared" }
+        return injected
+    }
+
+    public func requestConfirm(id: String, summary: String, countdown: Double) {
+        confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
+        set(state: .waiting, text: "Waiting for you")
+        Announcer.shared.announce("Ex C-use 请求 \(summary)，将在 \(Int(countdown)) 秒内超时", high: true)
+    }
+
+    /// A "no" always counts. A "yes" counts only from the user: never in the
+    /// first `approveSettle` seconds, never from input Ex C-use posted.
+    public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
+        guard let c = confirm else { return }
+        if approved {
+            if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
+                onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
+                return
+            }
+            onLog?("confirmation \(c.id) approved (\(source.rawValue))")
+        }
+        confirm = nil
+        if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
+        onConfirm?(c.id, approved)
+        set(state: approved ? .working : .idle)
+    }
+
+    public func hoverConfirm(_ inside: Bool) {
+        guard var c = confirm else { return }
+        let t = Self.now
+        if inside, c.hoverStart == nil { c.hoverStart = t }
+        if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
+        confirm = c
+    }
+
+    public func setMicLevel(_ level: Double) {
+        rawLevel = min(1, max(0, level))
+        if rawLevel > 0 { requestFrame?() }
+    }
+
+    public func draw(_ i: Ink) {
+        ink.append(i)
+        if ink.count > 24 { ink.removeFirst(ink.count - 24) }
+    }
+
+    /// `clear`, and Esc: every drawing goes at once.
+    public func clearInk() {
+        if !ink.isEmpty { ink.removeAll() }
+        holdUntil = nil
+        tracePath = nil
+        clearEffects()
+    }
+
+    /// While set and in the future, the companion stays where it landed
+    /// instead of following the pointer (a Guide point).
+    public private(set) var holdUntil: Double?
+
+    /// Guide: fly to a target and stay there for `hold` seconds. The user's
+    /// real pointer never moves: only the overlay does.
+    public func point(to target: CGPoint, hold: Double = BuddyModel.guideInkSeconds) {
+        fly(to: target, rippleOnLanding: false)
+        holdUntil = Self.now + hold + (flight?.duration ?? 0)
+    }
+
+    /// The current flight (or where it parked) is a gate preview: nothing was
+    /// clicked, so it lands with no ripple and `cancelPreview` takes it back.
+    public private(set) var previewing = false
+    /// Whether the current flight ends with a click ripple.
+    var flightRipples = true
+
+    /// The gate is deciding a line that acts at `target`: fly there now, as
+    /// feedback only. No ripple on landing; the line itself, if it comes,
+    /// flies again with the normal `fly(to:)`.
+    public func preview(to target: CGPoint) {
+        let prior = beforePreview ?? flight?.end ?? pose.tip
+        fly(to: target, rippleOnLanding: false, action:true)
+        beforePreview = prior
+        previewing = true
+    }
+
+    /// The previewed line will not run (blocked, declined, timed out, stopped,
+    /// or dropped by the brain): end the flight and go back to the pointer,
+    /// instead of staying parked on a target nothing acts on. No ripple.
+    public func cancelPreview(pointer: CGPoint = Displays.pointer) {
+        guard previewing else { return }
+        previewing = false
+        holdUntil = nil
+        let prior = beforePreview
+        beforePreview = nil
+        guard followPointer && pointerActivity == .transient else {
+            flight = nil
+            velocity = .zero
+            flightRipples = false
+            lastShown = -.infinity
+            activityUntil = -.infinity
+            var parked = Pose()
+            parked.time = pose.time
+            parked.tip = pointerActivity == .executing ? prior ?? pose.tip : Self.parkingSpot
+            history.reset()
+            pose = parked
+            return
+        }
+        let home = PointerMotion.home(pointer,display:pointerDisplay)
+        var p = pose
+        p.trail = .init()
+        p.tilt = 0
+        p.scale = 1
+        if Theme.Motion.reduce {
+            p.tip = home
+            flight = nil
+        } else {
+            flight = Flight.plan(from: p.tip, to: home, at: Self.now)
+        }
+        pose = p
+        flightRipples = false
+    }
+
+    /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
+    public func fly(to target: CGPoint, rippleOnLanding: Bool = true, action:Bool = false, then: (() -> Void)? = nil) {
+        requestFrame?()
+        beforePreview = nil
+        if pointerActivity == .ended { pointerActivity = .transient }
+        let t = Self.now
+        holdUntil = nil
+        activityUntil = t + 0.6
+        let samePreview = flight?.end == target && (!rippleOnLanding || previewing)
+        previewing = false
+        flightRipples = rippleOnLanding
+        velocity = .zero
+        // Approval can arrive mid-flight. Do not brake and accelerate again.
+        if samePreview && then == nil { return }
+        if !rippleOnLanding && then == nil && hypot(pose.tip.x-target.x,pose.tip.y-target.y)<0.8 {
+            flight = nil
+            pose.tip = target
+            pose.trail = .init()
+            pose.tilt = 0
+            pose.scale = 1
+            return
+        }
+        if Theme.Motion.reduce {
+            pose.tip = target
+            flight = nil
+            if let then { landing.append((t + 0.15, then)) }
+            return
+        }
+        flight = action ? Flight.action(from:pose.tip,to:target,at:t) : Flight.plan(from:pose.tip,to:target,at:t)
+        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
+    }
+
+    /// Ink: fly to the start of `points`, then move along them for `duration`
+    /// seconds, like a hand holding the pen. Returns when the ink starts
+    /// (seconds from now). Reduce Motion: no flight, no trace, 0.
+    @discardableResult
+    public func trace(_ points: [CGPoint], duration: Double) -> Double {
+        guard let first = points.first, !Theme.Motion.reduce else { return 0 }
+        fly(to: first, rippleOnLanding: false)
+        let t = Self.now
+        let begin = (flight.map { $0.startTime + $0.duration } ?? t) + 0.05
+        tracePath = (points, begin, duration)
+        holdUntil = begin + duration + 1.5
+        return begin - t
+    }
+
+    var tracePath: (points: [CGPoint], start: Double, duration: Double)?
+
+    /// For previews that need to wait until the pointer reaches its target.
+    @MainActor public func flyAndLand(to target: CGPoint) async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            self.fly(to: target) { c.resume() }
+        }
+    }
+
+    func clearEffects() {
+        history.reset()
+        if !pose.trail.points.isEmpty {pose.trail = .init()}
+        sparks.removeAll(keepingCapacity: true)
+        if ripple != nil { ripple = nil }
+    }
+
+    public func clickRipple(at p: CGPoint) { pulse(at:p, time:Self.now) }
+
+    func pulse(at p: CGPoint, time: Double, simulation: Bool = false, count: Int = 1) {
+        guard visible, sparkLevel != .off, p.x.isFinite, p.y.isFinite else { return }
+        ripple = (p,time)
+        for index in 0..<max(1,min(3,count)) {
+            sparkSerial &+= 1
+            sparks.append(ClickSpark(id:sparkSerial,point:p,time:time+0.105*Double(index),simulation:simulation))
+        }
+        if sparks.count > Self.sparkLimit { sparks.removeFirst(sparks.count-Self.sparkLimit) }
+    }
+
+    func manualClick(at p: CGPoint) {
+        guard manualSparks else { return }
+        clickRipple(at:p)
+    }
+
+    // A successful executor result, including a distinct hollow dry-run
+    // marker. Movement, scrolling and safety previews cannot fake a click.
+    func didExecute(_ command: Command, result: ExecOutcome) {
+        guard result.ok, let p = result.cursor else { return }
+        let count: Int
+        switch command {
+        case .click(_,_,_,let n): count = n
+        case .double: count = 2
+        case .pressElement: count = 1
+        default: return
+        }
+        pulse(at:p, time:Self.now, simulation:result.via == "dry-run", count:count)
+    }
+
+    /// Only the executor may feed streamed motion. Re-starting an easing
+    /// curve for every move would leave the tip stranded during a 60 Hz drag.
+    func postedMotion(_ point:CGPoint, at now:Double, began:Bool=false) {
+        guard point.x.isFinite,point.y.isFinite else {return}
+        beforePreview = nil
+        if pointerActivity == .ended { pointerActivity = .transient }
+        requestFrame?()
+        activityUntil=now+0.48
+        holdUntil=nil
+        previewing=false
+        flightRipples=false
+        flight=nil
+        tracePath=nil
+        if began {history.reset()}
+        var p=pose
+        p.tip=point
+        p.tilt=0
+        p.scale=1
+        if visible && showTrail && !Theme.Motion.reduce {
+            history.record(point,at:now)
+            p.trail=history.stroke(at:now)
+        } else {p.trail = .init()}
+        pose=p
+    }
+
+    // MARK: - Frame step
+
+    public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
+        // A timed-out confirmation can update the pose synchronously. Resolve
+        // it before taking the frame snapshot, or this step overwrites the park.
+        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }
+        let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
+        lastAdvance = t
+        var p = pose
+        p.time = t
+        // mic level: 40 ms attack, 180 ms release
+        let tau = rawLevel > micLevel ? 0.04 : 0.18
+        let lv = micLevel + (rawLevel - micLevel) * (1 - exp(-dt / tau))
+        if abs(lv - micLevel) > 0.002 { micLevel = lv }
+        else if rawLevel == 0 && micLevel != 0 { micLevel = 0 }
+
+        let tracing=tracePath != nil || flight != nil
+        if tracing && visible && showTrail && !Theme.Motion.reduce && history.samples.isEmpty {
+            history.record(p.tip,at:max(0,t-dt))
+        }
+        if let tr = tracePath, t >= tr.start, flight.map({ $0.finished(at: t) }) ?? true {
+            flight = nil  // landed on the pen's start
+            let done = t >= tr.start + tr.duration
+            p.tip = (done ? tr.points.last : Polyline.point(tr.points, at: (t - tr.start) / max(tr.duration, 0.01))) ?? p.tip
+            p.trail = .init()
+            p.tilt = 0
+            p.scale = 1
+            if done { tracePath = nil }
+        } else if let f = flight {
+            let pz = f.pose(at: t)
+            p.tip = pz.point
+            p.tilt = pz.tilt
+            p.scale = pz.scale
+            if f.finished(at: t) {
+                flight = nil
+                activityUntil = t + 0.42
+                p.trail = .init()
+                p.tilt = 0
+                p.scale = 1
+                if flightRipples { pulse(at:f.end,time:t) }
+            }
+        } else if pointerActivity == .transient && followPointer && state != .working && state != .waiting && !previewing && !(holdUntil.map { t < $0 } ?? false) {
+            // Stop should wait for the user's pointer instead of running away.
+            let nearPill = pillRect?.insetBy(dx:-24,dy:-30).contains(pointer) ?? false
+            if nearPill && state != .idle {
+                velocity = .zero
+            } else {
+                let target = PointerMotion.home(pointer,display:pointerDisplay)
+                p.tip = PointerMotion.follow(from:p.tip,velocity:&velocity,to:target,dt:dt,
+                                             speed:Theme.Buddy.speed.factor,reduce:Theme.Motion.reduce)
+            }
+            p.trail = .init()
+        }
+        if visible && showTrail && !Theme.Motion.reduce {
+            if tracing {history.record(p.tip,at:t)}
+            p.trail=history.stroke(at:t)
+            if let last=history.samples.last, t-last.time > MotionTrail.lifetime {history.reset()}
+        } else {
+            history.reset()
+            p.trail = .init()
+        }
+        // landing callbacks
+        if !landing.isEmpty {
+            let due = landing.filter { $0.0 <= t }
+            landing.removeAll { $0.0 <= t }
+            due.forEach { $0.1() }
+        }
+        // idle breathing 2 s after the last state change
+        if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
+            p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
+        } else {
+            p.breath = 0
+        }
+        // error shake: 3 cycles, 6 pt, 0.4 s
+        if let e = errorStart, t - e < 0.4, !Theme.Motion.reduce {
+            p.shake = 6 * sin((t - e) / 0.4 * 3 * 2 * .pi) * (1 - (t - e) / 0.4)
+        } else {
+            p.shake = 0
+        }
+        if let r = stateReset, t > r { stateReset = nil; set(state: .idle, text: "") }
+        if let b = bubble, b.expired(at: t) { bubble = nil }
+        if ink.contains(where: { $0.until < t }) { ink.removeAll { $0.until < t } }
+        if let h = holdUntil, t >= h { holdUntil = nil; velocity = .zero }
+        if let r = ripple, t - r.time > 0.6 { ripple = nil }
+        if !sparks.isEmpty { sparks.removeAll { t >= $0.time + ClickSpark.duration } }
+        if let b = burstStart, t - b > 0.7 { burstStart = nil }
+        if state != .idle || bubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
+            || holdUntil != nil || t < activityUntil { lastShown = t }
+        pose = p
+    }
+}
+
+/// VoiceOver announcements, throttled to one per 1.5 s (high priority skips the throttle).
+public final class Announcer {
+    public static let shared = Announcer()
+    var last: Double = 0
+    public func announce(_ text: String, high: Bool = false) {
+        let t = CACurrentMediaTime()
+        guard high || t - last > 1.5 else { return }
+        last = t
+        let priority: NSAccessibilityPriorityLevel = high ? .high : .medium
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: text, .priority: priority.rawValue])
+    }
+}

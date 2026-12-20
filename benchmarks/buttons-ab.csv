@@ -1,0 +1,13 @@
+build,kind,attempts,observed,disabled_callback,disabled_refused,unbound_events
+0.3.0,standard,20,20,0,0,0
+0.3.0,custom,20,0,0,0,40
+0.3.0,nested,20,0,0,0,40
+0.3.0,pixel,20,0,0,0,40
+0.3.0,panel,20,0,0,0,40
+0.3.0,disabled,20,0,20,0,0
+1.0,standard,20,20,0,0,0
+1.0,custom,20,20,0,0,0
+1.0,nested,20,20,0,0,0
+1.0,pixel,20,20,0,0,0
+1.0,panel,20,20,0,0,0
+1.0,disabled,20,0,0,20,0

@@ -1,0 +1,61 @@
+client,sample,kind,action_ms,frame_ms,correct
+Codex API Key,1,standard,3.197193,127.033949,1
+Codex API Key,2,custom,8.648157,32.823086,1
+Codex API Key,3,nested,9.689808,37.293911,1
+Codex API Key,4,pixel,24.708986,53.373098,1
+Codex API Key,5,panel,28.868914,54.985046,1
+Codex API Key,6,standard,4.917145,119.518995,1
+Codex API Key,7,custom,7.550955,32.397985,1
+Codex API Key,8,nested,8.051157,32.818079,1
+Codex API Key,9,pixel,27.692795,54.480791,1
+Codex API Key,10,panel,26.737213,52.481174,1
+Codex API Key,11,standard,6.821871,124.192953,1
+Codex API Key,12,custom,6.860018,32.490015,1
+Codex API Key,13,nested,8.028984,32.634735,1
+Codex API Key,14,pixel,25.143862,54.307938,1
+Codex API Key,15,panel,26.252985,52.048922,1
+Codex API Key,16,standard,7.13706,138.679028,1
+Codex API Key,17,custom,10.819197,35.271168,1
+Codex API Key,18,nested,7.642984,32.098055,1
+Codex API Key,19,pixel,28.202057,54.474115,1
+Codex API Key,20,panel,27.324915,52.231789,1
+Codex API Key,21,standard,7.840157,138.249874,1
+Codex API Key,22,custom,11.345148,32.832146,1
+Codex API Key,23,nested,10.137081,35.206795,1
+Codex API Key,24,pixel,28.16987,49.452066,1
+Codex API Key,25,panel,27.95887,57.706118,1
+Codex API Key,26,standard,7.223845,136.474848,1
+Codex API Key,27,custom,4.118919,34.235716,1
+Codex API Key,28,nested,10.049105,32.271862,1
+Codex API Key,29,pixel,30.702829,51.954985,1
+Codex API Key,30,panel,28.035879,55.220127,1
+Codex,1,standard,3.342867,119.487047,1
+Codex,2,custom,4.759312,18.723249,1
+Codex,3,nested,10.407686,32.745838,1
+Codex,4,pixel,30.249834,51.179886,1
+Codex,5,panel,27.954817,49.017906,1
+Codex,6,standard,8.061171,121.95611,1
+Codex,7,custom,9.986877,35.217047,1
+Codex,8,nested,7.657051,32.623291,1
+Codex,9,pixel,27.740002,57.724953,1
+Codex,10,panel,27.556896,49.48473,1
+Codex,11,standard,7.045746,123.986006,1
+Codex,12,custom,7.050753,32.890797,1
+Codex,13,nested,7.291079,36.43012,1
+Codex,14,pixel,27.037859,49.749851,1
+Codex,15,panel,26.767969,53.069115,1
+Codex,16,standard,6.951094,137.395382,1
+Codex,17,custom,10.751009,32.681942,1
+Codex,18,nested,10.583162,35.209894,1
+Codex,19,pixel,27.682066,52.191019,1
+Codex,20,panel,24.719954,51.628113,1
+Codex,21,standard,4.458189,137.007236,1
+Codex,22,custom,5.798101,36.25989,1
+Codex,23,nested,5.378962,35.392046,1
+Codex,24,pixel,27.981997,49.643993,1
+Codex,25,panel,27.618885,49.830914,1
+Codex,26,standard,6.778955,125.333071,1
+Codex,27,custom,5.663157,31.165123,1
+Codex,28,nested,7.340193,32.25112,1
+Codex,29,pixel,27.455091,54.188013,1
+Codex,30,panel,26.648045,52.446842,1

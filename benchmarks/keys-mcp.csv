@@ -1,0 +1,37 @@
+client,run,sample,single_ms,eight_key_batch_ms
+Codex API Key,timed,1,5.656958,9.150982
+Codex API Key,timed,2,7.716179,9.804964
+Codex API Key,timed,3,6.041765,9.741068
+Codex API Key,timed,4,6.236076,9.217024
+Codex API Key,timed,5,6.780863,9.16791
+Codex API Key,timed,6,6.89888,8.935928
+Codex,timed,1,3.381252,8.569002
+Codex,timed,2,6.019592,7.90596
+Codex,timed,3,7.012844,8.820772
+Codex,timed,4,6.403208,8.526087
+Codex,timed,5,5.442142,8.099079
+Codex,timed,6,4.931211,8.917093
+Codex API Key,cancel,1,57.18112,11.587143
+Codex API Key,cancel,2,7.388115,9.366035
+Codex API Key,cancel,3,7.361889,8.790016
+Codex API Key,cancel,4,7.371902,8.836746
+Codex API Key,cancel,5,7.58481,8.841991
+Codex API Key,cancel,6,6.721973,8.857012
+Codex API Key,cancel,7,8.797169,8.97789
+Codex API Key,cancel,8,7.384062,11.540174
+Codex API Key,cancel,9,7.366896,8.30698
+Codex API Key,cancel,10,7.500172,9.474039
+Codex API Key,cancel,11,7.994175,9.134054
+Codex API Key,cancel,12,5.843878,9.059906
+Codex,cancel,1,4.858971,8.616924
+Codex,cancel,2,6.124973,7.824898
+Codex,cancel,3,7.714272,7.678032
+Codex,cancel,4,5.771875,7.903814
+Codex,cancel,5,6.771088,8.12912
+Codex,cancel,6,7.038832,7.261276
+Codex,cancel,7,5.973339,7.821083
+Codex,cancel,8,7.138014,7.623196
+Codex,cancel,9,7.771015,8.268118
+Codex,cancel,10,6.234169,7.609844
+Codex,cancel,11,7.239103,7.496834
+Codex,cancel,12,7.855177,8.250713

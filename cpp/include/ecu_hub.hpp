@@ -1,0 +1,239 @@
+#pragma once
+
+#include "ecu_json.hpp"
+#include "ecu_live.hpp"
+#include "ecu_notes.hpp"
+#include "ecu_planner.hpp"
+#include "ecu_point.hpp"
+#include "ecu_safety.hpp"
+#include "ecu_speech.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <future>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace ecu::hub {
+
+struct HubConfig {
+    std::string host = "127.0.0.1";
+    int port = 18765;
+    std::string socket_path;    // if empty, ~/.ex-c-use/control-<port>.sock
+    std::string owner_token;    // optional owner HMAC secret
+    std::string ready_file;     // optional startup notification file
+    bool drive_allowed = false;
+    std::string provider = "archive-external:external";
+    std::string stt;
+    std::string stt_language;
+};
+
+struct FrameEntry {
+    uint64_t seq = 0;
+    double captured = -1;
+    int width = 0;
+    int height = 0;
+    std::string display;
+    int64_t hold_generation = 0;
+    std::string jpeg_b64;
+    std::string raw_jpeg;
+    bool captured_after(double earliest) const {
+        return earliest < 0 || (width > 0 && height > 0 && captured >= earliest);
+    }
+};
+
+/// Owner-only local WebSocket + Unix Domain Socket Hub written in C++20.
+/// Drop-in wire-compatible replacement for the local Python Hub in control path.
+class Hub {
+public:
+    explicit Hub(HubConfig cfg);
+    ~Hub();
+
+    Hub(const Hub&) = delete;
+    Hub& operator=(const Hub&) = delete;
+
+    /// Binds WebSocket TCP and Unix Domain Socket listeners and starts accepting.
+    bool start(std::string* error_out = nullptr);
+
+    /// Stops listeners, closes active sessions, and joins worker threads.
+    void stop();
+
+    int bound_port() const { return bound_port_.load(); }
+    const std::string& socket_path() const { return socket_path_; }
+    bool is_running() const { return running_.load(); }
+
+private:
+    struct PendingReply {
+        bool ready = false;
+        bool cancelled = false;
+        int64_t hold_generation = 0;
+        std::string input_mode;
+        ecu::json::Value value;
+    };
+
+    struct Session {
+        int ws_fd = -1;
+        std::mutex write_mu;
+        std::string session_id;
+        std::string mode = "background";
+        std::string configured_mode;
+        // Negotiated once. A tool cannot turn a fixed session into an automatic one.
+        bool automatic_input = false;
+        std::string last_input = "background";
+        std::string drive_channel;
+        std::string status = "Listening";
+        bool owner = false;
+        std::string owner_proof;
+        bool drive_consent = false;
+        bool confirmations = true;
+        std::string capture_mode = "screen";
+        std::string platform = "macos";
+        std::set<std::string> capabilities;
+        std::string target_app;
+        std::string frames_held;
+        bool awaiting_fresh_frame = false;
+        std::optional<uint32_t> last_frame_seq;
+        int64_t hold_generation = 0;
+        int64_t stop_generation = 0;
+        bool action_busy = false;
+        std::set<std::string> reported_held;
+        std::string ax_focus_title;
+        std::string last_native_table;
+        uint64_t last_native_table_seq = 0;
+        int64_t last_native_hold_gen = -1;
+        std::string last_native_display;
+        ecu::safety::SafetyGate safety;
+        int64_t turn_counter = 0;
+        int64_t next_task_id = 1;
+        std::vector<ecu::json::Value> tasks;
+        // A stopped task never borrows the cancellation flag of its successor.
+        std::shared_ptr<std::atomic_bool> task_cancel = std::make_shared<std::atomic_bool>(false);
+        std::string pcm;
+        bool audio_overflow = false;
+        std::shared_ptr<std::atomic_bool> transcription;
+        std::string memory_context;
+        std::unique_ptr<ecu::live::LiveController> live;
+        std::atomic<bool> alive{true};
+
+        // Serialize start/stop and their events, never long-running inference or waits.
+        // Take this before state_mu whenever both locks are needed.
+        std::recursive_mutex transition_mu;
+        std::mutex state_mu;
+        std::condition_variable state_cv;
+        std::deque<FrameEntry> ring;  // newest at back(), max 8 frames
+        std::map<uint64_t, std::pair<int, int>> meta_dims;  // seq -> (w, h)
+        std::map<uint64_t, std::string> meta_display;       // seq -> display json
+        std::map<uint64_t, double> meta_captured;           // client clock, may precede encoding
+        int64_t cmd_counter = 0;
+        int64_t query_counter = 0;
+        std::map<std::string, std::shared_ptr<PendingReply>> pending;
+        std::string active_channel;
+
+        bool send_envelope(std::string_view type, ecu::json::Value data);
+        bool send_ws_json(const ecu::json::Value& msg);
+        std::optional<ecu::json::Value> wait_reply(const std::string& id, int timeout_ms);
+        void cancel_waits_locked();
+        void cancel_audio_locked();
+        bool allows_input_locked(const std::string& route) const;
+        std::string default_input_locked(const std::string& channel) const;
+        void describe_input_locked(ecu::json::Value& out) const;
+        void reset_input_locked();
+        // All privacy state and the frame ring share state_mu.
+        bool privacy_blocked_locked() const { return !frames_held.empty() || awaiting_fresh_frame; }
+        std::string privacy_reason_locked() const;
+        void update_privacy_locked(const ecu::json::Value& state);
+        void resume_if_ready_locked();
+    };
+
+    void ws_accept_loop();
+    void unix_accept_loop();
+    void handle_ws_client(int fd);
+    void handle_unix_client(int fd);
+    void handle_ws_text(const std::shared_ptr<Session>& s, std::string_view text);
+    void handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view data);
+    void end_audio(const std::shared_ptr<Session>& s);
+    void accept_speech(const std::shared_ptr<Session>& s, const speech::Transcript& result);
+    void stop_session(const std::shared_ptr<Session>& s);
+    bool finish_control(const std::string& channel_id);
+    void launch(std::function<void()> job, int fd = -1);
+
+    ecu::json::Value dispatch_control(const ecu::json::Value& req,
+                                      const std::string& channel_id,
+                                      bool continuous,
+                                      bool& keep_open);
+
+    ecu::json::Value dispatch_lines(const std::shared_ptr<Session>& s,
+                                    const std::vector<std::string>& lines,
+                                    std::optional<uint64_t> expected_seq,
+                                    const std::string& expected_table,
+                                    const ecu::json::Value* timeline,
+                                    int fps,
+                                    int after_ms,
+                                    int drag_hz,
+                                    const std::string& intent,
+                                    const std::string& client_label,
+                                    const std::string& channel_id,
+                                    bool continuous,
+                                    bool& keep_open,
+                                    bool is_step,
+                                    std::string& error_out,
+                                    const std::atomic_bool* cancelled = nullptr,
+                                    std::optional<int64_t> planned_generation = std::nullopt,
+                                    const std::string& requested_mode = {});
+
+    std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
+                                                                bool wait_for_frame,
+                                                                std::string& err_out,
+                                                                const std::atomic_bool* cancelled = nullptr,
+                                                                std::chrono::steady_clock::time_point deadline =
+                                                                    std::chrono::steady_clock::time_point::max(),
+                                                                double captured_after = -1);
+
+    int64_t start_task_on_session(const std::shared_ptr<Session>& s,
+                                  const std::string& text,
+                                  const std::string& provider_override,
+                                  const std::string& mode_override,
+                                  const std::string& origin,
+                                  int max_turns = 0,
+                                  int max_seconds = 0);
+
+    void stop_active_tasks(const std::shared_ptr<Session>& s, const std::string& state = "stopped");
+    void emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task);
+
+    std::string next_cmd_id(Session& s);
+    std::string verify_owner_proof(ecu::json::Value& data);
+    void write_endpoint_marker();
+    void remove_endpoint_marker();
+
+    HubConfig cfg_;
+    std::string socket_path_;
+    std::string marker_path_;
+    std::string marker_value_;
+
+    std::atomic<bool> running_{false};
+    std::atomic<int> bound_port_{0};
+    int ws_listen_fd_ = -1;
+    int unix_listen_fd_ = -1;
+
+    std::thread ws_thread_;
+    std::thread unix_thread_;
+    std::mutex workers_mu_;
+    std::vector<std::future<void>> workers_;
+    std::set<int> client_fds_;
+
+    std::mutex mu_;
+    std::set<std::string> used_nonces_;
+    std::shared_ptr<Session> active_session_;
+    std::atomic<uint64_t> channel_seq_{1};
+};
+
+}  // namespace ecu::hub

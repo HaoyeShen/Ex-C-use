@@ -1,0 +1,253 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import ArchiveApp
+@testable import ArchiveClient
+@testable import ArchiveCore
+
+/// Public #854, #1007: the real SwiftUI command box, laid out off screen with
+/// the height limit of a 1920x1080 display (CommandBox.maxHeight). It has its
+/// width before AppKit places it, grows to fit, then scrolls a long task
+/// while the input stays in place, and shrinks back when it ends.
+/// After the test in public PR #854.
+@MainActor
+@Test func commandBoxGrowsToFitThenScrollsWithinTheScreenAndShrinks() async throws {
+    _ = NSApplication.shared
+    let suite = "local.ex-c-use.popover-layout-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.keyIsSaved = { _ in true }
+    state.chatgptSignIn = .missing
+    state.status = .connected
+    state.tasks = []
+    let limit: CGFloat = 937  // CommandBox.maxHeight on a 1920x1080 display with the Dock
+    let compact = PopoverView(state: state, maximumHeight: limit).makeController()
+    let compactSize = compact.preferredContentSize
+    #expect(compactSize.width == 360 && compactSize.height <= 120)
+    let host = PopoverView(state: state, maximumHeight: limit, showDetails: true).makeController()
+    // AppKit places the popover from this size, before the first window layout.
+    #expect(host.preferredContentSize.width == 360)
+    #expect(host.view.frame.width == 360)
+    let window = NSWindow(contentViewController: host)
+    defer { window.orderOut(nil) }
+
+    func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = scrollView(in: child) { return scroll }
+        }
+        return nil
+    }
+
+    // SwiftUI reports the measured activity height on a later layout pass.
+    func settle(overflow: Bool) async throws -> CGSize {
+        for _ in 0..<200 {
+            host.view.layoutSubtreeIfNeeded()
+            let size = host.sizeThatFits(in: CGSize(width: 360, height: limit))
+            if let scroll = scrollView(in: host.view), let doc = scroll.documentView,
+               scroll.contentSize.height > 0, doc.frame.height >= scroll.contentSize.height,
+               (doc.frame.height > scroll.contentSize.height) == overflow,
+               (size.height == limit) == overflow {
+                return size
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("the command box did not settle with overflow = \(overflow)")
+        return host.sizeThatFits(in: CGSize(width: 360, height: limit))
+    }
+
+    let idle = try await settle(overflow: false)
+    #expect(idle.width == 360 && idle.height < limit)
+    var task = TaskRecord(id: "1", title: "Test", state: "active", started: Date(), mode: "background")
+    task.steps = (1...60).map { Step(id: String($0), line: "test", text: "Step \($0)", status: .done) }
+    state.tasks = [task]
+    let tall = try await settle(overflow: true)
+    #expect(compact.sizeThatFits(in: CGSize(width: 360, height: limit)) == compactSize)
+    #expect(tall.height == limit, "never taller than the screen allows")
+    let scroll = try #require(scrollView(in: host.view))
+    let document = try #require(scroll.documentView)
+    document.scrollToVisible(CGRect(x: 0, y: document.frame.maxY - 1, width: 1, height: 1))
+    #expect(scroll.documentVisibleRect.maxY >= document.frame.maxY - 1, "the last step is reachable")
+    state.tasks = []
+    #expect(try await settle(overflow: false) == idle)
+}
+
+
+@MainActor
+@Test func detailsButtonExpandsAndCollapsesTheFloatingPanel() async throws {
+    _ = NSApplication.shared
+    let demo = ConsoleSample()
+    let window = PopoverView(state: demo.model, maximumHeight: 700, sample: demo).makePanel()
+    let host = try #require(window.contentViewController as? NSHostingController<PopoverView>)
+    #expect(!window.isOpaque && window.backgroundColor.alphaComponent == 0)
+    window.alphaValue = 0
+    window.orderBack(nil)
+    window.appearance = NSAppearance(named: .darkAqua)
+    defer { window.close() }
+
+    func clickDetails(x: CGFloat = 239, topOffset: CGFloat = 29) throws {
+        let point = CGPoint(x: x, y: window.frame.height - topOffset)
+        // Deliver only to this invisible fixture, never the global event stream.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point,
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+    }
+
+    func settle(automatic: Bool = false) async throws {
+        for _ in 0..<12 {
+            host.view.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+            #expect(window.standardWindowButton(kind)?.isHidden != false)
+        }
+        let bitmap = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
+        host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
+        if host.view.frame.height == 116 {
+            let background = try #require(bitmap.colorAt(x: 6, y: 6)).alphaComponent
+            let input = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 2 / 3,
+                                                    y: bitmap.pixelsHigh * 2 / 3)).alphaComponent
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
+                NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
+                #expect(background > 0.99 && input > 0.99)
+            } else {
+                #expect((0.42...0.48).contains(background))
+                #expect((0.65...0.72).contains(input))
+            }
+        }
+        if host.view.frame.height > 120 {
+            // Both the fixed header and the scrolling area must remain readable.
+            for y in [6, bitmap.pixelsHigh / 2, bitmap.pixelsHigh - 8] {
+                let bg = try #require(bitmap.colorAt(x: 6, y: y))
+                #expect(bg.alphaComponent >= 0.93)
+            }
+            let inset = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 2 / 3,
+                y: Int(79 * CGFloat(bitmap.pixelsHigh) / host.view.frame.height)))
+            #expect(inset.alphaComponent > 0.99)
+        }
+        if let folder = ProcessInfo.processInfo.environment["EX_C_USE_TEST_RENDER_DIR"] {
+            let suffix = window.appearance?.name == .aqua ? "-light" : ""
+            let name = (automatic ? "automatic" : host.view.frame.height > 120 ? "expanded" : "glass") + suffix
+            let png = try #require(bitmap.representation(using: .png, properties: [:]))
+            let base = URL(fileURLWithPath: folder)
+            try png.write(to: base.appendingPathComponent(name + ".png"))
+            // Include AppKit's window chrome in an independent snapshot.
+            var root = host.view
+            while let parent = root.superview { root = parent }
+            let whole = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: whole)
+            let frame = try #require(whole.representation(using: .png, properties: [:]))
+            try frame.write(to: base.appendingPathComponent(name + "-window.png"))
+        }
+    }
+    try await settle()
+    let height = host.view.frame.height
+    #expect(height == 116)
+    #expect(window.frame.size == CGSize(width: 360, height: 116))
+    let top = window.frame.maxY
+    try clickDetails()
+    try await settle()
+    #expect(host.view.frame.height > height + 100 && host.view.frame.height <= 700)
+    #expect(window.frame.maxY == top)
+    let manualHeight = host.view.frame.height
+    let oldConsent = demo.model.driveConsent
+    try clickDetails(x: 116, topOffset: 133)
+    try await settle(automatic: true)
+    #expect(host.view.frame.height > manualHeight && host.view.frame.height <= 700)
+    #expect(window.frame.maxY == top && window.frame.width == 360)
+    #expect(demo.model.driveConsent == oldConsent && demo.model.modeChoice != .automatic)
+    window.appearance = NSAppearance(named: .aqua)
+    try await settle(automatic: true)
+    try clickDetails(x: 180, topOffset: 133)
+    try await settle()
+    #expect(host.view.frame.height == manualHeight)
+    try clickDetails()
+    try await settle()
+    #expect(host.view.frame.height == height)
+
+    // Route the same task event as a real session without connecting or saving history.
+    let client = ClientSession(config: SessionConfig())
+    demo.model.session = client
+    demo.model.wire(client)
+    client.events.task = { _ in }
+    demo.model.hideCommandBox = { [weak window] in window?.close() }
+    func task(_ id: String, _ state: String) {
+        let data: JSONValue = ["task_id": .string(id), "state": .string(state), "title": "演练"]
+        client.handle(Envelope(type: EventType.taskUpdated, ts: 0, data: data))
+    }
+    #expect(window.isVisible)
+    task("1", "active")
+    #expect(!window.isVisible)
+    window.orderBack(nil)
+    task("1", "active")
+    #expect(window.isVisible)
+    task("1", "done")
+    task("2", "active")
+    #expect(!window.isVisible)
+    task("2", "done")
+}
+
+@MainActor
+@Test func consoleClosesWithoutStoppingOrClearingTheDraft() async throws {
+    _ = NSApplication.shared
+    let demo = ConsoleSample()
+    let model = demo.model
+    model.draft = "还没提交的草稿"
+    model.tasks[0].steps = (1...48).map { Step(id: String($0), line: "", text: "第 \($0) 步", status: .done) }
+    let panel = PopoverView(state: model, maximumHeight: 390, sample: demo, showDetails: true).makePanel()
+    defer { panel.close() }
+    panel.alphaValue = 0
+    let host = try #require(panel.contentView)
+    var closes = 0
+    model.hideCommandBox = { [weak panel] in
+        closes += 1
+        panel?.close()
+    }
+    func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        for child in view.subviews {
+            if let scroll = scrollView(in: child) { return scroll }
+        }
+        return nil
+    }
+    for kind in ["关闭按钮", "⌘W", "Esc"] {
+        panel.orderBack(nil)
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(panel.isVisible && host.frame.height == 390)
+        let scroll = try #require(scrollView(in: host))
+        let doc = try #require(scroll.documentView)
+        #expect(doc.frame.height > 1000)
+        doc.scrollToVisible(CGRect(x: 0, y: doc.frame.maxY - 1, width: 1, height: 1))
+        #expect(scroll.documentVisibleRect.maxY >= doc.frame.maxY - 1)
+        let before = closes
+        if kind == "关闭按钮" {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type,
+                    location: CGPoint(x: 333, y: panel.frame.height - 29), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                panel.sendEvent(event)
+            }
+        } else {
+            let esc = kind == "Esc"
+            let chars = esc ? "\u{1b}" : "w"
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: esc ? [] : [.command], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: chars,
+                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: esc ? 53 : 13))
+            if !panel.performKeyEquivalent(with: event) { panel.sendEvent(event) }
+        }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(closes == before + 1 && !panel.isVisible, "\(kind) 应只关闭控制台一次")
+        #expect(model.draft == "还没提交的草稿")
+        #expect(model.current?.id == "sample" && model.current?.steps.count == 48)
+    }
+}

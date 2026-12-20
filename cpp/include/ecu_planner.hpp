@@ -1,0 +1,96 @@
+#pragma once
+
+#include "ecu_json.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace ecu::planner {
+
+struct ProviderSpec {
+    std::string vendor;
+    std::string model;
+    std::string base_url;
+    std::string api_key;
+
+    bool is_external() const { return vendor == "archive-external"; }
+    bool is_cli_harness() const {
+        return vendor == "codex" || vendor == "codex-key" || vendor == "chatgpt" ||
+               vendor == "claude-code" || vendor == "dsh";
+    }
+};
+
+struct FrameSnapshot {
+    uint64_t seq = 0;
+    int width = 0;
+    int height = 0;
+    std::string jpeg_b64;
+    std::string target_app;
+    bool changed = true;
+    int64_t hold_generation = 0;
+    std::string last_input;
+    bool app_only = false;
+};
+
+struct TaskRequest {
+    int64_t task_id = 0;
+    std::string text;
+    std::string provider_spec;
+    std::string mode = "background";
+    int max_turns = 0;     // 0 = unlimited until done/blocked/stopped
+    int max_seconds = 0;   // 0 = unlimited
+};
+
+struct TaskResult {
+    std::string status;   // "done" | "stopped" | "error" | "max_turns" | "timeout"
+    std::string summary;
+    std::string error;
+    int turns = 0;
+};
+
+/// Parses `<vendor>:<model>` and resolves default URL + env API key cleanly.
+ProviderSpec resolve_provider(const std::string& spec);
+
+/// Builds the system prompt for Ex C-use's streaming line-by-line action grammar.
+std::string build_system_prompt(int width, int height, const std::string& mode,
+                                const std::vector<std::string>& app_notes);
+
+/// Streams one model turn into `on_line` callback for each complete non-empty line.
+/// Returns empty string on success, or an error message on failure.
+std::string stream_model_turn(const ProviderSpec& provider,
+                              const std::string& system_prompt,
+                              const ecu::json::Value& messages,
+                              const FrameSnapshot& frame,
+                              const std::function<bool(const std::string& line)>& on_line,
+                              const std::atomic<bool>& cancelled,
+                              std::string* full_text_out = nullptr);
+
+// Only a definite pre-dispatch refusal allows the planner to reconsider
+// the route. A lost acknowledgement must never trigger an implicit replay.
+struct ActionReply {
+    enum class State { executed, refused, interrupted };
+    State state;
+    std::string feedback;
+    std::optional<bool> changed = std::nullopt;
+};
+
+/// Host callbacks connecting the C++20 planner to a live Hub::Session.
+struct PlannerHost {
+    std::function<std::optional<FrameSnapshot>(std::string& err_out)> observe;
+    std::function<ActionReply(const std::string& line, const std::string& mode)> execute_line;
+    std::function<void(const std::string& status, const std::string& summary, int turns)> on_progress;
+    std::function<void(const std::string& text)> on_say;
+    // False if a privacy boundary invalidated the frame during inference.
+    std::function<bool()> frame_current;
+};
+
+/// Runs a complete multi-turn task loop in C++20 until done, stopped, or limit reached.
+TaskResult run_task_loop(const TaskRequest& req,
+                         const PlannerHost& host,
+                         const std::atomic<bool>& cancelled);
+
+}  // namespace ecu::planner

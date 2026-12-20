@@ -1,0 +1,221 @@
+client,round,kind,action_ms,frame_ms,correct,fresh
+API Key,1,standard,6.78992,44.99984,1,1
+API Key,1,custom,10.00714,32.79901,1,1
+API Key,1,nested,10.29205,34.38807,1,1
+API Key,1,pixel,27.3869,52.07586,1,1
+API Key,1,panel,27.18997,52.53983,1,1
+API Key,2,standard,7.53999,132.59411,1,1
+API Key,2,custom,9.50885,36.52692,1,1
+API Key,2,nested,5.80907,32.50909,1,1
+API Key,2,pixel,24.19877,53.03407,1,1
+API Key,2,panel,28.61881,51.10288,1,1
+API Key,3,standard,6.32,139.1139,1,1
+API Key,3,custom,7.29823,32.27997,1,1
+API Key,3,nested,8.12507,32.46593,1,1
+API Key,3,pixel,26.34597,53.59697,1,1
+API Key,3,panel,27.70281,53.16091,1,1
+API Key,4,standard,6.97708,140.45286,1,1
+API Key,4,custom,8.80218,32.27401,1,1
+API Key,4,nested,8.10409,32.36485,1,1
+API Key,4,pixel,28.24616,49.26014,1,1
+API Key,4,panel,28.01991,48.93708,1,1
+API Key,5,standard,7.77197,124.125,1,1
+API Key,5,custom,7.00498,32.16505,1,1
+API Key,5,nested,7.95794,36.08489,1,1
+API Key,5,pixel,24.49799,53.91407,1,1
+API Key,5,panel,25.75088,48.944,1,1
+API Key,6,standard,7.41887,123.72398,1,1
+API Key,6,custom,7.43103,32.59897,1,1
+API Key,6,nested,8.12292,35.60972,1,1
+API Key,6,pixel,24.76406,54.0061,1,1
+API Key,6,panel,28.15223,49.17407,1,1
+API Key,7,standard,7.61795,123.85106,1,1
+API Key,7,custom,7.08103,32.34506,1,1
+API Key,7,nested,7.74193,31.72088,1,1
+API Key,7,pixel,25.88987,53.0591,1,1
+API Key,7,panel,27.91905,53.79701,1,1
+API Key,8,standard,7.23696,132.41386,1,1
+API Key,8,custom,7.39408,36.44013,1,1
+API Key,8,nested,5.82004,32.13501,1,1
+API Key,8,pixel,24.56808,53.53618,1,1
+API Key,8,panel,26.17311,49.02911,1,1
+API Key,9,standard,7.77698,140.76209,1,1
+API Key,9,custom,6.88672,32.51195,1,1
+API Key,9,nested,7.58076,34.28411,1,1
+API Key,9,pixel,24.03092,51.36991,1,1
+API Key,9,panel,27.34303,48.20514,1,1
+API Key,10,standard,5.02515,120.80789,1,1
+API Key,10,custom,7.24125,32.29523,1,1
+API Key,10,nested,7.84302,35.95996,1,1
+API Key,10,pixel,24.73402,54.06499,1,1
+API Key,10,panel,28.0683,49.07012,1,1
+API Key,11,standard,7.75886,123.945,1,1
+API Key,11,custom,6.917,33.97202,1,1
+API Key,11,nested,6.40011,31.23593,1,1
+API Key,11,pixel,27.69995,57.2443,1,1
+API Key,11,panel,27.95887,48.75898,1,1
+API Key,12,standard,7.45893,140.7249,1,1
+API Key,12,custom,7.17092,32.25899,1,1
+API Key,12,nested,8.00991,32.49907,1,1
+API Key,12,pixel,25.54584,52.58274,1,1
+API Key,12,panel,27.7319,53.48468,1,1
+API Key,13,standard,7.63297,140.86509,1,1
+API Key,13,custom,7.00903,32.23515,1,1
+API Key,13,nested,7.58219,32.42111,1,1
+API Key,13,pixel,26.4318,49.30687,1,1
+API Key,13,panel,25.35391,52.737,1,1
+API Key,14,standard,5.39184,118.88885,1,1
+API Key,14,custom,7.4091,36.62705,1,1
+API Key,14,nested,5.723,32.22203,1,1
+API Key,14,pixel,24.71805,53.44296,1,1
+API Key,14,panel,26.37005,49.4771,1,1
+API Key,15,standard,7.75695,124.2702,1,1
+API Key,15,custom,7.05504,32.15218,1,1
+API Key,15,nested,8.08907,32.32598,1,1
+API Key,15,pixel,28.38683,52.77491,1,1
+API Key,15,panel,24.55187,53.87902,1,1
+API Key,16,standard,7.76291,140.53392,1,1
+API Key,16,custom,7.45106,32.31192,1,1
+API Key,16,nested,8.30078,32.28378,1,1
+API Key,16,pixel,25.455,49.31712,1,1
+API Key,16,panel,28.05114,52.29902,1,1
+API Key,17,standard,5.25403,120.31293,1,1
+API Key,17,custom,7.18498,32.71508,1,1
+API Key,17,nested,8.58402,35.94303,1,1
+API Key,17,pixel,24.66106,53.8671,1,1
+API Key,17,panel,25.93207,48.87295,1,1
+API Key,18,standard,7.04074,124.25685,1,1
+API Key,18,custom,6.94489,32.09996,1,1
+API Key,18,nested,8.33678,32.41491,1,1
+API Key,18,pixel,28.34582,52.90484,1,1
+API Key,18,panel,27.67491,54.64077,1,1
+API Key,19,standard,6.25896,134.9709,1,1
+API Key,19,custom,5.25784,35.85982,1,1
+API Key,19,nested,7.99704,32.27186,1,1
+API Key,19,pixel,26.43895,53.05696,1,1
+API Key,19,panel,24.37615,54.09408,1,1
+API Key,20,standard,6.83498,135.6318,1,1
+API Key,20,custom,4.96101,36.23295,1,1
+API Key,20,nested,8.41403,34.22999,1,1
+API Key,20,pixel,26.68214,47.43814,1,1
+API Key,20,panel,28.29504,51.71418,1,1
+API Key,21,standard,5.47004,121.41991,1,1
+API Key,21,custom,7.05194,32.27592,1,1
+API Key,21,nested,7.74407,35.29811,1,1
+API Key,21,pixel,25.65217,54.59809,1,1
+API Key,21,panel,28.43595,50.34876,1,1
+API Key,22,standard,6.26707,122.92624,1,1
+API Key,22,custom,7.21812,32.63712,1,1
+API Key,22,nested,7.79486,32.33099,1,1
+API Key,22,pixel,26.13425,49.15619,1,1
+API Key,22,panel,28.30505,53.62606,1,1
+Standard,1,standard,6.85883,134.552,1,1
+Standard,1,custom,6.9859,28.95284,1,1
+Standard,1,nested,6.58202,35.28094,1,1
+Standard,1,pixel,27.57907,54.79813,1,1
+Standard,1,panel,26.61014,47.33419,1,1
+Standard,2,standard,8.55613,140.7969,1,1
+Standard,2,custom,6.97494,32.05204,1,1
+Standard,2,nested,9.78899,32.60207,1,1
+Standard,2,pixel,28.3289,48.79594,1,1
+Standard,2,panel,26.47281,52.71387,1,1
+Standard,3,standard,5.90706,119.96317,1,1
+Standard,3,custom,7.8001,33.17809,1,1
+Standard,3,nested,7.70497,31.90088,1,1
+Standard,3,pixel,25.82097,53.18904,1,1
+Standard,3,panel,23.8831,52.85621,1,1
+Standard,4,standard,7.51495,135.88595,1,1
+Standard,4,custom,5.72824,34.49416,1,1
+Standard,4,nested,10.80108,34.77407,1,1
+Standard,4,pixel,26.3679,49.20077,1,1
+Standard,4,panel,28.43618,57.40595,1,1
+Standard,5,standard,7.622,136.05213,1,1
+Standard,5,custom,5.08595,32.01318,1,1
+Standard,5,nested,5.18298,32.77898,1,1
+Standard,5,pixel,24.80602,53.76601,1,1
+Standard,5,panel,28.24903,49.27111,1,1
+Standard,6,standard,7.50399,123.73781,1,1
+Standard,6,custom,7.00116,32.30119,1,1
+Standard,6,nested,7.98392,32.14383,1,1
+Standard,6,pixel,28.30219,53.04718,1,1
+Standard,6,panel,23.29302,52.08683,1,1
+Standard,7,standard,7.53903,140.91301,1,1
+Standard,7,custom,7.09796,32.25398,1,1
+Standard,7,nested,7.8938,32.55296,1,1
+Standard,7,pixel,26.2301,51.52512,1,1
+Standard,7,panel,25.75994,56.06079,1,1
+Standard,8,standard,6.14285,139.45675,1,1
+Standard,8,custom,7.38788,32.38606,1,1
+Standard,8,nested,8.07595,32.75275,1,1
+Standard,8,pixel,25.35009,53.44796,1,1
+Standard,8,panel,26.87383,52.04892,1,1
+Standard,9,standard,7.5798,123.81291,1,1
+Standard,9,custom,7.03812,32.23109,1,1
+Standard,9,nested,7.8032,35.62808,1,1
+Standard,9,pixel,24.75309,53.70212,1,1
+Standard,9,panel,26.0179,49.50309,1,1
+Standard,10,standard,7.08413,123.63601,1,1
+Standard,10,custom,6.98805,32.48405,1,1
+Standard,10,nested,7.85208,32.1238,1,1
+Standard,10,pixel,28.18799,52.90008,1,1
+Standard,10,panel,23.71812,53.07126,1,1
+Standard,11,standard,7.24792,135.43677,1,1
+Standard,11,custom,5.62787,35.87198,1,1
+Standard,11,nested,8.15511,32.28021,1,1
+Standard,11,pixel,28.193,49.04795,1,1
+Standard,11,panel,27.9901,52.15526,1,1
+Standard,12,standard,5.59807,119.68589,1,1
+Standard,12,custom,7.76505,32.88984,1,1
+Standard,12,nested,7.82681,36.30376,1,1
+Standard,12,pixel,24.64318,53.95699,1,1
+Standard,12,panel,28.08309,48.86198,1,1
+Standard,13,standard,7.38192,135.66804,1,1
+Standard,13,custom,5.29194,31.68058,1,1
+Standard,13,nested,5.18394,21.34395,1,1
+Standard,13,pixel,28.4152,49.20721,1,1
+Standard,13,panel,26.13115,49.04604,1,1
+Standard,14,standard,7.85708,125.37503,1,1
+Standard,14,custom,5.75805,31.16202,1,1
+Standard,14,nested,7.77602,32.25398,1,1
+Standard,14,pixel,26.12996,52.99401,1,1
+Standard,14,panel,27.56,53.23195,1,1
+Standard,15,standard,7.04098,135.63395,1,1
+Standard,15,custom,5.69415,30.78198,1,1
+Standard,15,nested,5.57685,38.01894,1,1
+Standard,15,pixel,26.25227,49.09801,1,1
+Standard,15,panel,28.46193,49.48092,1,1
+Standard,16,standard,7.34401,123.52109,1,1
+Standard,16,custom,7.29609,32.46808,1,1
+Standard,16,nested,8.10719,32.336,1,1
+Standard,16,pixel,28.21803,52.55604,1,1
+Standard,16,panel,24.58191,53.62296,1,1
+Standard,17,standard,7.54213,136.98506,1,1
+Standard,17,custom,4.69398,30.47395,1,1
+Standard,17,nested,5.38015,20.49208,1,1
+Standard,17,pixel,28.12004,49.01791,1,1
+Standard,17,panel,28.02181,48.60806,1,1
+Standard,18,standard,7.32398,123.94214,1,1
+Standard,18,custom,7.20906,32.16314,1,1
+Standard,18,nested,7.56121,32.93204,1,1
+Standard,18,pixel,28.00083,57.00803,1,1
+Standard,18,panel,25.87414,49.32904,1,1
+Standard,19,standard,7.061,123.94118,1,1
+Standard,19,custom,6.96683,32.07898,1,1
+Standard,19,nested,7.81608,32.03702,1,1
+Standard,19,pixel,28.38087,49.50118,1,1
+Standard,19,panel,25.59686,52.57392,1,1
+Standard,20,standard,5.24712,122.5822,1,1
+Standard,20,custom,5.68008,21.02304,1,1
+Standard,20,nested,7.8361,32.01699,1,1
+Standard,20,pixel,26.26014,48.99716,1,1
+Standard,20,panel,26.10397,57.307,1,1
+Standard,21,standard,7.52878,141.54792,1,1
+Standard,21,custom,6.7389,31.65007,1,1
+Standard,21,nested,7.31182,32.31382,1,1
+Standard,21,pixel,25.71201,49.34406,1,1
+Standard,21,panel,26.12209,52.96612,1,1
+Standard,22,standard,5.71966,118.87074,1,1
+Standard,22,custom,7.75695,36.82303,1,1
+Standard,22,nested,6.24084,36.25584,1,1
+Standard,22,pixel,25.51293,48.7721,1,1
+Standard,22,panel,25.64597,50.90809,1,1
