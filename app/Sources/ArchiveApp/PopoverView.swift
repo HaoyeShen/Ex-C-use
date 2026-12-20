@@ -372,6 +372,19 @@ struct PopoverView: View {
             if let liveDetail = state.liveDetail {
                 Text(liveDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
             }
+            if sample == nil && state.supportsRealtimeVisual {
+                HStack(spacing:7) {
+                    Image(systemName:"video.badge.checkmark").font(.system(size:12,weight:.medium)).foregroundStyle(P.canopy)
+                    Text("实时视觉控制").font(.system(size:12.5,weight:.medium)).foregroundStyle(P.ink)
+                    Spacer(minLength:3)
+                    Toggle("",isOn:Binding(get:{state.realtimeVisual},set:{state.setRealtimeVisual($0)}))
+                        .toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel("实时视觉控制")
+                        .help("仅针对单个共享应用开启 30 fps 实时画面闭环操作（连按两次 Esc 可随时急停）")
+                }.padding(.horizontal,2)
+                if let rvDetail = state.realtimeVisualDetail {
+                    Text(rvDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
+                }
+            }
             if !demo && BrainLaunch.provider(named:state.provider).scripted && state.mode != .guide && state.mode != .drive {
                 Text("模拟运行").font(T.headline).foregroundStyle(P.canopy)
             }

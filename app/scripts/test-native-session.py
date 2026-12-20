@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hmac
 import io
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import select
 import shutil
 import socket
@@ -63,13 +65,20 @@ def record(ws, data, kind=2):
 
 @contextlib.contextmanager
 def hub_session(binary, spec="", *, base_url="", models=None, language="ZH-CN", silent_planner=False,
-                hello=None, automatic=False, planner_url=""):
+                hello=None, automatic=False, planner_url="", owner=False):
     with TemporaryDirectory(prefix="ecu-audio-", dir="/tmp") as tmp:
         sock = f"{tmp}/c.sock"
         if hello is not None:
             (Path(tmp) / ".ex-c-use").mkdir(mode=0o700)
             sock = f"{tmp}/.ex-c-use/control-18765.sock"
         env = dict(HOME=tmp, PATH="/usr/bin:/bin", EX_C_USE_MODELS_DIR=str(models or tmp))
+        create = dict(hello or dict(mode="dry-run", confirmations=True))
+        if owner:
+            key = secrets.token_hex(32)
+            nonce = secrets.token_hex(16)
+            env["EX_C_USE_OWNER_TOKEN"] = key
+            create.update(owner_nonce=nonce,
+                          owner_proof=hmac.digest(key.encode(), ("ex_c_use owner app\n" + nonce).encode(), "sha256").hex())
         if base_url:
             env["EX_C_USE_WHISPER_LOCAL_BASE_URL"] = base_url
         args = [str(binary), "serve", "--port", "0", "--socket", sock, "--app-provider", "fake:demo"]
@@ -91,9 +100,10 @@ def hub_session(binary, spec="", *, base_url="", models=None, language="ZH-CN", 
                 url = re.search(r"ws://127\.0\.0\.1:\d+/v1/session", line)
                 assert url, line
                 with connect(url[0], proxy=None) as ws:
-                    send(ws, "session.create", **(hello or dict(mode="dry-run", confirmations=True)))
+                    send(ws, "session.create", **create)
                     created = receive(ws, "session.created")
                     assert created.get("automatic_input", False) is automatic, created
+                    assert bool(created.get("owner_proof")) is owner, created
                     assert created["brain"].startswith("ex_c_use_cpp/") and created["voice_local"]
                     assert created.get("stt", "") == spec
                     send(ws, "media.frame.meta", seq=7, width=800, height=600)
@@ -348,6 +358,8 @@ def automatic_mcp_cases(binary):
 
 
 def automatic_planner_cases(binary):
+    first_action_received = threading.Event()
+
     class LocalPlanner(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -357,13 +369,20 @@ def automatic_planner_cases(binary):
             prompts.append(json.loads(self.rfile.read(int(self.headers["content-length"]))))
             # Two SSE events, including a split mode prefix and trailing lines.
             answer = answers.pop(0) if answers else 'note "不应到达额外轮次"\n'
-            data = b"".join(b"data: " + json.dumps(dict(choices=[dict(delta=dict(content=text))])).encode()
-                            + b"\n\n" for text in (answer[:3], answer[3:])) + b"data: [DONE]\n\n"
+            wait_for_first = answer.startswith("move 17 19\n")
+            split = len("move 17 19\n") if wait_for_first else 3
+            chunks = [b"data: " + json.dumps(dict(choices=[dict(delta=dict(content=text))])).encode()
+                      + b"\n\n" for text in (answer[:split], answer[split:])]
+            chunks.append(b"data: [DONE]\n\n")
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Length", str(sum(map(len, chunks))))
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(chunks[0])
+            self.wfile.flush()
+            if wait_for_first:
+                assert first_action_received.wait(3), "模型尚未发送剩余内容，ECU 应先执行完整指令"
+            self.wfile.write(b"".join(chunks[1:]))
 
     prompts = []
     answers = []
@@ -408,6 +427,14 @@ def automatic_planner_cases(binary):
                 assert "前台" in history and "画面已变化" in history
                 assert control(sock, "observe")["value"]["last_input"] == "background"
 
+                answers[:] = ['observe\nmove 99 99\ndone "不应执行"\n', 'done "已重新观察"\n']
+                count = len(prompts)
+                send(ws, "input.text.append", text="下一轮再看")
+                assert finish("done")["notes"] == ["已重新观察"]
+                assert len(prompts) == count + 2
+                history = json.dumps(prompts[-1], ensure_ascii=False)
+                assert "重新查看最新共享画面" in history and "99 99" not in history
+
                 # Only a definitive non-delivery is reconsidered by the model.
                 # The pending move and done in the very same SSE chunk are discarded.
                 answers[:] = ['press cmd+space\ndrive move 99 99\ndone "错误"\n',
@@ -444,9 +471,107 @@ def automatic_planner_cases(binary):
                 action("dry-run", "move 1 2", 15)
                 finish("done")
                 assert "drive press" not in prompts[-1]["messages"][0]["content"]
+
+                answers[:] = ['move 17 19\ndone "流式首动作"\n']
+                send(ws, "input.text.append", text="模型仍在输出时发起第一步")
+                action("background", "move 17 19", 16)
+                first_action_received.set()
+                assert finish("done")["notes"] == ["流式首动作"]
         finally:
             server.shutdown()
             thread.join(3)
+
+
+def video_control_cases(binary):
+    hello = dict(mode="background", capture="app", target_app="FixtureApp", confirmations=False)
+    reason = "frame held: the focused field in a web page could not be checked"
+
+    def event(ws, operation, epoch="one", **fields):
+        send(ws, f"video.control.{operation}", session_epoch=epoch, **fields)
+
+    def action(ws, id_, *, epoch="one", seq=7, lines=("move 10 20",), timeline=None):
+        params = dict(id=id_, expected_seq=seq, lines=list(lines))
+        if timeline is not None:
+            params["timeline"] = timeline
+        event(ws, "action", epoch, **params)
+
+    def result(ws, id_, status):
+        data = receive(ws, "video.control.result", 3, reject=("computer.commands",))
+        assert data["id"] == id_ and data["status"] == status, data
+        assert data["ok"] == (status in ("ready", "executed")), data
+
+    for scope, owner in ((hello, False), (dict(hello, capture="screen"), True)):
+        with hub_session(binary, hello=scope, owner=owner) as (ws, _):
+            event(ws, "begin")
+            action(ws, 1)
+            assert ws.ping().wait(2)
+            with contextlib.suppress(TimeoutError):
+                receive(ws, "video.control.result", .2, reject=("computer.commands",))
+                raise AssertionError("unauthorized control stream answered")
+
+    with hub_session(binary, hello=hello, owner=True) as (ws, _):
+        assert ws.ping().wait(2)
+        event(ws, "begin")
+        result(ws, 0, "ready")
+        action(ws, 1, seq=6)
+        result(ws, 1, "stale_frame")
+        action(ws, 1)
+        result(ws, 1, "duplicate")
+        action(ws, 2, lines=("move 1 2", "move 2 3"), timeline=[0, 61])
+        result(ws, 2, "invalid_schedule")
+        action(ws, 3, lines=("move 1 2", "drag 1 2 3 4"), timeline=[0, 2])
+        packet = receive(ws, "computer.commands")
+        assert len(packet["cmds"]) == 2, packet
+        first, second = packet["cmds"]
+        assert all(cmd["mode"] == "background" and cmd["video_epoch"] == "one" and cmd["drag_hz"] == 60
+                   for cmd in packet["cmds"]), packet
+        assert first["cue"]["id"] == second["cue"]["id"]
+        assert second["cue"]["offset_us"] == 33333
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True) for cmd in packet["cmds"]])
+        result(ws, 3, "executed")
+
+        action(ws, 4, lines=("press cmd+return",))
+        confirmation = receive(ws, "confirm.request", 3, reject=("computer.commands",))
+        event(ws, "end")
+        send(ws, "confirm.reply", confirm_id=confirmation["confirm_id"], approved=True)
+        assert receive(ws, "computer.label.updated", 3, reject=("computer.commands",))["label"] == "Paused"
+        action(ws, 5)
+        result(ws, 5, "stale_session")
+
+        event(ws, "begin", "two")
+        result(ws, 0, "ready")
+        send(ws, "client.state", held=[], pointer=dict(x=0, y=0), drive_consent=False,
+             frames_held=reason, frames_held_since=1.0)
+        assert ws.ping().wait(2)
+        action(ws, 1, epoch="two")
+        result(ws, 1, "stale_session")
+        send(ws, "client.state", held=[], pointer=dict(x=0, y=0), drive_consent=False)
+        ws.send(struct.pack(">BdI", 1, time.monotonic(), 8) + b"AFTER_PRIVACY")
+        send(ws, "media.frame.meta", seq=8, width=800, height=600)
+        assert ws.ping().wait(2)
+        action(ws, 2, epoch="two", seq=8)
+        result(ws, 2, "stale_session")
+        event(ws, "begin", "three")
+        result(ws, 0, "ready")
+        # A subsequent same-geometry frame (seq 9) keeps seq 8 valid for slow vision models,
+        # whereas changing dimensions/display (seq 10) invalidates earlier frames immediately.
+        ws.send(struct.pack(">BdI", 1, time.monotonic(), 9) + b"HEARTBEAT_SAME_GEOM")
+        send(ws, "media.frame.meta", seq=9, width=800, height=600)
+        assert ws.ping().wait(2)
+        action(ws, 1, epoch="three", seq=8, lines=("click 40 50",))
+        packet = receive(ws, "computer.commands")
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True) for cmd in packet["cmds"]])
+        result(ws, 1, "executed")
+
+        ws.send(struct.pack(">BdI", 1, time.monotonic(), 10) + b"RESIZED_WINDOW")
+        send(ws, "media.frame.meta", seq=10, width=920, height=600)
+        assert ws.ping().wait(2)
+        action(ws, 2, epoch="three", seq=8, lines=("click 40 50",))
+        result(ws, 2, "stale_frame")
+        action(ws, 3, epoch="three", seq=10, lines=("click 40 50",))
+        packet = receive(ws, "computer.commands")
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True) for cmd in packet["cmds"]])
+        result(ws, 3, "executed")
 
 
 def privacy_cases(binary):
@@ -653,6 +778,8 @@ def main():
     automatic_mcp_cases(binary)
     automatic_planner_cases(binary)
     print("通过：自动模式协商、拒绝越权、确认中撤权、按键保护、画面采集时间、MCP 逐步切换和内置模型流式切换与中断。", flush=True)
+    video_control_cases(binary)
+    print("通过：视频控制的持有者、共享范围、帧新鲜度、去重、时间轴、安全确认与停止。", flush=True)
     cancel_planner(binary)
     privacy_cases(binary)
     print("通过：网页隐私保护、完整状态与新画面恢复、等待时停止、任务超时、旧规划作废。", flush=True)

@@ -270,8 +270,9 @@ std::string build_system_prompt(int width, int height, const std::string& mode,
        << "请逐行输出单条简洁指令（每行一条，不要输出代码块或多余解释），可选动词：\n"
        << "  click X Y | double X Y | drag X1 Y1 X2 Y2 | scroll X Y DX DY\n"
        << "  move X Y | press <key_or_combo> | hold <key> | release <key>\n"
-       << "  type \"文本\" | wait MS | say \"简短播报\" | done \"完成总结\" | note \"阻塞说明\"\n"
+       << "  type \"文本\" | observe | wait MS | say \"简短播报\" | done \"完成总结\" | note \"阻塞说明\"\n"
        << "原则：坐标使用屏幕像素；连续手势即使画面未立即变化，也可根据反馈决定下一步；"
+       << "若下一步依赖页面打开、焦点或其他画面变化，先输出 observe 并结束本轮。只有需要明确延时才用 wait。\n"
        << "任务明确完成时输出 done \"...\"。\n";
     if (mode == "auto") {
         ss << "用户已开启自动切换。由你根据任务、最新画面及上一步反馈为每条操作选择输入模式。\n"
@@ -646,6 +647,7 @@ TaskResult run_task_loop(const TaskRequest& req,
         bool got_done = false;
         bool got_note = false;
         bool reconsider = false;
+        bool reobserve = false;
         bool interrupted = false;
         std::string considered;
         std::string finish_text;
@@ -656,7 +658,7 @@ TaskResult run_task_loop(const TaskRequest& req,
         std::string stream_err = stream_model_turn(
             provider, sys_prompt, messages, *frame,
             [&](const std::string& raw_line) -> bool {
-                if (cancelled.load() || stale() || got_done || got_note || reconsider || interrupted) return false;
+                if (cancelled.load() || stale() || got_done || got_note || reconsider || reobserve || interrupted) return false;
                 std::string line = raw_line;
                 std::string route = automatic ? "background" : req.mode;
                 // Only a distinct first token is a mode. Never rewrite text
@@ -668,8 +670,13 @@ TaskResult run_task_loop(const TaskRequest& req,
                         route = prefix;
                         line = trim_line(std::string_view(line).substr(split + 1));
                     }
-                    if (!considered.empty()) considered += '\n';
-                    considered += raw_line;
+                }
+                if (!considered.empty()) considered += '\n';
+                considered += raw_line;
+                if (line == "observe") {
+                    reobserve = true;
+                    turn_feedback.push_back("重新查看最新共享画面，未发送输入。");
+                    return false;
                 }
                 auto parsed = ecu::commands::parse_line(line);
                 if (!parsed) return true;
@@ -762,7 +769,7 @@ TaskResult run_task_loop(const TaskRequest& req,
         {
             Value a = Value::object();
             a["role"] = "assistant";
-            a["content"] = automatic ? considered : full_reply;
+            a["content"] = (automatic || reobserve) ? considered : full_reply;
             messages.as_array().push_back(std::move(a));
         }
         {

@@ -59,12 +59,120 @@ final class Pixel: NSView {
         ("pixel" as NSString).draw(at:.init(x:10,y:5),withAttributes:[.foregroundColor:NSColor.white])
     }
 }
+final class MultistepButton: NSView {
+    let index: Int
+    let titleText: String
+    let activeColor: NSColor
+    var isStepActive = false { didSet { needsDisplay = true } }
+    var isStepDone = false { didSet { needsDisplay = true } }
+    private var onTrigger: ((Int) -> Void)?
+    init(index: Int, title: String, activeColor: NSColor, frame: CGRect, onTrigger: @escaping (Int) -> Void) {
+        self.index = index; self.titleText = title; self.activeColor = activeColor; self.onTrigger = onTrigger
+        super.init(frame: frame)
+        setAccessibilityIdentifier("step\(index)")
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { "Step \(index)" }
+    override func isAccessibilityEnabled() -> Bool { isStepActive }
+    override func accessibilityPerformPress() -> Bool {
+        onTrigger?(index)
+        return true
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onTrigger?(index) }
+    }
+    override func draw(_ dirtyRect: NSRect) {
+        let bg: NSColor = isStepDone ? NSColor.systemGray : (isStepActive ? activeColor : NSColor(white: 0.28, alpha: 1))
+        bg.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let text = isStepDone ? "✓ \(titleText)" : titleText
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 15),
+            .foregroundColor: isStepActive || isStepDone ? NSColor.white : NSColor(white: 0.72, alpha: 1)
+        ]
+        let sz = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(at: CGPoint(x: (bounds.width - sz.width) / 2, y: (bounds.height - sz.height) / 2), withAttributes: attrs)
+    }
+}
+
+final class MultistepBanner: NSView {
+    var stage = 0 { didSet { needsDisplay = true } }
+    override func draw(_ dirtyRect: NSRect) {
+        let bg: NSColor
+        let label: String
+        switch stage {
+        case 0: bg = NSColor(calibratedRed: 0.12, green: 0.34, blue: 0.78, alpha: 1); label = "STAGE 0/3 - CLICK STEP 1"
+        case 1: bg = NSColor(calibratedRed: 0.85, green: 0.45, blue: 0.08, alpha: 1); label = "STAGE 1/3 - CLICK STEP 2"
+        case 2: bg = NSColor(calibratedRed: 0.52, green: 0.20, blue: 0.72, alpha: 1); label = "STAGE 2/3 - CLICK STEP 3"
+        default: bg = NSColor(calibratedRed: 0.12, green: 0.62, blue: 0.28, alpha: 1); label = "DONE 3/3 - COMPLETED"
+        }
+        bg.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.boldSystemFont(ofSize: 18),
+            .foregroundColor: NSColor.white
+        ]
+        let sz = (label as NSString).size(withAttributes: attrs)
+        (label as NSString).draw(at: CGPoint(x: (bounds.width - sz.width) / 2, y: (bounds.height - sz.height) / 2), withAttributes: attrs)
+    }
+}
+
 final class Controller:NSObject,NSApplicationDelegate {
     var window:NSWindow!
     var panel:NSPanel!
+    var stage = 0
+    var banner: MultistepBanner?
+    var stepButtons: [MultistepButton] = []
     @objc func press(_ sender:NSButton) {log("ACK standard native")}
     func applicationDidFinishLaunching(_ n:Notification) {
         let frame = NSScreen.main!.visibleFrame
+        if CommandLine.arguments.contains("--multistep") {
+            let w = NSWindow(contentRect: .init(x: frame.maxX - 400, y: frame.minY + 16, width: 380, height: 220),
+                             styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            w.acceptsMouseMovedEvents = true
+            w.title = "ECU · 多步任务测试"
+            w.isReleasedWhenClosed = false
+            w.backgroundColor = NSColor(white: 0.12, alpha: 1)
+            let b = MultistepBanner(frame: .init(x: 16, y: 128, width: 348, height: 68))
+            w.contentView!.addSubview(b)
+            banner = b
+            let specs: [(Int, String, NSColor)] = [
+                (1, "Step 1", NSColor(calibratedRed: 0.12, green: 0.45, blue: 0.92, alpha: 1)),
+                (2, "Step 2", NSColor(calibratedRed: 0.88, green: 0.48, blue: 0.08, alpha: 1)),
+                (3, "Step 3", NSColor(calibratedRed: 0.56, green: 0.22, blue: 0.78, alpha: 1)),
+            ]
+            for (idx, (num, title, col)) in specs.enumerated() {
+                let btn = MultistepButton(index: num, title: title, activeColor: col,
+                                          frame: .init(x: 16 + idx * 120, y: 30, width: 108, height: 64)) { [weak self] clicked in
+                    guard let self else { return }
+                    let ts = Date().timeIntervalSince1970
+                    if clicked == self.stage + 1 {
+                        self.stage += 1
+                        self.banner?.stage = self.stage
+                        for (i, sb) in self.stepButtons.enumerated() {
+                            sb.isStepDone = (i + 1) <= self.stage
+                            sb.isStepActive = (i + 1) == self.stage + 1
+                        }
+                        self.window.displayIfNeeded()
+                        log("FIXTURE_STEP step=\(clicked) stage=\(self.stage) time=\(ts)")
+                        if self.stage >= 3 { log("FIXTURE_DONE time=\(ts)") }
+                    } else {
+                        log("FIXTURE_WRONG clicked=\(clicked) stage=\(self.stage) time=\(ts)")
+                    }
+                }
+                btn.isStepActive = (num == 1)
+                w.contentView!.addSubview(btn)
+                stepButtons.append(btn)
+            }
+            w.orderFront(nil)
+            self.window = w
+            log("windows normal=\(w.windowNumber) multistep=1 stage=0 time=\(Date().timeIntervalSince1970)")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 180) { NSApp.terminate(nil) }
+            return
+        }
         let w=NSWindow(contentRect:.init(x:frame.maxX-335,y:frame.minY+12,width:318,height:160),styleMask:[.titled,.closable],backing:.buffered,defer:false)
         w.acceptsMouseMovedEvents=true
         w.title="C-use · 按钮延迟测试"

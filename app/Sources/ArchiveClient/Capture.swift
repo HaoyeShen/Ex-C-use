@@ -321,6 +321,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if movingTo != dest { onLog?("capture display \(fullDisplay.id) -> \(dest): the shared app moved") }
         movingTo = dest
         regionPending = true
+        if videoFeed != nil { endVideo(.target) }
         filterGeneration &+= 1
         retarget(dest, id) { [weak self] move in
             guard let self else { return }
@@ -373,6 +374,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // only frames captured after the switch (and of the new size) are
         // used, so no frame is masked or mapped with the other geometry.
         regionPending = true
+        if videoFeed != nil { endVideo(.target) }
         s.updateConfiguration(configuration(for: next)) { [weak self] error in
             guard let self else { return }
             let applied = mach_absolute_time()
@@ -465,6 +467,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         _stopped = true
         stopLock.unlock()
         queue.async { [self] in
+            endVideo(.capture)
             watchdog?.cancel()
             watchdog = nil
         }
@@ -506,6 +509,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             holdReported = nil
             return fields
         case .hold(let why):
+            if videoFeed != nil { endVideo(.privacy) }
             let now = clock.now()
             let since = holdSince ?? now
             holdSince = since
@@ -523,6 +527,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        queue.async { [weak self] in self?.endVideo(.capture) }
         onError?("capture stopped: \(error.localizedDescription)")
     }
 
@@ -566,6 +571,62 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let now = clock.now()
         guard now - lastCallback >= options.heartbeat, now - lastSent >= options.heartbeat else { return }
         takeSnapshot()
+    }
+
+    // The only ingress to continuous video is emit(), after both masks.
+    // This state is used only on the ScreenCaptureKit output queue.
+    private var videoFeed: ScreenVideoFeed?
+    private var videoRenderer: ScreenVideoRenderer?
+    private var videoSequence: UInt64 = 0
+    private var videoCapturedAt: Double = -.infinity
+    private var videoWatchdog: DispatchSourceTimer?
+    private static let idleVideoInterval = 0.125
+
+    func setVideoFeed(_ feed: ScreenVideoFeed?) {
+        queue.async { [weak self] in
+            guard let self, !self.stopped else { feed?.end(.capture); return }
+            if let previous = self.videoFeed, previous !== feed { previous.end(.user) }
+            self.videoFeed = nil
+            self.videoRenderer = nil
+            self.videoWatchdog?.cancel()
+            self.videoWatchdog = nil
+            if let feed {
+                guard self.options.guardsFrames, self.bound != nil, self.lastHold == nil,
+                      let renderer = ScreenVideoRenderer() else { feed.end(.capture); self.updateCadence(); return }
+                self.videoFeed = feed
+                self.videoRenderer = renderer
+                self.videoSequence = 0
+                self.videoCapturedAt = -.infinity
+                self.startVideoWatchdog()
+            }
+            self.updateCadence()
+        }
+    }
+
+    // Revocation is permanent for this transport session. Recreate it after
+    // consent on the new scope, so the receiver has no old decoder references.
+    func endVideo(_ reason: ScreenVideoFeed.End) {
+        videoFeed?.end(reason)
+        videoFeed = nil
+        videoRenderer = nil
+        videoWatchdog?.cancel()
+        videoWatchdog = nil
+        updateCadence()
+    }
+
+    private func startVideoWatchdog() {
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.idleVideoInterval, repeating: Self.idleVideoInterval,
+                       leeway: .milliseconds(10))
+        timer.setEventHandler { [weak self] in
+            guard let self, self.videoFeed?.active == true, self.movingTo == nil,
+                  self.clock.now() - self.videoCapturedAt >= Self.idleVideoInterval else { return }
+            // Idle ScreenCaptureKit samples don't carry new pixels. Get a
+            // genuinely fresh, filtered image instead of renewing an old one.
+            self.takeSnapshot(videoKeepalive: true)
+        }
+        videoWatchdog = timer
+        timer.resume()
     }
 
     private var activeFPS: Double = 0
@@ -637,10 +698,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         let gap = lastInput.map { clock.now() - $0 } ?? .infinity
-        let requested = Self.cadence(after: gap, privateApp: options.guardsFrames)
+        let requested = max(videoFeed?.active == true ? 30 : 0,
+                            Self.cadence(after: gap, privateApp: options.guardsFrames))
         let desired = requested > options.maxFPS ? requested : 0
-        if desired > 0 { revisit((desired == 60 ? 0.95 : 8) - gap) }
-        else { lastInput = nil }
+        if lastInput != nil {
+            if gap < 0.95 { revisit(0.95 - gap) }
+            else if options.guardsFrames && gap < 8 { revisit(8 - gap) }
+            else { lastInput = nil }
+        }
         guard desired != activeFPS || cursorChangePending else { return }
         let updatingCursor = cursorChangePending
         cursorChangePending = false
@@ -670,10 +735,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func requestFeedbackFrame(after posted: Double) {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
-            let delay = self.gameMode ? max(0, 0.009 - (self.clock.now() - posted)) : 0.072
+            let displayTick = self.gameMode ? 0.009 : 0.020
+            let delay = max(0, displayTick - (self.clock.now() - posted))
             self.feedbackTicket &+= 1
             let ticket = self.feedbackTicket
-            if self.gameMode { self.feedbackStart = posted }
+            self.feedbackStart = posted
             self.queue.asyncAfter(deadline: .now() + delay) { [weak self] in
                 self?.ensureFeedback(after: posted, ticket: ticket, attempts: 3)
             }
@@ -691,7 +757,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private var feedbackStart:Double?
     private var lastCaptureTime: Double = -1
-    func takeSnapshot(after posted: Double? = nil) {
+    func takeSnapshot(after posted: Double? = nil, videoKeepalive: Bool = false) {
         guard !stopped, !snapshotPending, !regionPending else { return }
         if let posted, lastCaptureTime > posted { return }
         let asked = clock.now()
@@ -707,6 +773,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                       !self.regionPending else { return }
                 if let posted {
                     guard self.lastCaptureTime <= posted else { return }
+                } else if videoKeepalive {
+                    guard self.videoFeed?.active == true, self.videoCapturedAt < asked else { return }
                 } else if self.lastCallback >= asked { return }
                 self.process(pb, status: nil, displayTime: nil, captured: asked, force: posted != nil)
             }
@@ -725,6 +793,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// a complete frame.
     func process(_ pb: CVPixelBuffer, status: SCFrameStatus?, displayTime: UInt64?, captured: Double?, force: Bool = false) {
         refreshRegionIfDue()
+        if let status, [.blank, .suspended, .stopped].contains(status), videoFeed != nil {
+            endVideo(.capture)
+        }
         // This frame's own geometry: masking and mapping never use another config's.
         guard let area = geometry(of: pb, displayTime: displayTime) else { return }
         // Only complete frames carry new pixels; idle/blank/suspended do not.
@@ -735,23 +806,32 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }
         framesSeen += 1
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
-        let grid = CVPixelBufferGetBaseAddress(pb).map {
-            FrameGate.grid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
+        let now = clock.now()
+        let videoOn = videoFeed?.active == true
+        let sendVideo = videoOn && captured.map { $0 - videoCapturedAt >= 1.0 / 31 } == true
+        var feedback = false
+        if let after = feedbackStart, let stamp = captured, stamp > after {
+            feedback = stamp - after < 0.10 && lastCaptureTime <= after
+            feedbackStart = nil
         }
-        CVPixelBufferUnlockBaseAddress(pb, .readOnly)
-        guard let grid else { return }
-        let changed = gate.feed(grid, width: w, height: h)
-        // Send the first eligible complete frame even for a tiny UI change.
-        // Reuse the normal redaction pipeline and the union of shared windows.
-        var eligible=false
-        if let after=feedbackStart,let stamp=captured,stamp>after {
-            eligible = stamp-after < 0.10 && lastCaptureTime<=after
-            feedbackStart=nil
+        let jpegRate = max(options.maxFPS, Self.cadence(after: lastInput.map { now - $0 } ?? .infinity,
+                                                        privateApp: options.guardsFrames))
+        // Video's cadence must not make the JPEG fallback do work at 30 fps
+        // when idle. Observe the next change against the last inspected grid.
+        var changed: [Int]?
+        if !videoOn || force || feedback || now - lastSent >= 1 / max(1, jpegRate) {
+            CVPixelBufferLockBaseAddress(pb, .readOnly)
+            let grid = CVPixelBufferGetBaseAddress(pb).map {
+                FrameGate.grid(bytes: $0, width: w, height: h, bytesPerRow: CVPixelBufferGetBytesPerRow(pb))
+            }
+            CVPixelBufferUnlockBaseAddress(pb, .readOnly)
+            if let grid { changed = gate.feed(grid, width: w, height: h) }
         }
-        if force || eligible || changed != nil || clock.now() - lastSent >= options.heartbeat {
+        let sendJPEG = force || feedback || changed != nil || now - lastSent >= options.heartbeat
+        if sendJPEG || sendVideo {
             // An empty rect marks a heartbeat: same picture, nothing to re-check.
-            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured)
+            emit(pb, width: w, height: h, changed: changed ?? [], area: area, captured: captured,
+                 sendJPEG: sendJPEG, sendVideo: sendVideo)
         }
     }
 
@@ -760,30 +840,47 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         emit(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), changed: [], area: area, captured: captured)
     }
 
-    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
+    func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry,
+              captured: Double? = nil, sendJPEG: Bool = true, sendVideo: Bool = false) {
         guard !stopped else { return }
-        let jpeg: Data?
-        var windows: Int?
+        let raw = CIImage(cvPixelBuffer: pb)
         if options.guardsFrames {
-            // Private mode: only while the bound process instance is
-            // alive, and only the pixels inside its own window rectangles,
-            // whatever the capture filter returned. No window here: send nothing.
+            // The crop is a union of windows from the bound process only.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
-                                            width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
-            else { return }
-            windows = out.windows
-            jpeg = out.jpeg
-            // The process may have exited while encoding: drop the frame.
-            guard boundAlive(id) else { return }
+            let mapping = Mapping(shotW: width, shotH: height, display: area)
+            let image = Self.sharedAppImage(raw, fields: fields, windows: appWindows(id.pid), mapping: mapping)
+            guard let (safe, windows) = image else {
+                if videoFeed != nil { endVideo(.target) }
+                return
+            }
+            if sendJPEG, let jpeg = Self.jpeg(safe, quality: options.jpegQuality, context: ci),
+                  boundAlive(id), !stopped {
+                send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+            }
+            if sendVideo, let captured, let feed = videoFeed, feed.active, let renderer = videoRenderer {
+                videoSequence &+= 1
+                if let frame = renderer.render(safe, mapping: mapping, sequence: videoSequence,
+                                               capturedAt: captured, context: ci, markSequence: feed.marksSequence,
+                                               jpegSequence: seq > 0 ? seq : nil),
+                   boundAlive(id), !stopped {
+                    videoCapturedAt = captured
+                    feed.submit(frame)
+                }
+            }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
-            let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
-            jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
+            guard sendJPEG, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            let image = Self.redacted(raw, fields: fields, width: width, height: height, area: area)
+            guard let jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci), !stopped else { return }
+            send(jpeg, width: width, height: height, changed: changed, area: area, windows: nil, captured: captured)
         }
-        guard let jpeg, !stopped else { return }
-        send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+    }
+
+    static func sharedAppImage(_ image: CIImage, fields: [CGRect], windows: [(x: Double, y: Double, w: Double, h: Double)],
+                               mapping: Mapping) -> (CIImage, Int)? {
+        let rects = CaptureSource.maskRects(windows: windows, mapping: mapping)
+        guard !rects.isEmpty else { return nil }
+        let safe = redacted(image, fields: fields, width: mapping.shotW, height: mapping.shotH, area: mapping.display)
+        return (masked(safe, rects: rects, height: mapping.shotH), rects.count)
     }
 
     /// True while the bound process still runs under its pid. Once it exits
@@ -791,6 +888,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// a relaunch needs an explicit new session.
     func boundAlive(_ id: ProcessIdentity) -> Bool {
         if ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) { return true }
+        if videoFeed != nil { endVideo(.target) }
         stop()
         onError?("capture stopped: the target app exited")
         return false
@@ -813,11 +911,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// `area`, then encode. Nil when no window is in the frame (send nothing).
     static func maskedJPEG(_ img: CIImage, windows: [(x: Double, y: Double, w: Double, h: Double)], width: Int, height: Int,
                            area: DisplayGeometry, quality: Double, context: CIContext) -> (jpeg: Data, windows: Int)? {
-        let rects = CaptureSource.maskRects(windows: windows, mapping: Mapping(shotW: width, shotH: height, display: area))
-        guard !rects.isEmpty, let data = jpeg(masked(img, rects: rects, height: height), quality: quality, context: context) else {
-            return nil
-        }
-        return (data, rects.count)
+        let mapping = Mapping(shotW: width, shotH: height, display: area)
+        guard let (safe, count) = sharedAppImage(img, fields: [], windows: windows, mapping: mapping),
+              let data = jpeg(safe, quality: quality, context: context) else { return nil }
+        return (data, count)
     }
 
     /// Black out `fields` (Quartz global points) in a frame showing `area`,

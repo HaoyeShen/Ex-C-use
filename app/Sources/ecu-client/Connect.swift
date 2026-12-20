@@ -40,6 +40,38 @@ enum Connect {
         }
         cfg.speakLive = args.flags.contains("speak")
         cfg.sendsMicrophone = false  // this client never opens the microphone (public #1182)
+        let peerAddress = args.options["realtime-peer"]
+        let gptLiveVideo = args.flags.contains("gpt-live-video")
+        let realtimeControl = args.flags.contains("realtime-control")
+        let receiver: RealtimeVideoReceiver?
+        if peerAddress != nil || gptLiveVideo || realtimeControl {
+            let environment = ProcessInfo.processInfo.environment
+            guard ClientSession.realtimeVideoAvailable else { fail("此构建未启用 WebRTC") }
+            guard capture == .app, cfg.captureEnabled, cfg.mode == .background,
+                  BrainLaunch.localEndpoint(cfg.brainURL.absoluteString) != nil,
+                  let owner = environment[BrainLaunch.ownerTokenEnv], !owner.isEmpty else {
+                fail("实时视频需要本地已验证 Hub、后台模式和 --capture app --target-app NAME")
+            }
+            guard !args.flags.contains("live"), args.options["live-provider"] == nil,
+                  args.options["text"] == nil else { fail("实时视频会话请单独启动") }
+            cfg.ownerToken = owner
+            if let peerAddress, !gptLiveVideo, let address = URL(string: peerAddress) {
+                receiver = .local(address)
+            } else if gptLiveVideo, peerAddress == nil, !realtimeControl,
+                      let key = environment["OPENAI_API_KEY"], !key.isEmpty {
+                receiver = .gptLive(apiKey: key)
+            } else {
+                fail("需要一个本机 --realtime-peer URL，或带有 OPENAI_API_KEY 的 --gpt-live-video")
+            }
+            if realtimeControl {
+                guard cfg.flyToTargets, cfg.autoConfirm != true else {
+                    fail("实时后台操作需要 --overlay 和人工安全确认")
+                }
+                cfg.interruptOnUserInput = true
+            }
+        } else {
+            receiver = nil
+        }
         // --tts system|openai|off: speak `say` lines (off by default here).
         switch args.options["tts"] {
         case nil, "off": break
@@ -66,6 +98,12 @@ enum Connect {
         }
         s.events.connected = { c in
             log("session.created \(c.session) brain=\(c.brain ?? "?") provider=\(c.provider ?? "?") decider=\(c.decider ?? "?") stt=\(c.stt ?? "?")")
+            if let receiver {
+                if gptLiveVideo { log("GPT-Live 将接收共享应用的画面，API 调用计费") }
+                guard s.startRealtimeVideo(receiver: receiver, allowControl: realtimeControl) else {
+                    fail("实时视频无法启动，请检查接收端、共享范围及输入监控权限")
+                }
+            }
             if let text = args.options["text"] {
                 // Give capture a moment so the brain has a frame to plan on.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { log("input.text.append \"\(text)\""); s.sendText(text) }

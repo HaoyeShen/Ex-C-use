@@ -77,6 +77,7 @@ private:
         bool cancelled = false;
         int64_t hold_generation = 0;
         std::string input_mode;
+        double received_at = 0;
         ecu::json::Value value;
     };
 
@@ -115,7 +116,6 @@ private:
         int64_t last_native_hold_gen = -1;
         std::string last_native_display;
         ecu::safety::SafetyGate safety;
-        int64_t turn_counter = 0;
         int64_t next_task_id = 1;
         std::vector<ecu::json::Value> tasks;
         // A stopped task never borrows the cancellation flag of its successor.
@@ -139,19 +139,29 @@ private:
         int64_t cmd_counter = 0;
         int64_t query_counter = 0;
         std::map<std::string, std::shared_ptr<PendingReply>> pending;
+        struct VideoControl {
+            std::string epoch;
+            int64_t last_action = 0;
+            bool busy = false;
+            std::atomic_bool cancelled = false;
+        };
+        std::shared_ptr<VideoControl> video_control;
         std::string active_channel;
 
         bool send_envelope(std::string_view type, ecu::json::Value data);
         bool send_ws_json(const ecu::json::Value& msg);
-        std::optional<ecu::json::Value> wait_reply(const std::string& id, int timeout_ms);
+        std::optional<ecu::json::Value> wait_reply(const std::string& id, int timeout_ms,
+                                                   double* received_at = nullptr);
         void cancel_waits_locked();
         void cancel_audio_locked();
+        void cancel_video_locked();
         bool allows_input_locked(const std::string& route) const;
         std::string default_input_locked(const std::string& channel) const;
         void describe_input_locked(ecu::json::Value& out) const;
         void reset_input_locked();
         // All privacy state and the frame ring share state_mu.
         bool privacy_blocked_locked() const { return !frames_held.empty() || awaiting_fresh_frame; }
+        bool video_frame_compatible_locked(uint64_t expected) const;
         std::string privacy_reason_locked() const;
         void update_privacy_locked(const ecu::json::Value& state);
         void resume_if_ready_locked();
@@ -162,6 +172,8 @@ private:
     void handle_ws_client(int fd);
     void handle_unix_client(int fd);
     void handle_ws_text(const std::shared_ptr<Session>& s, std::string_view text);
+    void handle_video_control(const std::shared_ptr<Session>& s, std::string_view type,
+                              const ecu::json::Value& data);
     void handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view data);
     void end_audio(const std::shared_ptr<Session>& s);
     void accept_speech(const std::shared_ptr<Session>& s, const speech::Transcript& result);
@@ -191,7 +203,9 @@ private:
                                     std::string& error_out,
                                     const std::atomic_bool* cancelled = nullptr,
                                     std::optional<int64_t> planned_generation = std::nullopt,
-                                    const std::string& requested_mode = {});
+                                    const std::string& requested_mode = {},
+                                    bool require_confirmations = false,
+                                    const std::string& video_epoch = {});
 
     std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
                                                                 bool wait_for_frame,

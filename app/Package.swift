@@ -36,6 +36,15 @@ let testSwift: [SwiftSetting] = v5 + (hasCLTTesting
     ? [.unsafeFlags(["-F", cltFrameworks, "-Xfrontend", "-disable-cross-import-overlays"])] : [])
 let testLink: [LinkerSetting] = hasCLTTesting ? [.unsafeFlags(["-F", cltFrameworks, "-Xlinker", "-rpath", "-Xlinker", cltFrameworks])] : []
 
+let nativeWebRTC = ProcessInfo.processInfo.environment["EX_C_USE_WEBRTC"] == "1"
+let webrtcTargets: [Target] = nativeWebRTC ? [
+    .binaryTarget(name: "WebRTC", path: ".tools/WebRTC.xcframework"),
+    .target(name: "ECUWebRTC", dependencies: ["WebRTC"], cxxSettings: [.unsafeFlags(["-fobjc-arc"])],
+            linkerSettings: [.linkedFramework("CoreVideo")]),
+] : []
+let clientDependencies: [Target.Dependency] = ["ArchiveCore", "ECUNative"] +
+    (nativeWebRTC ? ["ECUWebRTC"] : [])
+
 let package = Package(
     name: "ExCUse",
     platforms: [.macOS(.v14)],
@@ -53,7 +62,7 @@ let package = Package(
         // macOS frameworks: capture, audio, executor, input tap, overlay, session.
         .target(
             name: "ArchiveClient",
-            dependencies: ["ArchiveCore", "ECUNative"],
+            dependencies: clientDependencies,
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -80,6 +89,6 @@ let package = Package(
         .testTarget(
             name: "ArchiveClientTests", dependencies: ["ArchiveCore", "ArchiveClient"],
             swiftSettings: testSwift, linkerSettings: testLink),
-    ],
+    ] + webrtcTargets,
     cxxLanguageStandard: .cxx20
 )

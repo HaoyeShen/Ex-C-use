@@ -162,7 +162,11 @@
             "live.transcript",
             "live.activity",
             "ax.query",
-            "media.frame.refresh"
+            "media.frame.refresh",
+            "video.control.begin",
+            "video.control.action",
+            "video.control.end",
+            "video.control.result"
           ]
         },
         "id": {
@@ -597,6 +601,80 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/TaskUpdated"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": ["video.control.begin", "video.control.end"]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": ["session_epoch"],
+                "properties": {
+                  "session_epoch": { "$ref": "#/$defs/VideoEpoch" }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "video.control.action"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": ["session_epoch", "id", "expected_seq", "lines"],
+                "properties": {
+                  "session_epoch": { "$ref": "#/$defs/VideoEpoch" },
+                  "id": { "type": "integer", "minimum": 1 },
+                  "expected_seq": { "type": "integer", "minimum": 1 },
+                  "lines": {
+                    "type": "array", "minItems": 1, "maxItems": 8,
+                    "items": { "type": "string", "maxLength": 128 }
+                  },
+                  "timeline": {
+                    "type": "array", "minItems": 1, "maxItems": 8,
+                    "items": { "type": "integer", "minimum": 0, "maximum": 60 }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "video.control.result"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "type": "object",
+                "required": ["session_epoch", "id", "ok", "status"],
+                "properties": {
+                  "session_epoch": { "$ref": "#/$defs/VideoEpoch" },
+                  "id": { "type": "integer", "minimum": 0 },
+                  "ok": { "type": "boolean" },
+                  "status": { "type": "string" }
+                }
               }
             }
           }
@@ -1999,6 +2077,11 @@
         }
       ]
     },
+    "VideoEpoch": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
     "WireCommand": {
       "x-swift": "WireCommand",
       "x-direction": "brain-to-client",
@@ -2030,6 +2113,10 @@
             "drive",
             "guide"
           ]
+        },
+        "video_epoch": {
+          "$ref": "#/$defs/VideoEpoch",
+          "description": "Local video control scope. Do not execute when this epoch is no longer live."
         },
         "target": {
           "type": "object",
@@ -2398,7 +2485,7 @@
       ],
       "x-direction": "brain-to-client",
       "x-swift": "ClockReport",
-      "description": "The six clocks of one command, in ms. null when a clock was not measured.",
+      "description": "Command timing in ms. Omitted or null clocks are unknown.",
       "type": "object",
       "required": [
         "cmd_id"
@@ -2433,6 +2520,14 @@
           ]
         },
         "disp": {
+          "description": "Hub dispatch to receipt for a command sent individually.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "batch_ms": {
+          "description": "Elapsed from the shared dispatch of a batch to this command receipt. Never sum this across steps.",
           "type": [
             "number",
             "null"

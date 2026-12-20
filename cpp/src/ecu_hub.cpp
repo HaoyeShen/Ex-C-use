@@ -31,7 +31,7 @@ namespace {
 
 constexpr std::string_view kOwnerAppRole = "ex_c_use owner app\n";
 constexpr std::string_view kOwnerBrainRole = "ex_c_use owner brain\n";
-constexpr size_t kMaxRingFrames = 8;
+constexpr size_t kMaxRingFrames = 64;
 
 bool is_valid_nonce(std::string_view n) {
     if (n.size() < 32 || n.size() > 128) return false;
@@ -120,7 +120,8 @@ bool Hub::Session::send_ws_json(const ecu::json::Value& msg) {
     return alive.load() && ecu::ws::send_all(ws_fd, frame);
 }
 
-std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, int timeout_ms) {
+std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, int timeout_ms,
+                                                        double* received_at) {
     std::shared_ptr<PendingReply> slot;
     {
         std::lock_guard<std::mutex> lock(state_mu);
@@ -134,7 +135,8 @@ std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, 
     });
     pending.erase(id);
     if (!ok || !slot->ready || slot->cancelled) return std::nullopt;
-    return slot->value;
+    if (received_at) *received_at = slot->received_at;
+    return std::move(slot->value);
 }
 
 void Hub::Session::cancel_waits_locked() {
@@ -148,6 +150,11 @@ void Hub::Session::cancel_audio_locked() {
     audio_overflow = false;
     if (transcription) transcription->store(true);
     transcription.reset();
+}
+
+void Hub::Session::cancel_video_locked() {
+    if (video_control) video_control->cancelled.store(true);
+    video_control.reset();
 }
 
 bool Hub::Session::allows_input_locked(const std::string& route) const {
@@ -215,6 +222,7 @@ void Hub::Session::update_privacy_locked(const ecu::json::Value& state) {
     frames_held = std::move(next);
     awaiting_fresh_frame = frames_held.empty();
     ++hold_generation;
+    cancel_video_locked();
     drive_channel.clear();
     guide_table.clear();
     last_native_table.clear();
@@ -234,6 +242,32 @@ void Hub::Session::resume_if_ready_locked() {
         !frame.raw_jpeg.empty()) {
         awaiting_fresh_frame = false;
     }
+}
+
+bool Hub::Session::video_frame_compatible_locked(uint64_t expected) const {
+    if (ring.empty() || privacy_blocked_locked()) return false;
+    if (ring.back().seq == expected) return ring.back().hold_generation == hold_generation;
+    auto target = ring.end();
+    for (auto it = ring.rbegin(); it != ring.rend(); ++it) {
+        if (it->seq == expected) {
+            target = std::prev(it.base());
+            break;
+        }
+    }
+    if (target == ring.end() || target->hold_generation != hold_generation ||
+        target->width <= 0 || target->height <= 0) {
+        return false;
+    }
+    for (auto it = target; it != ring.end(); ++it) {
+        if (it->hold_generation != hold_generation) return false;
+        if (it->width > 0 && it->height > 0) {
+            if (it->width != target->width || it->height != target->height) return false;
+            if (!target->display.empty() && !it->display.empty() && it->display != target->display) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Own all jobs that reference Hub. Shutdown interrupts even a bound, idle Unix
@@ -669,6 +703,7 @@ void Hub::handle_ws_client(int fd) {
     {
         std::lock_guard lock(session->state_mu);
         session->cancel_audio_locked();
+        session->cancel_video_locked();
         session->cancel_waits_locked();
     }
     { std::lock_guard lock(session->write_mu); }  // no writes after fd recycling
@@ -690,6 +725,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
     const auto* data = msg->get("data");
 
     if (type == "computer.command.results" && data && data->is_object()) {
+        const double received_at = steady_now_s();
         const auto* results = data->get("results");
         if (!results || !results->is_array()) return;
         std::lock_guard<std::mutex> lock(s->state_mu);
@@ -698,8 +734,9 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             auto* id = item.get("cmd_id");
             if (!id || !id->is_string()) continue;
             auto it = s->pending.find(id->as_string());
-            if (it != s->pending.end()) {
-                if (s->automatic_input && !it->second->input_mode.empty()) {
+            if (it != s->pending.end() && !it->second->input_mode.empty() && !it->second->ready &&
+                item.get("ok") && item.get("ok")->is_bool()) {
+                if (s->automatic_input) {
                     if (const auto* observed = item.get("observed"); observed && observed->is_object()) {
                         if (const auto* keys = observed->get("held"); keys && keys->is_array()) {
                             std::set<std::string> held;
@@ -710,11 +747,11 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
                         }
                     }
                 }
-                if (s->automatic_input && !it->second->input_mode.empty() &&
-                    item.get("ok") && item.get("ok")->as_bool()) {
+                if (s->automatic_input && item.get("ok")->as_bool()) {
                     s->last_input = it->second->input_mode;
                 }
                 it->second->value = item;
+                it->second->received_at = received_at;
                 it->second->ready = true;
             }
         }
@@ -733,9 +770,9 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         const auto* captured = data->get("captured");
         if (captured && captured->is_number() && captured->as_double() >= 0)
             s->meta_captured[seq] = captured->as_double();
-        while (s->meta_captured.size() > 32) s->meta_captured.erase(s->meta_captured.begin());
-        while (s->meta_dims.size() > 32) s->meta_dims.erase(s->meta_dims.begin());
-        while (s->meta_display.size() > 32) s->meta_display.erase(s->meta_display.begin());
+        while (s->meta_captured.size() > 96) s->meta_captured.erase(s->meta_captured.begin());
+        while (s->meta_dims.size() > 96) s->meta_dims.erase(s->meta_dims.begin());
+        while (s->meta_display.size() > 96) s->meta_display.erase(s->meta_display.begin());
         for (auto& f : s->ring) {
             if (f.seq == seq) {
                 if (w > 0 && h > 0) { f.width = w; f.height = h; }
@@ -812,6 +849,8 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             it->second->ready = true;
             s->state_cv.notify_all();
         }
+    } else if (type.starts_with("video.control.") && data && data->is_object()) {
+        handle_video_control(s, type, *data);
     } else if (type == "computer.input.nack") {
         stop_session(s);
     } else if (type == "input.audio.end") {
@@ -969,6 +1008,119 @@ void Hub::end_audio(const std::shared_ptr<Session>& s) {
     });
 }
 
+void Hub::handle_video_control(const std::shared_ptr<Session>& s, std::string_view type,
+                               const ecu::json::Value& data) {
+    if (!s->owner || s->capture_mode != "app" || s->target_app.empty()) return;
+    const auto* epoch = data.get("session_epoch");
+    if (!epoch || !epoch->is_string() || epoch->as_string().empty() || epoch->as_string().size() > 64) return;
+    const auto* action = data.get("id");
+    const int64_t id = action && action->is_int() ? action->as_int() : 0;
+    auto result = [s, name = epoch->as_string(), id](bool ok, const std::string& detail) {
+        auto message = ecu::json::Value::object();
+        message["session_epoch"] = name;
+        message["id"] = id;
+        message["ok"] = ok;
+        if (!detail.empty()) message["status"] = detail;
+        s->send_envelope("video.control.result", std::move(message));
+    };
+    if (type == "video.control.end") {
+        std::lock_guard transition(s->transition_mu);
+        {
+            std::lock_guard lock(s->state_mu);
+            if (!s->video_control || s->video_control->epoch != epoch->as_string()) return;
+        }
+        stop_session(s);
+        return;
+    }
+    if (type == "video.control.begin") {
+        bool enabled = false;
+        {
+            std::lock_guard transition(s->transition_mu);
+            std::lock_guard lock(s->state_mu);
+            if (!s->privacy_blocked_locked() && !s->video_control && !s->action_busy &&
+                s->configured_mode == "background" && s->allows_input_locked("background") &&
+                s->reported_held.empty()) {
+                auto stream = std::make_shared<Session::VideoControl>();
+                stream->epoch = epoch->as_string();
+                s->video_control = std::move(stream);
+                enabled = true;
+            }
+        }
+        result(enabled, enabled ? "ready" : "unavailable");
+        return;
+    }
+    if (type != "video.control.action" || id <= 0) return;
+
+    const auto* seq = data.get("expected_seq");
+    const auto* wire_lines = data.get("lines");
+    if (!seq || !seq->is_int() || seq->as_int() <= 0 || !wire_lines || !wire_lines->is_array() ||
+        wire_lines->as_array().empty() || wire_lines->as_array().size() > 8) {
+        result(false, "invalid_action");
+        return;
+    }
+    std::vector<std::string> lines;
+    for (const auto& wire : wire_lines->as_array()) {
+        if (!wire.is_string() || wire.as_string().size() > 128) { result(false, "invalid_action"); return; }
+        const auto parsed = ecu::commands::parse_line(wire.as_string());
+        const auto* command = parsed ? std::get_if<ecu::commands::ParsedCommand>(&*parsed) : nullptr;
+        if (!command || (command->verb != "move" && command->verb != "click" && command->verb != "double" &&
+                         command->verb != "scroll" && command->verb != "drag" && command->verb != "press")) {
+            result(false, "invalid_action");
+            return;
+        }
+        lines.push_back(wire.as_string());
+    }
+    auto timeline = data.get("timeline") ? *data.get("timeline") : ecu::json::Value();
+    if (!timeline.is_null() && (!timeline.is_array() || timeline.as_array().size() != lines.size() ||
+        std::any_of(timeline.as_array().begin(), timeline.as_array().end(), [](const auto& offset) {
+            return !offset.is_int() || offset.as_int() < 0 || offset.as_int() > 60;
+        }))) {
+        result(false, "invalid_schedule");
+        return;
+    }
+    const auto expected = static_cast<uint64_t>(seq->as_int());
+    std::shared_ptr<Session::VideoControl> stream;
+    int64_t hold = 0;
+    std::string rejection;
+    {
+        std::lock_guard lock(s->state_mu);
+        stream = s->video_control;
+        if (!stream || stream->epoch != epoch->as_string() || s->privacy_blocked_locked())
+            rejection = "stale_session";
+        else if (stream->last_action >= id)
+            rejection = "duplicate";
+        else {
+            // Commit the ID even if busy or stale, so it cannot be replayed.
+            stream->last_action = id;
+            if (stream->busy) rejection = "busy";
+            else if (!s->video_frame_compatible_locked(expected)) rejection = "stale_frame";
+            else { stream->busy = true; hold = s->hold_generation; }
+        }
+    }
+    if (!rejection.empty()) { result(false, rejection); return; }
+    launch([this, s, stream, result, expected, hold, lines = std::move(lines), timeline = std::move(timeline)] {
+        bool keep = false;
+        std::string error;
+        const auto order = timeline.is_null() ? nullptr : &timeline;
+        const auto response = dispatch_lines(s, lines, expected, "", order, 60, 0, 60,
+                                             "执行已授权的实时操作", "video", "", false, keep, false, error,
+                                             &stream->cancelled, hold, "background", true, stream->epoch);
+        bool all_ok = false;
+        if (const auto* replies = response.get("value"); replies && replies->is_array() && replies->as_array().size() == lines.size()) {
+            all_ok = std::all_of(replies->as_array().begin(), replies->as_array().end(), [](const auto& reply) {
+                return reply.is_string() && reply.as_string().ends_with(" (ok)");
+            });
+        }
+        std::lock_guard transition(s->transition_mu);
+        {
+            std::lock_guard lock(s->state_mu);
+            if (s->video_control != stream || stream->cancelled.load()) return;
+            stream->busy = false;
+        }
+        result(all_ok, all_ok ? "executed" : "not_verified");
+    });
+}
+
 void Hub::stop_session(const std::shared_ptr<Session>& s) {
     std::lock_guard transition(s->transition_mu);
     {
@@ -978,6 +1130,7 @@ void Hub::stop_session(const std::shared_ptr<Session>& s) {
         s->guide_table.clear();
         s->last_native_table.clear();
         ++s->stop_generation;
+        s->cancel_video_locked();
         s->safety.reset();
         s->cancel_audio_locked();
         s->cancel_waits_locked();
@@ -1270,23 +1423,70 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
     }
 
     if (op == "observe") {
+        const auto* since = req.get("if_seq");
+        const auto* wait = req.get("wait_ms");
+        if (wait && (!wait->is_int() || wait->as_int() < 0 || wait->as_int() > 1500))
+            return make_err("wait_ms 须在 0 到 1500 毫秒之间");
+        const int64_t wait_ms = wait ? wait->as_int() : 0;
+        if (wait_ms > 0 && (!since || !since->is_int() || since->as_int() < 0))
+            return make_err("等待画面变化时须提供有效的 if_seq");
         std::unique_lock<std::mutex> lock(s->state_mu);
-        if (s->privacy_blocked_locked()) return make_err("隐私保护已暂停共享。" + s->privacy_reason_locked());
-        if (s->ring.empty()) {
-            s->state_cv.wait_for(lock, std::chrono::milliseconds(1500), [&] {
-                return !s->ring.empty() || s->privacy_blocked_locked() || !s->alive.load();
+        const auto hold_gen = s->hold_generation;
+        const auto stop_gen = s->stop_generation;
+        auto invalidated = [&] {
+            return s->privacy_blocked_locked() || s->hold_generation != hold_gen ||
+                   s->stop_generation != stop_gen || !s->alive.load();
+        };
+        auto complete = [&] {
+            return !s->ring.empty() && s->ring.back().width > 0 && s->ring.back().height > 0;
+        };
+        // Hold the requested reference for the duration of a conditional
+        // wait. An unchanged feed can rotate every entry out of the ring.
+        auto find_reference = [&]() -> const FrameEntry* {
+            const auto prior = std::find_if(s->ring.begin(), s->ring.end(), [&](const FrameEntry& f) {
+                return since && since->is_int() && since->as_int() >= 0 &&
+                       f.seq == static_cast<uint64_t>(since->as_int()) && f.hold_generation == hold_gen;
             });
+            return prior == s->ring.end() ? nullptr : &*prior;
+        };
+        FrameEntry saved;
+        const FrameEntry* reference = nullptr;
+        if (wait_ms > 0) {
+            if (const auto* prior = find_reference()) {
+                saved.width = prior->width;
+                saved.height = prior->height;
+                saved.display = prior->display;
+                saved.raw_jpeg = prior->raw_jpeg;
+                reference = &saved;
+            }
+        }
+        auto unchanged = [&](const FrameEntry* prior) {
+            if (!prior || s->ring.empty()) return false;
+            const auto& newest = s->ring.back();
+            return prior->width == newest.width && prior->height == newest.height &&
+                   newest.hold_generation == hold_gen && prior->display == newest.display &&
+                   prior->raw_jpeg == newest.raw_jpeg;
+        };
+        if (s->privacy_blocked_locked()) return make_err("隐私保护已暂停共享。" + s->privacy_reason_locked());
+        if (wait_ms > 0) {
+            s->state_cv.wait_for(lock, std::chrono::milliseconds(wait_ms), [&] {
+                return invalidated() || (complete() && !unchanged(reference));
+            });
+        } else {
+            if (s->ring.empty()) {
+                s->state_cv.wait_for(lock, std::chrono::milliseconds(1500), [&] {
+                    return invalidated() || !s->ring.empty();
+                });
+            }
+            if (!invalidated() && !s->ring.empty() && !complete()) {
+                s->state_cv.wait_for(lock, std::chrono::milliseconds(150), [&] {
+                    return invalidated() || s->ring.empty() || complete();
+                });
+            }
         }
         if (s->privacy_blocked_locked()) return make_err("隐私保护已暂停共享。" + s->privacy_reason_locked());
-        if (s->ring.empty()) return make_err("暂无共享画面");
-        if (s->ring.back().width == 0 || s->ring.back().height == 0) {
-            s->state_cv.wait_for(lock, std::chrono::milliseconds(150), [&] {
-                return s->ring.empty() || (s->ring.back().width > 0 && s->ring.back().height > 0) ||
-                       s->privacy_blocked_locked() || !s->alive.load();
-            });
-        }
-        if (s->privacy_blocked_locked()) return make_err("隐私保护已暂停共享。" + s->privacy_reason_locked());
-        if (s->ring.empty()) return make_err("暂无共享画面");
+        if (invalidated()) return make_err("观察已停止或共享状态已变化。");
+        if (s->ring.empty() || (wait_ms > 0 && !complete())) return make_err("暂无共享画面");
         const FrameEntry& newest = s->ring.back();
         int out_w = newest.width;
         int out_h = newest.height;
@@ -1299,21 +1499,10 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                 }
             }
         }
-        bool unchanged = false;
-        if (auto* prev = req.get("if_seq"); prev && prev->is_int()) {
-            const uint64_t want = static_cast<uint64_t>(prev->as_int());
-            for (const auto& f : s->ring) {
-                if (f.seq == want && f.width == newest.width && f.height == newest.height &&
-                    f.hold_generation == s->hold_generation && newest.hold_generation == s->hold_generation &&
-                    f.display == newest.display && f.raw_jpeg == newest.raw_jpeg) {
-                    unchanged = true;
-                    break;
-                }
-            }
-        }
+        const bool same = unchanged(wait_ms > 0 ? reference : find_reference());
         ecu::json::Value v = ecu::json::Value::object();
-        if (!unchanged) v["jpeg"] = newest.jpeg_b64;
-        v["unchanged"] = unchanged;
+        if (!same) v["jpeg"] = newest.jpeg_b64;
+        v["unchanged"] = same;
         v["seq"] = static_cast<int64_t>(newest.seq);
         v["width"] = out_w;
         v["height"] = out_h;
@@ -1836,7 +2025,9 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                                      std::string& error_out,
                                      const std::atomic_bool* cancelled,
                                      std::optional<int64_t> planned_generation,
-                                     const std::string& requested_mode) {
+                                     const std::string& requested_mode,
+                                     bool require_confirmations,
+                                     const std::string& video_epoch) {
     error_out.clear();
     auto fail = [&](const std::string& msg) -> ecu::json::Value {
         error_out = msg;
@@ -1850,8 +2041,6 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
     }
 
     uint64_t frame_seq = 0;
-    int before_w = 0;
-    int before_h = 0;
     int64_t hold_gen = 0, stop_gen = 0;
     std::string before_jpeg;
     std::string mode_snapshot;
@@ -1875,16 +2064,14 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             frame_seq = s->ring.back().seq;
             before_jpeg = s->ring.back().raw_jpeg;
             before_display = s->ring.back().display;
-            for (auto it = s->ring.rbegin(); it != s->ring.rend(); ++it) {
-                if (it->width > 0 && it->height > 0) {
-                    before_w = it->width;
-                    before_h = it->height;
-                    break;
-                }
-            }
         }
-        if (expected_seq && *expected_seq != frame_seq) {
-            return fail("stale_frame：画面已更新，请重新观察后再操作");
+        if (expected_seq) {
+            const bool valid = video_epoch.empty()
+                ? (*expected_seq == frame_seq)
+                : s->video_frame_compatible_locked(*expected_seq);
+            if (!valid) {
+                return fail("stale_frame：画面已更新，请重新观察后再操作");
+            }
         }
         if (!expected_table.empty()) {
             if (s->last_native_table.empty() || s->last_native_table != expected_table ||
@@ -1989,14 +2176,12 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         std::set<std::string> reported_held;
         std::string focus_title;
         std::string platform_name;
-        int64_t turn_num = 0;
         {
             std::lock_guard<std::mutex> lock(s->state_mu);
-            confirmations_on = s->confirmations;
+            confirmations_on = require_confirmations || s->confirmations;
             reported_held = s->reported_held;
             focus_title = s->ax_focus_title;
             platform_name = s->platform;
-            turn_num = ++s->turn_counter;
         }
 
         // Run SafetyGate on every command before emitting computer.commands.
@@ -2035,6 +2220,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 cobj["element"] = std::move(el);
             }
             if (drag_hz > 0) cobj["drag_hz"] = drag_hz;
+            if (!video_epoch.empty()) cobj["video_epoch"] = video_epoch;
             if (!cues.empty()) {
                 ecu::json::Value cue_obj = ecu::json::Value::object();
                 cue_obj["id"] = cues[i].id;
@@ -2075,7 +2261,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         double feedback_after = -1;
         auto record_success = [&](const PreparedCmd& p, const json::Value& result) {
             any_ok = true;
-            if (automatic_snapshot && want_feedback) {
+            if (want_feedback) {
                 if (const auto* after = result.get("feedback_after"); after && after->is_number())
                     feedback_after = std::max(feedback_after, after->as_double());
             }
@@ -2094,6 +2280,17 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 auto err = r.get("error") ? r.get("error")->as_string_or("failed") : "failed";
                 results.as_array().push_back(p.line + " (" + err + ")");
             }
+        };
+
+        // Use the receipt timestamp, not the dispatch worker's wake-up time.
+        // A shared batch origin is meaningful but must never enter per-step totals.
+        auto report_receipt = [&](const PreparedCmd& p, double sent, double received, bool batch) {
+            std::lock_guard transition(s->transition_mu);
+            if (!can_send()) return;
+            ecu::json::Value report = ecu::json::Value::object();
+            report["cmd_id"] = p.cid;
+            report[batch ? "batch_ms" : "disp"] = std::max(0.0, (received - sent) * 1000.0);
+            s->send_envelope("clock.report", std::move(report));
         };
 
         if (!needs_confirm_or_deny) {
@@ -2129,8 +2326,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             transition.unlock();
             for (size_t i = 0; i < prepared.size(); ++i) {
                 const auto& p = prepared[i];
-                auto r = s->wait_reply(p.cid, 10000);
-                const double t_done = steady_now_s();
+                double received_at = 0;
+                auto r = s->wait_reply(p.cid, 10000, &received_at);
                 if (!r) {
                     results.as_array().push_back(p.line + (can_send() ? " (timeout)" :
                         " (cancelled: 操作已中断，可能已执行，请先核对结果)"));
@@ -2139,14 +2336,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 } else {
                     record_failure(p, *r);
                 }
-                ecu::json::Value clk = ecu::json::Value::object();
-                clk["turn"] = turn_num;
-                clk["index"] = static_cast<int64_t>(i + 1);
-                clk["command"] = p.line;
-                ecu::json::Value clocks = ecu::json::Value::object();
-                clocks["dispatch"] = std::round((t_done - t_send) * 10000.0) / 10.0;
-                clk["clocks"] = std::move(clocks);
-                s->send_envelope("clock.report", std::move(clk));
+                if (r) report_receipt(p, t_send, received_at, prepared.size() > 1);
             }
         } else {
             {
@@ -2254,8 +2444,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                     continue;
                 }
                 transition.unlock();
-                auto r = s->wait_reply(p.cid, 10000);
-                const double t_done = steady_now_s();
+                double received_at = 0;
+                auto r = s->wait_reply(p.cid, 10000, &received_at);
                 if (!r) {
                     results.as_array().push_back(p.line + (can_send() ? " (timeout)" :
                         " (cancelled: 操作已中断，可能已执行，请先核对结果)"));
@@ -2264,14 +2454,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 } else {
                     record_failure(p, *r);
                 }
-                ecu::json::Value clk = ecu::json::Value::object();
-                clk["turn"] = turn_num;
-                clk["index"] = static_cast<int64_t>(i + 1);
-                clk["command"] = p.line;
-                ecu::json::Value clocks = ecu::json::Value::object();
-                clocks["dispatch"] = std::round((t_done - t_send) * 10000.0) / 10.0;
-                clk["clocks"] = std::move(clocks);
-                s->send_envelope("clock.report", std::move(clk));
+                if (r) report_receipt(p, t_send, received_at, false);
             }
         }
 
@@ -2295,62 +2478,47 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 return f.seq > frame_seq && f.hold_generation == hold_gen && f.captured_after(feedback_after);
             };
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(after_ms);
-            const auto first_wait = std::chrono::milliseconds(after_ms >= 80 ? 55 : after_ms);
-            auto wait_new = [&](std::chrono::steady_clock::time_point until) -> bool {
-                std::unique_lock<std::mutex> lock(s->state_mu);
-                return s->state_cv.wait_until(lock, until, [&] {
-                    return (!s->ring.empty() && eligible(s->ring.back()) &&
-                            s->ring.back().width > 0 && s->ring.back().height > 0) ||
-                           s->privacy_blocked_locked() || s->hold_generation != hold_gen || s->stop_generation != stop_gen || !s->alive.load();
-                });
+            auto invalidated = [&] {
+                return s->privacy_blocked_locked() || s->hold_generation != hold_gen ||
+                       s->stop_generation != stop_gen || !s->alive.load() || (cancelled && cancelled->load());
             };
-            bool got = wait_new(std::min(deadline, std::chrono::steady_clock::now() + first_wait));
-            if (!got && std::chrono::steady_clock::now() < deadline && s->alive.load()) {
-                // Ask client for one fresh masked feedback frame if still inside budget
-                s->send_envelope("media.frame.refresh", ecu::json::Value::object());
-                got = wait_new(deadline);
+            auto ready = [&] {
+                return !s->ring.empty() && eligible(s->ring.back()) &&
+                       s->ring.back().width > 0 && s->ring.back().height > 0;
+            };
+            std::unique_lock lock(s->state_mu);
+            // Give the stream one display tick to win, then request a fallback.
+            // Both paths can satisfy the same deadline; neither replays input.
+            s->state_cv.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() +
+                                                 std::chrono::milliseconds(16)), [&] {
+                return invalidated() || ready();
+            });
+            if (!invalidated() && !ready() && std::chrono::steady_clock::now() < deadline) {
+                lock.unlock();
+                {
+                    std::lock_guard transition(s->transition_mu);
+                    if (can_send()) s->send_envelope("media.frame.refresh", ecu::json::Value::object());
+                }
+                lock.lock();
+                s->state_cv.wait_until(lock, deadline, [&] { return invalidated() || ready(); });
             }
-            {
-                std::unique_lock<std::mutex> lock(s->state_mu);
-                // If first new frame has identical pixels, wait briefly (<=38ms) inside budget
-                if (got && !s->privacy_blocked_locked() && s->hold_generation == hold_gen && !s->ring.empty() &&
-                    eligible(s->ring.back()) && s->ring.back().raw_jpeg == before_jpeg) {
-                    const uint64_t seen_seq = s->ring.back().seq;
-                    const auto slack_end = std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(38));
-                    if (slack_end > std::chrono::steady_clock::now()) {
-                        s->state_cv.wait_until(lock, slack_end, [&] {
-                            return (!s->ring.empty() && s->ring.back().seq > seen_seq && eligible(s->ring.back()) &&
-                                    s->ring.back().width > 0 && s->ring.back().height > 0 &&
-                                    s->ring.back().raw_jpeg != before_jpeg) ||
-                                   s->privacy_blocked_locked() || s->hold_generation != hold_gen || s->stop_generation != stop_gen || !s->alive.load();
-                        });
-                    }
-                }
-                if (!s->privacy_blocked_locked() && s->hold_generation == hold_gen &&
-                    !s->ring.empty() && eligible(s->ring.back())) {
-                    const auto& f = s->ring.back();
-                    int fw = f.width;
-                    int fh = f.height;
-                    if (fw == 0 || fh == 0) {
-                        for (auto it = s->ring.rbegin(); it != s->ring.rend(); ++it) {
-                            if (it->width > 0 && it->height > 0) {
-                                fw = it->width;
-                                fh = it->height;
-                                break;
-                            }
-                        }
-                        if (fw == 0 || fh == 0) {
-                            fw = before_w;
-                            fh = before_h;
-                        }
-                    }
-                    out["jpeg"] = f.jpeg_b64;
-                    out["seq"] = static_cast<int64_t>(f.seq);
-                    out["width"] = fw;
-                    out["height"] = fh;
-                    out["changed"] = (f.raw_jpeg != before_jpeg);
-                    fresh = true;
-                }
+            // A post-input frame can still show an unchanged UI. Give a change
+            // a short chance to arrive, without withholding identical fresh feedback.
+            if (!invalidated() && ready() && s->ring.back().raw_jpeg == before_jpeg) {
+                const auto slack_end = std::min(deadline, std::chrono::steady_clock::now() +
+                                                std::chrono::milliseconds(38));
+                s->state_cv.wait_until(lock, slack_end, [&] {
+                    return invalidated() || (ready() && s->ring.back().raw_jpeg != before_jpeg);
+                });
+            }
+            if (!invalidated() && ready()) {
+                const auto& f = s->ring.back();
+                out["jpeg"] = f.jpeg_b64;
+                out["seq"] = static_cast<int64_t>(f.seq);
+                out["width"] = f.width;
+                out["height"] = f.height;
+                out["changed"] = (f.raw_jpeg != before_jpeg);
+                fresh = true;
             }
         }
         out["fresh_frame"] = fresh;

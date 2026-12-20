@@ -583,6 +583,7 @@ public struct ControlCue: Codable, Equatable, Sendable {
 }
 
 public struct WireCommand: Codable, Equatable, Sendable {
+    public var video_epoch: String?
     public var cue: ControlCue?
     public var activity: ControlPlan?
     public struct Target: Codable, Equatable, Sendable {
@@ -767,7 +768,10 @@ public struct ClockReport: Codable, Equatable, Sendable {
     public var net: Double?
     public var inf: Double?
     public var line: Double?
+    /// Hub dispatch to receipt for a command sent individually, in milliseconds.
     public var disp: Double?
+    /// Elapsed from the shared dispatch of a batch to this receipt; not additive.
+    public var batch_ms: Double?
     public var app: Double?
     public var fb: Double?
 }

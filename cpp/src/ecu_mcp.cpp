@@ -361,6 +361,7 @@ Value StdioServer::tool_definitions() {
     {
         Value p = Value::object();
         p["if_seq"] = prop("integer", "上次画面序号，画面未变时可省略图片");
+        p["wait_ms"] = prop("integer", "配合 if_seq 等待画面变化的上限（0–1500 毫秒），变化即返回");
         a.push_back(make_schema("ex_c_use_observe", "查看共享桌面画面、序号和当前模式。", std::move(p)));
     }
     a.push_back(make_schema("ex_c_use_windows", "列出当前共享范围内的原生窗口。", Value::object()));

@@ -1,0 +1,16 @@
+source,model,sample,step,frame,command,x,y,frame_to_model_ms,action_to_receipt_ms,action_to_post_frame_ms,executor_receipt_ok,receipt_status
+loopback_with_cpp_hub,ollama:qwen3.5:9b,1,1,3,click 278 600,284.672,383.4,5223.243292,2.060584,8.379834,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,1,2,164,click 625 600,640,383.4,1188.572125,2.0145,14.937625,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,1,3,202,double 922 600,944.128,383.4,1044.571208,1.529333,20.971958,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,2,1,2,click 267 580,273.408,371.52,287.413709,2.126167,9.145292,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,2,2,12,click 637 580,652.288,371.52,1036.672042,1.342708,33.158708,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,2,3,47,click 894 580,915.456,371.52,976.82325,2.083208,22.871708,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,3,1,2,click 267 584,273.408,373.89599999999996,268.841833,1.210458,6.918542,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,3,2,12,click 630 584,645.12,373.89599999999996,984.70375,2.317,29.709583,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,3,3,45,double 893 584,914.432,373.89599999999996,1017.165333,1.944583,21.324708,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,4,1,2,click 267 580,273.408,371.52,259.117417,1.499166,18.869666,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,4,2,12,click 513 580,525.312,371.52,1020.807042,1.9785,35.027791,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,4,3,46,click 794 580,813.056,371.52,1088.812792,2.126792,18.478917,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,5,1,2,click 286 570,292.864,365.58,325.035167,2.196417,14.750167,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,5,2,14,click 630 570,645.12,365.58,1109.038042,1.244167,4.234625,True,executed
+loopback_with_cpp_hub,ollama:qwen3.5:9b,5,3,49,double 900 570,921.6,365.58,1056.914917,2.46425,16.983916,True,executed

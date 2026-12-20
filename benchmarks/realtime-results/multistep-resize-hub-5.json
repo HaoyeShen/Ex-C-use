@@ -1,0 +1,323 @@
+{
+  "model" : "fake:multistep",
+  "reports" : [
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        438.176292,
+        163.192917
+      ],
+      "droppedVideoFrames" : 8,
+      "executorReceiptsAllOK" : true,
+      "model" : "fake:multistep",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 3）click 189 405 -> 回执 ok:executed",
+        "第 2 轮（帧 11）画面已过期（stale_frame），重新观察最新画面",
+        "执行第 2 步（基于帧 21）click 512 405 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 26）click 835 405 -> 回执 ok:executed",
+        "第 5 轮（帧 33, 1024x594）模型确认完成：scripted:done(summary: \"DONE 3\/3 - COMPLETED\")"
+      ],
+      "staleRejections" : 1,
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 7.041375,
+          "actionToReceiptMs" : 1.341917,
+          "command" : "click 189 405",
+          "executorReceiptOK" : true,
+          "frame" : 3,
+          "frameToModelMs" : 151.542792,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 188.6315789473684,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 1.620583,
+          "actionToReceiptMs" : 1.148667,
+          "command" : "click 512 405",
+          "executorReceiptOK" : true,
+          "frame" : 21,
+          "frameToModelMs" : 151.294958,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 18.40825,
+          "actionToReceiptMs" : 0.964833,
+          "command" : "click 835 405",
+          "executorReceiptOK" : true,
+          "frame" : 26,
+          "frameToModelMs" : 154.11325,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 835.3684210526316,
+          "y" : 431.99999999999994
+        }
+      ],
+      "submitToFirstActionMs" : 338.988166,
+      "submitToFirstVisibleMs" : 339.838375,
+      "summary" : "DONE 3\/3 - COMPLETED",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 1117.036916
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        432.744,
+        168.461625
+      ],
+      "droppedVideoFrames" : 7,
+      "executorReceiptsAllOK" : true,
+      "model" : "fake:multistep",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 189 405 -> 回执 ok:executed",
+        "第 2 轮（帧 9）画面已过期（stale_frame），重新观察最新画面",
+        "执行第 2 步（基于帧 18）click 512 405 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 23）click 835 405 -> 回执 ok:executed",
+        "第 5 轮（帧 29, 1024x594）模型确认完成：scripted:done(summary: \"DONE 3\/3 - COMPLETED\")"
+      ],
+      "staleRejections" : 1,
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 15.35325,
+          "actionToReceiptMs" : 1.195375,
+          "command" : "click 189 405",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 152.309292,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 188.6315789473684,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 5.393959,
+          "actionToReceiptMs" : 0.989667,
+          "command" : "click 512 405",
+          "executorReceiptOK" : true,
+          "frame" : 18,
+          "frameToModelMs" : 152.353625,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 5.8095,
+          "actionToReceiptMs" : 1.180959,
+          "command" : "click 835 405",
+          "executorReceiptOK" : true,
+          "frame" : 23,
+          "frameToModelMs" : 155.090166,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 835.3684210526316,
+          "y" : 431.99999999999994
+        }
+      ],
+      "submitToFirstActionMs" : 236.261875,
+      "submitToFirstVisibleMs" : 236.92725,
+      "summary" : "DONE 3\/3 - COMPLETED",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 1003.017584
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        437.329708,
+        169.231709
+      ],
+      "droppedVideoFrames" : 7,
+      "executorReceiptsAllOK" : true,
+      "model" : "fake:multistep",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 189 405 -> 回执 ok:executed",
+        "第 2 轮（帧 9）画面已过期（stale_frame），重新观察最新画面",
+        "执行第 2 步（基于帧 18）click 512 405 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 23）click 835 405 -> 回执 ok:executed",
+        "第 5 轮（帧 29, 1024x594）模型确认完成：scripted:done(summary: \"DONE 3\/3 - COMPLETED\")"
+      ],
+      "staleRejections" : 1,
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 19.823208,
+          "actionToReceiptMs" : 1.84775,
+          "command" : "click 189 405",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 154.23525,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 188.6315789473684,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 5.677875,
+          "actionToReceiptMs" : 1.534917,
+          "command" : "click 512 405",
+          "executorReceiptOK" : true,
+          "frame" : 18,
+          "frameToModelMs" : 151.885875,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 1.068166,
+          "actionToReceiptMs" : 1.027416,
+          "command" : "click 835 405",
+          "executorReceiptOK" : true,
+          "frame" : 23,
+          "frameToModelMs" : 155.067458,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 835.3684210526316,
+          "y" : 431.99999999999994
+        }
+      ],
+      "submitToFirstActionMs" : 236.63725,
+      "submitToFirstVisibleMs" : 237.879333,
+      "summary" : "DONE 3\/3 - COMPLETED",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 1006.009042
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        410.618375,
+        190.316917
+      ],
+      "droppedVideoFrames" : 8,
+      "executorReceiptsAllOK" : true,
+      "model" : "fake:multistep",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 189 405 -> 回执 ok:executed",
+        "第 2 轮（帧 9）画面已过期（stale_frame），重新观察最新画面",
+        "执行第 2 步（基于帧 17）click 512 405 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 23）click 835 405 -> 回执 ok:executed",
+        "第 5 轮（帧 29, 1024x594）模型确认完成：scripted:done(summary: \"DONE 3\/3 - COMPLETED\")"
+      ],
+      "staleRejections" : 1,
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 14.000042,
+          "actionToReceiptMs" : 0.96,
+          "command" : "click 189 405",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 152.996834,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 188.6315789473684,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 23.124083,
+          "actionToReceiptMs" : 1.6775,
+          "command" : "click 512 405",
+          "executorReceiptOK" : true,
+          "frame" : 17,
+          "frameToModelMs" : 153.728667,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 12.28075,
+          "actionToReceiptMs" : 2.456958,
+          "command" : "click 835 405",
+          "executorReceiptOK" : true,
+          "frame" : 23,
+          "frameToModelMs" : 151.825458,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 835.3684210526316,
+          "y" : 431.99999999999994
+        }
+      ],
+      "submitToFirstActionMs" : 237.771292,
+      "submitToFirstVisibleMs" : 238.350667,
+      "summary" : "DONE 3\/3 - COMPLETED",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 1018.703334
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        424.851791,
+        174.452625
+      ],
+      "droppedVideoFrames" : 7,
+      "executorReceiptsAllOK" : true,
+      "model" : "fake:multistep",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 189 405 -> 回执 ok:executed",
+        "第 2 轮（帧 9）画面已过期（stale_frame），重新观察最新画面",
+        "执行第 2 步（基于帧 18）click 512 405 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 23）click 835 405 -> 回执 ok:executed",
+        "第 5 轮（帧 29, 1024x594）模型确认完成：scripted:done(summary: \"DONE 3\/3 - COMPLETED\")"
+      ],
+      "staleRejections" : 1,
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 16.420041,
+          "actionToReceiptMs" : 1.6655,
+          "command" : "click 189 405",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 154.024709,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 188.6315789473684,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 9.98225,
+          "actionToReceiptMs" : 0.940584,
+          "command" : "click 512 405",
+          "executorReceiptOK" : true,
+          "frame" : 18,
+          "frameToModelMs" : 150.832542,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 431.99999999999994
+        },
+        {
+          "actionToPostFrameMs" : 5.288125,
+          "actionToReceiptMs" : 1.582959,
+          "command" : "click 835 405",
+          "executorReceiptOK" : true,
+          "frame" : 23,
+          "frameToModelMs" : 155.127792,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 835.3684210526316,
+          "y" : 431.99999999999994
+        }
+      ],
+      "submitToFirstActionMs" : 244.121167,
+      "submitToFirstVisibleMs" : 245.038583,
+      "summary" : "DONE 3\/3 - COMPLETED",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 1013.909917
+    }
+  ],
+  "samples" : 5,
+  "succeeded" : 5,
+  "withHub" : true
+}

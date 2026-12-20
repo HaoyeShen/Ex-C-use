@@ -25,7 +25,7 @@ struct Args {
 
     init(_ argv: [String]) {
         var i = 0
-        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect"]
+        let flagNames: Set<String> = ["overlay", "drive-consent", "json", "no-capture", "help", "no-ax", "sheet", "in-app-frame", "full-display", "live", "speak", "rect", "realtime-control", "gpt-live-video", "no-hub"]
         while i < argv.count {
             let a = argv[i]
             if a.hasPrefix("--") {
@@ -60,6 +60,13 @@ let usage = """
 usage: ecu-client <command> [options]
   connect       stream to a brain and execute its commands
                 --game-mode on|off   游戏模式（默认开启）
+                --realtime-peer URL  显式共享单应用视频到本机接收端
+                --realtime-control   允许本机接收端请求后台操作，需要 --overlay
+                --gpt-live-video     显式启用 GPT-Live 单应用视频观察（API 计费）
+  video-receive    本机 WebRTC 接收端，输出帧号和控制回执
+  video-agent      使用视觉模型闭环驱动本地视频接收与控制
+  video-loopback-e2e 隔离多步 UI + C++ Hub SafetyGate + WebRTC H.264 闭环基准
+  gpt-live-probe   隔离单画布测试 OpenAI gpt-live-1.2 WebRTC 信令与视频推流
   act           run command lines locally, no brain
   ax            print an app's accessibility tree
   locate        print an element's center in frame pixels
@@ -124,6 +131,30 @@ case "doctor":
     Doctor.run()
 case "connect":
     Connect.run(args)
+case "video-receive":
+    #if canImport(ECUWebRTC)
+    VideoReceive.run()
+    #else
+    fail("此构建未启用 WebRTC")
+    #endif
+case "video-agent":
+    #if canImport(ECUWebRTC)
+    VideoAgentCommand.run(args)
+    #else
+    fail("此构建未启用 WebRTC")
+    #endif
+case "video-loopback-e2e":
+    #if canImport(ECUWebRTC)
+    VideoLoopbackE2ECommand.run(args)
+    #else
+    fail("此构建未启用 WebRTC")
+    #endif
+case "gpt-live-probe":
+    #if canImport(ECUWebRTC)
+    GPTLiveProbeCommand.run(args)
+    #else
+    fail("此构建未启用 WebRTC")
+    #endif
 case "overlay-demo":
     OverlayDemo.run(args)
 case "draw-shots":

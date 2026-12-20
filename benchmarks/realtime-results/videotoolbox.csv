@@ -1,0 +1,9 @@
+trial,request_low_latency,request_profile,profile_set_rc,hw_query_rc,vt_hardware,sps_profile_idc,frames,median_callback_ms,p95_callback_ms
+1,0,Baseline,0,0,1,66,60,3.48723,5.22304
+2,1,Baseline,0,-12900,-1,66,60,4.12563,4.93308
+3,0,High,0,0,1,100,60,5.20871,5.76154
+4,1,High,0,-12900,-1,100,60,2.98235,4.91892
+5,1,High,0,-12900,-1,100,60,3.92925,4.98954
+6,0,High,0,0,1,100,60,4.84456,5.66675
+7,1,Baseline,0,-12900,-1,66,60,3.53144,4.82654
+8,0,Baseline,0,0,1,66,60,4.24863,5.27929

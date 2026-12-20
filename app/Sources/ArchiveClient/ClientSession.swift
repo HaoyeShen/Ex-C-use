@@ -148,7 +148,7 @@ public final class ClientSession {
     }
     private var offeredAutomaticInput = false
     private var automaticForeground: Bool { automaticInputEnabled && executor.mode == .drive }
-    private var interruptsOnInput: Bool { automaticForeground || config.interruptsOnInput }
+    private var interruptsOnInput: Bool { automaticForeground || config.interruptsOnInput || realtimeControlEnabled }
     private var interruptiblePlan: Bool { planning || (automaticForeground && isExecuting) }
     func activeTarget(for proposed: String? = nil) -> String {
         guard automaticInputEnabled else { return noticeTarget }
@@ -197,6 +197,20 @@ public final class ClientSession {
         interruptsOnInput && !takeoverPending && !stopped &&
             (interruptiblePlan || busy || !executor.held.isEmpty)
     }
+    #if canImport(ECUWebRTC)
+    private var realtimeVideo: RealtimeVideoSession?
+    private var realtimeStarting = false
+    private var realtimeNetworkReady = false
+    private var realtimeAttached = false
+    private var realtimeControlReady = false
+    #endif
+    private var realtimeControlEnabled: Bool {
+        #if canImport(ECUWebRTC)
+        return realtimeVideo?.allowControl == true
+        #else
+        return false
+        #endif
+    }
     var capturer: ScreenCapturer?
     var tap: UserInputTap?
     var history: FrameHistory
@@ -210,7 +224,7 @@ public final class ClientSession {
             mappingLock.withLock { mappingSince = seq }
         }
         frames[seq] = mapping
-        if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
+        if frames.count > 96, let oldest = frames.keys.min() { frames[oldest] = nil }
         latest = mapping
     }
     /// Runs dry-run commands. Internal so tests can read what it recorded.
@@ -426,8 +440,12 @@ public final class ClientSession {
             let t = UserInputTap(clock: clock)
             t.tolerance = config.takeoverTolerance
             t.agentBusy = { [weak self] in self?.acceptsTakeover ?? false }
-            t.onDecision = { [weak self] d, _ in
-                DispatchQueue.main.async { self?.userInput(d) }
+            t.onDecision = { [weak self] decision, input in
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.realtimeControlEnabled { self.events.log("realtime manual takeover: \(input.kind.rawValue)") }
+                    self.userInput(decision)
+                }
             }
             t.onPointerDown = { [weak self] p in
                 DispatchQueue.main.async { self?.overlay?.model.manualClick(at:p) }
@@ -465,6 +483,7 @@ public final class ClientSession {
         endExecution()
         overlay?.controlNotice.stop()
         stopped = true
+        stopRealtimeVideo()
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
@@ -594,6 +613,7 @@ public final class ClientSession {
     /// Keep system error text and private app names out of the overlay.
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
+        stopRealtimeVideo()
         capturing = false
         let cause = error as NSError
         let message: String
@@ -968,6 +988,9 @@ public final class ClientSession {
         recordMapping(f.mapping, seq: f.seq)
         if config.isPrivate { overlay?.controlNotice.follow(f.display.id) }
         events.frame(f)
+        #if canImport(ECUWebRTC)
+        attachRealtimeVideoIfReady()
+        #endif
         refreshElements(seq: f.seq, mapping: f.mapping)
     }
 
@@ -1094,6 +1117,7 @@ public final class ClientSession {
         lastFocusAfter = nil
         framesHeld = why.map { ($0, since) }
         if let why {
+            stopRealtimeVideo()
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
             overlay?.model.showError(why.overlayText)
         } else {
@@ -1174,6 +1198,10 @@ public final class ClientSession {
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 events.connected(c)
             }
+        #if canImport(ECUWebRTC)
+        case "video.control.result":
+            handleRealtimeResult(env.data)
+        #endif
         case EventType.refreshFrame:
             // Resume only on request, with the original capture filter and masks.
             guard !stopped, config.captureEnabled, gameMode else { return }
@@ -1184,7 +1212,7 @@ public final class ClientSession {
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
                 if l.label == "Paused" || l.label == "Listening" || l.label == "Idle" {
-                    if l.label == "Paused" { cancelSpeech() }
+                    if l.label == "Paused" { cancelSpeech(); stopRealtimeVideo() }
                     takeoverPending = false
                     if l.label == "Listening", l.control_active == true, !stopped {
                         beginExecution(.control)
@@ -1559,6 +1587,21 @@ public final class ClientSession {
             }
         }
         let ticket = generation
+        #if canImport(ECUWebRTC)
+        let video = cmd.video_epoch == nil ? nil : realtimeVideo
+        if let epoch = cmd.video_epoch {
+            guard video?.epoch == epoch, video?.isActive == true, video?.feed.active == true,
+                  realtimeControlReady, takeoverAvailable(), framesHeld == nil, cmd.mode == "background" else {
+                finish(cmd, ExecOutcome(ok: false, error: "video_revoked", via: "none"))
+                return
+            }
+        }
+        #else
+        if cmd.video_epoch != nil {
+            finish(cmd, ExecOutcome(ok: false, error: "video_unavailable", via: "none"))
+            return
+        }
+        #endif
         let frameMapping = cmd.frame_seq.flatMap { frames[$0] }
         let mapping = frameMapping ?? latest
         let parseMapping = cmd.frame_seq == nil ? latest : frameMapping
@@ -1649,8 +1692,22 @@ public final class ClientSession {
                 }
                 return
             }
-            backend.cancelled = { [weak self] in self?.generation != ticket }
-            defer { backend.cancelled=nil }
+            let cancelled = { [weak self] in
+                if self?.generation != ticket { return true }
+                #if canImport(ECUWebRTC)
+                if let video { return !video.isActive || !video.feed.active }
+                #endif
+                return false
+            }
+            backend.cancelled = cancelled
+            defer { backend.cancelled = nil }
+            guard !cancelled() else {
+                DispatchQueue.main.async {
+                    guard self.generation == ticket else { return }
+                    self.finish(cmd, ExecOutcome(ok: false, error: "video_revoked", via: "none"))
+                }
+                return
+            }
             var measured = backend.execute(command, mapping: mapping, dragHz: cmd.drag_hz ?? 0)
             if cmd.cue != nil && measured.ok {
                 switch command {
@@ -1761,6 +1818,8 @@ public final class ClientSession {
             result.feedback_after=earliest
             capturer?.requestFeedbackFrame(after:earliest)
         }
+        // Store the command before the hub can acknowledge its receipt.
+        events.commandDone(cmd, out)
         send(EventType.commandResults, CommandResults(results: [result]))
         // The local note may name another app: log and show it, never send it.
         // While the model may see Ex C-use the pill can land in a frame, so
@@ -1769,7 +1828,6 @@ public final class ClientSession {
             events.log("cmd \(cmd.cmd_id): \(note)")
             if let o = overlay { o.model.showError(o.visibleToCapture ? "已被其他应用遮挡" : note) }
         }
-        events.commandDone(cmd, out)
         if cmd.activity != nil, overlay?.controlNotice.display != nil {
             overlay?.controlNotice.setPhase(out.ok ? "已发送" : "未执行")
         }
@@ -1803,6 +1861,7 @@ public final class ClientSession {
         controlTiming = ControlTiming()
         let interruptPlan = scope == .userInput && interruptsOnInput && interruptiblePlan && !takeoverPending
         if scope != nil {
+            stopRealtimeVideo()
             cancelSpeech()
             endExecution()
             overlay?.controlNotice.stop()
@@ -1854,4 +1913,134 @@ public final class ClientSession {
     }
 
     nonisolated(unsafe) static weak var current: ClientSession?
+}
+
+
+extension ClientSession {
+    public static var realtimeVideoAvailable: Bool {
+        #if canImport(ECUWebRTC)
+        true
+        #else
+        false
+        #endif
+    }
+
+    /// Call on the main queue after the authenticated local session connects.
+    @discardableResult
+    public func startRealtimeVideo(receiver: RealtimeVideoReceiver, allowControl: Bool = false) -> Bool {
+        #if canImport(ECUWebRTC)
+        guard realtimeVideo == nil, brainVerified, let token = config.ownerToken, !token.isEmpty,
+              BrainLaunch.localEndpoint(config.brainURL.absoluteString) != nil, config.isPrivate,
+              config.captureEnabled, config.mode == .background, !config.automaticInput,
+              config.capture.targetApp == nil || config.capture.targetApp == config.targetApp,
+              !stopped, !takeoverPending, framesHeld == nil, capturer != nil else { return false }
+        if allowControl {
+            guard takeoverAvailable(), overlay != nil, config.autoConfirm != true else { return false }
+        }
+        let epoch = UUID().uuidString
+        guard let video = RealtimeVideoSession(epoch: epoch, receiver: receiver, clock: clock,
+                                               allowControl: allowControl, onEvent: { [weak self] event in
+            DispatchQueue.main.async { self?.handleRealtime(event, epoch: epoch) }
+        }) else { return false }
+        realtimeVideo = video
+        attachRealtimeVideoIfReady()
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    public func stopRealtimeVideo() {
+        #if canImport(ECUWebRTC)
+        guard let video = realtimeVideo else { return }
+        realtimeVideo = nil
+        realtimeStarting = false
+        realtimeNetworkReady = false
+        realtimeAttached = false
+        realtimeControlReady = false
+        video.stop(.user)
+        capturer?.setVideoFeed(nil)
+        if video.allowControl { send("video.control.end", ["session_epoch": video.epoch]) }
+        events.log("realtime video stopped")
+        #endif
+    }
+
+    #if canImport(ECUWebRTC)
+    private func attachRealtimeVideoIfReady() {
+        guard let video = realtimeVideo, !stopped, !takeoverPending, framesHeld == nil,
+              lastFrameSeq > 0, let capturer else { return }
+        // Signal only after the first verified single-app image exists.
+        if !realtimeStarting {
+            realtimeStarting = true
+            video.start()
+        }
+        guard video.isActive, realtimeNetworkReady, !realtimeAttached else { return }
+        realtimeAttached = true
+        if video.allowControl {
+            send("video.control.begin", ["session_epoch": video.epoch])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak video] in
+                guard let self, let video, self.realtimeVideo === video, !self.realtimeControlReady else { return }
+                self.stopRealtimeVideo()
+            }
+        } else {
+            capturer.setVideoFeed(video.feed)
+            events.log("realtime video ready")
+        }
+    }
+
+    private func handleRealtimeResult(_ data: JSONValue) {
+        guard let video = realtimeVideo, video.epoch == data["session_epoch"]?.string, video.isActive,
+              let idValue = data["id"]?.double, let id = Int(exactly: idValue), let ok = data["ok"]?.bool, let status = data["status"]?.string else { return }
+        if id == 0 {
+            guard !realtimeControlReady, ok, status == "ready", let capturer, takeoverAvailable(),
+                  video.controlReady() else { stopRealtimeVideo(); return }
+            realtimeControlReady = true
+            capturer.setVideoFeed(video.feed)
+            events.log("realtime video and background control ready")
+        } else {
+            video.complete(id, ok: ok, status: status)
+        }
+    }
+
+    private func handleRealtime(_ event: RealtimeVideoSession.Event, epoch: String) {
+        guard let video = realtimeVideo, video.epoch == epoch else { return }
+        switch event {
+        case .ready:
+            realtimeNetworkReady = true
+            attachRealtimeVideoIfReady()
+        case .ended(let reason):
+            events.log("realtime video ended: \(reason.rawValue)")
+            // Revocation closes the feed before coming to the main queue.
+            // Cancel an already scheduled cue and release held input here.
+            if video.allowControl { halt(nack: .userInput) } else { stopRealtimeVideo() }
+        case .action(let request, let reference):
+            let actionSeq = reference.jpegSequence ?? lastFrameSeq
+            guard video.isActive, video.feed.active, realtimeControlReady, takeoverAvailable(),
+                  !stopped, !takeoverPending, framesHeld == nil, lastFrameSeq > 0, actionSeq > 0,
+                  frames[actionSeq] == reference.mapping, frames[lastFrameSeq] == reference.mapping,
+                  clock.now() - reference.capturedAt <= video.referenceMaxAge else {
+                video.complete(request.id, ok: false, status: "stale_or_blocked")
+                return
+            }
+            let lines = request.steps.compactMap { $0.line(map: reference.convert) }
+            guard lines.count == request.steps.count else {
+                video.complete(request.id, ok: false, status: "invalid_action")
+                return
+            }
+            var payload: [String: JSONValue] = ["session_epoch": .string(video.epoch), "id": .number(Double(request.id)),
+                                      "expected_seq": .number(Double(actionSeq)),
+                                      "lines": .array(lines.map(JSONValue.string))]
+            let offsets = request.steps.compactMap(\.frameOffset)
+            if !offsets.isEmpty {
+                guard offsets.count == lines.count, offsets.first == 0, offsets == offsets.sorted(),
+                      offsets.allSatisfy({ (0...60).contains($0) }) else {
+                    video.complete(request.id, ok: false, status: "invalid_schedule")
+                    return
+                }
+                payload["timeline"] = .array(offsets.map { .number(Double($0)) })
+            }
+            send("video.control.action", payload)
+        }
+    }
+    #endif
 }

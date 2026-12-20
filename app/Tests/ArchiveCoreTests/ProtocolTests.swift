@@ -49,6 +49,16 @@ import Testing
         #expect(rv["results"]?.array?.first?["error"]?.string == "stale_target")
     }
 
+    @Test func clockReportSeparatesBatchAndIndividualReceipts() throws {
+        let decoder = JSONDecoder()
+        let receipt = try decoder.decode(ClockReport.self, from: Data(#"{"cmd_id":"c1","disp":2.5}"#.utf8))
+        #expect(receipt.disp == 2.5 && receipt.batch_ms == nil && receipt.inf == nil)
+        let batch = try decoder.decode(ClockReport.self, from: Data(#"{"cmd_id":"c2","batch_ms":16.7}"#.utf8))
+        #expect(batch.batch_ms == 16.7 && batch.disp == nil)
+        let unbound = Data(#"{"turn":1,"index":1,"clocks":{"dispatch":5}}"#.utf8)
+        #expect(throws: DecodingError.self) { try decoder.decode(ClockReport.self, from: unbound) }
+    }
+
     @Test func labelKnownValues() {
         #expect(LabelUpdated(label: "Waiting for you").known == .waiting)
         #expect(LabelUpdated(label: "Something new").known == .working)

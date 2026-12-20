@@ -1,0 +1,308 @@
+{
+  "model" : "ollama:gemma4:12b",
+  "reports" : [
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        1130.980833,
+        1170.855708
+      ],
+      "executorReceiptsAllOK" : true,
+      "model" : "ollama:gemma4:12b",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 3）click 186 685 -> 回执 ok:executed",
+        "执行第 2 步（基于帧 18）click 500 688 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 55）click 815 688 -> 回执 ok:executed",
+        "第 4 轮（帧 90, 1024x594）模型确认完成：DONE \"已完成所有步骤\""
+      ],
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 2.115458,
+          "actionToReceiptMs" : 2.013833,
+          "command" : "click 186 685",
+          "executorReceiptOK" : true,
+          "frame" : 3,
+          "frameToModelMs" : 405.630708,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 190.464,
+          "y" : 433.89000000000004
+        },
+        {
+          "actionToPostFrameMs" : 31.538667,
+          "actionToReceiptMs" : 1.276583,
+          "command" : "click 500 688",
+          "executorReceiptOK" : true,
+          "frame" : 18,
+          "frameToModelMs" : 1114.221833,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 435.67199999999997
+        },
+        {
+          "actionToPostFrameMs" : 9.968917,
+          "actionToReceiptMs" : 2.025,
+          "command" : "click 815 688",
+          "executorReceiptOK" : true,
+          "frame" : 55,
+          "frameToModelMs" : 1124.387291,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 834.56,
+          "y" : 435.67199999999997
+        }
+      ],
+      "submitToFirstActionMs" : 576.9665,
+      "submitToFirstVisibleMs" : 578.060375,
+      "summary" : "已完成所有步骤",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 4034.879375
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        1249.403416,
+        1211.675834
+      ],
+      "executorReceiptsAllOK" : true,
+      "model" : "ollama:gemma4:12b",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 186 685 -> 回执 ok:executed",
+        "执行第 2 步（基于帧 16）click 500 688 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 56）click 815 688 -> 回执 ok:executed",
+        "第 4 轮（帧 93, 1024x594）模型确认完成：DONE \"已完成所有步骤\""
+      ],
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 17.325916,
+          "actionToReceiptMs" : 1.962416,
+          "command" : "click 186 685",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 405.466125,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 190.464,
+          "y" : 433.89000000000004
+        },
+        {
+          "actionToPostFrameMs" : 21.74675,
+          "actionToReceiptMs" : 1.430209,
+          "command" : "click 500 688",
+          "executorReceiptOK" : true,
+          "frame" : 16,
+          "frameToModelMs" : 1219.242417,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 435.67199999999997
+        },
+        {
+          "actionToPostFrameMs" : 20.676708,
+          "actionToReceiptMs" : 1.195208,
+          "command" : "click 815 688",
+          "executorReceiptOK" : true,
+          "frame" : 56,
+          "frameToModelMs" : 1177.163,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 834.56,
+          "y" : 435.67199999999997
+        }
+      ],
+      "submitToFirstActionMs" : 500.332542,
+      "submitToFirstVisibleMs" : 501.461542,
+      "summary" : "已完成所有步骤",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 4128.601375
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        1112.039375,
+        1359.546583
+      ],
+      "executorReceiptsAllOK" : true,
+      "model" : "ollama:gemma4:12b",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 186 685 -> 回执 ok:executed",
+        "执行第 2 步（基于帧 16）click 500 688 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 50）click 833 688 -> 回执 ok:executed",
+        "第 4 轮（帧 92, 1024x594）模型确认完成：DONE \"已完成所有步骤\""
+      ],
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 20.049833,
+          "actionToReceiptMs" : 2.020958,
+          "command" : "click 186 685",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 394.07925,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 190.464,
+          "y" : 433.89000000000004
+        },
+        {
+          "actionToPostFrameMs" : 14.668833,
+          "actionToReceiptMs" : 1.355625,
+          "command" : "click 500 688",
+          "executorReceiptOK" : true,
+          "frame" : 16,
+          "frameToModelMs" : 1080.803708,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 435.67199999999997
+        },
+        {
+          "actionToPostFrameMs" : 6.601333,
+          "actionToReceiptMs" : 1.80675,
+          "command" : "click 833 688",
+          "executorReceiptOK" : true,
+          "frame" : 50,
+          "frameToModelMs" : 1331.080708,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 852.992,
+          "y" : 435.67199999999997
+        }
+      ],
+      "submitToFirstActionMs" : 480.300042,
+      "submitToFirstVisibleMs" : 481.4625,
+      "summary" : "已完成所有步骤",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 4369.250125
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        1353.428875,
+        1230.696958
+      ],
+      "executorReceiptsAllOK" : true,
+      "model" : "ollama:gemma4:12b",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 186 685 -> 回执 ok:executed",
+        "执行第 2 步（基于帧 17）click 500 688 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 57）click 833 688 -> 回执 ok:executed",
+        "第 4 轮（帧 96, 1024x594）模型确认完成：DONE \"已完成所有步骤\""
+      ],
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 34.010208,
+          "actionToReceiptMs" : 1.490333,
+          "command" : "click 186 685",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 379.90525,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 190.464,
+          "y" : 433.89000000000004
+        },
+        {
+          "actionToPostFrameMs" : 3.725541,
+          "actionToReceiptMs" : 2.109875,
+          "command" : "click 500 688",
+          "executorReceiptOK" : true,
+          "frame" : 17,
+          "frameToModelMs" : 1303.858209,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 435.67199999999997
+        },
+        {
+          "actionToPostFrameMs" : 21.270708,
+          "actionToReceiptMs" : 1.723833,
+          "command" : "click 833 688",
+          "executorReceiptOK" : true,
+          "frame" : 57,
+          "frameToModelMs" : 1214.240167,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 852.992,
+          "y" : 435.67199999999997
+        }
+      ],
+      "submitToFirstActionMs" : 480.098167,
+      "submitToFirstVisibleMs" : 480.889583,
+      "summary" : "已完成所有步骤",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 4300.159625
+    },
+    {
+      "actionsExecuted" : 3,
+      "adjacentActionGapsMs" : [
+        1259.773375,
+        1361.0535
+      ],
+      "executorReceiptsAllOK" : true,
+      "model" : "ollama:gemma4:12b",
+      "modelVerifiedDone" : true,
+      "notes" : [
+        "执行第 1 步（基于帧 2）click 186 685 -> 回执 ok:executed",
+        "执行第 2 步（基于帧 16）click 500 688 -> 回执 ok:executed",
+        "执行第 3 步（基于帧 56）click 815 688 -> 回执 ok:executed",
+        "第 4 轮（帧 97, 1024x594）模型确认完成：DONE \"已完成所有步骤\""
+      ],
+      "steps" : [
+        {
+          "actionToPostFrameMs" : 19.962958,
+          "actionToReceiptMs" : 1.854917,
+          "command" : "click 186 685",
+          "executorReceiptOK" : true,
+          "frame" : 2,
+          "frameToModelMs" : 388.682917,
+          "receiptStatus" : "executed",
+          "step" : 1,
+          "x" : 190.464,
+          "y" : 433.89000000000004
+        },
+        {
+          "actionToPostFrameMs" : 30.889792,
+          "actionToReceiptMs" : 1.381792,
+          "command" : "click 500 688",
+          "executorReceiptOK" : true,
+          "frame" : 16,
+          "frameToModelMs" : 1227.088542,
+          "receiptStatus" : "executed",
+          "step" : 2,
+          "x" : 512,
+          "y" : 435.67199999999997
+        },
+        {
+          "actionToPostFrameMs" : 17.923083,
+          "actionToReceiptMs" : 1.866875,
+          "command" : "click 815 688",
+          "executorReceiptOK" : true,
+          "frame" : 56,
+          "frameToModelMs" : 1317.362375,
+          "receiptStatus" : "executed",
+          "step" : 3,
+          "x" : 834.56,
+          "y" : 435.67199999999997
+        }
+      ],
+      "submitToFirstActionMs" : 481.6195,
+      "submitToFirstVisibleMs" : 482.594458,
+      "summary" : "已完成所有步骤",
+      "task" : "请依次点击界面中的 Step 1、Step 2、Step 3，并在看到 DONE 3\/3 - COMPLETED 后回复 DONE。",
+      "taskSucceeded" : true,
+      "taskTotalMs" : 4516.671958
+    }
+  ],
+  "samples" : 5,
+  "succeeded" : 5,
+  "withHub" : true
+}

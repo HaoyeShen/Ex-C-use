@@ -1,0 +1,16 @@
+source,model,sample,step,frame,command,x,y,frame_to_model_ms,action_to_receipt_ms,action_to_post_frame_ms,executor_receipt_ok,receipt_status
+loopback_with_cpp_hub,fake:multistep,1,1,3,click 189 405,188.6315789473684,431.99999999999994,151.542792,1.341917,7.041375,True,executed
+loopback_with_cpp_hub,fake:multistep,1,2,21,click 512 405,512,431.99999999999994,151.294958,1.148667,1.620583,True,executed
+loopback_with_cpp_hub,fake:multistep,1,3,26,click 835 405,835.3684210526316,431.99999999999994,154.11325,0.964833,18.40825,True,executed
+loopback_with_cpp_hub,fake:multistep,2,1,2,click 189 405,188.6315789473684,431.99999999999994,152.309292,1.195375,15.35325,True,executed
+loopback_with_cpp_hub,fake:multistep,2,2,18,click 512 405,512,431.99999999999994,152.353625,0.989667,5.393959,True,executed
+loopback_with_cpp_hub,fake:multistep,2,3,23,click 835 405,835.3684210526316,431.99999999999994,155.090166,1.180959,5.8095,True,executed
+loopback_with_cpp_hub,fake:multistep,3,1,2,click 189 405,188.6315789473684,431.99999999999994,154.23525,1.84775,19.823208,True,executed
+loopback_with_cpp_hub,fake:multistep,3,2,18,click 512 405,512,431.99999999999994,151.885875,1.534917,5.677875,True,executed
+loopback_with_cpp_hub,fake:multistep,3,3,23,click 835 405,835.3684210526316,431.99999999999994,155.067458,1.027416,1.068166,True,executed
+loopback_with_cpp_hub,fake:multistep,4,1,2,click 189 405,188.6315789473684,431.99999999999994,152.996834,0.96,14.000042,True,executed
+loopback_with_cpp_hub,fake:multistep,4,2,17,click 512 405,512,431.99999999999994,153.728667,1.6775,23.124083,True,executed
+loopback_with_cpp_hub,fake:multistep,4,3,23,click 835 405,835.3684210526316,431.99999999999994,151.825458,2.456958,12.28075,True,executed
+loopback_with_cpp_hub,fake:multistep,5,1,2,click 189 405,188.6315789473684,431.99999999999994,154.024709,1.6655,16.420041,True,executed
+loopback_with_cpp_hub,fake:multistep,5,2,18,click 512 405,512,431.99999999999994,150.832542,0.940584,9.98225,True,executed
+loopback_with_cpp_hub,fake:multistep,5,3,23,click 835 405,835.3684210526316,431.99999999999994,155.127792,1.582959,5.288125,True,executed

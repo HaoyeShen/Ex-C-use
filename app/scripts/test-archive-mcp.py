@@ -93,9 +93,90 @@ def safety_and_budget(binary):
     print("通过　同一模拟画面可跨越十轮任务，显式轮数限制生效。")
 
 
+def command_receipts(binary):
+    with mcp_session(binary) as (ws, gateway):
+        single = gateway.start("step", lines=['type "synthetic-private-marker"'], after_ms=0)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        ack = dict(cmd_id=cmd["cmd_id"], ok=True)
+        send(ws, "computer.command.results", results=[ack, dict(ack, ok=False)])
+        report = receive(ws, "clock.report")
+        assert report.keys() == {"cmd_id", "disp"} and report["cmd_id"] == cmd["cmd_id"], report
+        assert report["disp"] >= 0 and gateway.finish(single)["executed"]
+
+        batch = gateway.start("step", lines=["move 12 18", "move 16 20"], after_ms=0)
+        first, second = receive(ws, "computer.commands")["cmds"]
+        # A distinct early reply is timed on receipt, even though the worker
+        # will collect the command results in dispatch order.
+        send(ws, "computer.command.results", results=[dict(cmd_id=second["cmd_id"], ok=True)])
+        assert ws.ping().wait(2)
+        time.sleep(.025)
+        send(ws, "computer.command.results", results=[dict(cmd_id=first["cmd_id"], ok=True)])
+        reports = [receive(ws, "clock.report") for _ in range(2)]
+        assert [r["cmd_id"] for r in reports] == [first["cmd_id"], second["cmd_id"]]
+        assert all(r.keys() == {"cmd_id", "batch_ms"} for r in reports), reports
+        assert reports[0]["batch_ms"] > reports[1]["batch_ms"] + 15, reports
+        assert gateway.finish(batch)["results"] == ["move 12 18 (ok)", "move 16 20 (ok)"]
+
+        confirmed = gateway.start("step", lines=["press cmd+return"], after_ms=0)
+        confirmation = receive(ws, "confirm.request", reject=("clock.report",))
+        send(ws, "confirm.reply", confirm_id=confirmation["confirm_id"], approved=True)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        report = receive(ws, "clock.report")
+        assert report.keys() == {"cmd_id", "disp"} and report["cmd_id"] == cmd["cmd_id"]
+        assert gateway.finish(confirmed)["executed"]
+
+        canceled = gateway.start("step", lines=["move 21 22"], after_ms=0)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        gateway.call("stop")
+        receive(ws, "computer.label.updated", reject=("clock.report",))
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        assert "cancelled" in gateway.finish(canceled)["results"][0]
+        assert ws.ping().wait(2)
+        # An unrelated query produces an event on the same ordered socket,
+        # allowing us to assert that the canceled command sent no clocks.
+        query = gateway.start("windows")
+        reply = receive(ws, "ax.query", reject=("clock.report",))
+        send(ws, "ax.result", query_id=reply["query_id"], ok=True, windows=[])
+        gateway.finish(query)
+    print("通过　单条、确认、批量乱序、重复与取消回执，计时只提供对应命令与已测字段。")
+
+
+def conditional_observe(binary):
+    with mcp_session(binary) as (ws, gateway):
+        pending = gateway.start("observe", if_seq=7, wait_ms=500)
+        time.sleep(.02)
+        for seq in range(8, 19):
+            frame(ws, seq)
+        assert ws.ping().wait(2)
+        frame(ws, 19, b"CHANGED")
+        answer = gateway.finish(pending)
+        assert not answer["unchanged"] and answer["seq"] == 19
+        timeout = gateway.call("observe", if_seq=19, wait_ms=20)
+        assert timeout["unchanged"] and timeout["seq"] == 19
+        assert gateway.call("observe", failure=True, wait_ms=20)
+
+        in_flight = gateway.start("step", lines=["move 15 20"], expected_seq=19, after_ms=0)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        pending = gateway.start("observe", if_seq=19, wait_ms=500)
+        frame(ws, 20, b"DURING_INPUT")
+        assert gateway.finish(pending)["seq"] == 20
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        assert gateway.finish(in_flight)["executed"]
+
+        pending = gateway.start("observe", if_seq=20, wait_ms=1500)
+        # Give the isolated request a short time to reach its condition wait.
+        time.sleep(.025)
+        gateway.call("stop")
+        assert "观察已停止" in gateway.finish(pending, failure=True, timeout=.5)
+    print("通过　条件观察跳过未变画面，支持超时、并行观察与抢占停止。")
+
+
 def run(binary):
     discovery(binary)
     safety_and_budget(binary)
+    command_receipts(binary)
+    conditional_observe(binary)
     with mcp_session(binary) as (ws, gateway):
         def command(tool, line, **args):
             seq = gateway.start(tool, lines=[line], **args)

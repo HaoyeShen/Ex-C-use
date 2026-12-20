@@ -1,0 +1,6 @@
+source,model,sample,actions_executed,executor_receipts_all_ok,model_verified_done,task_succeeded,stale_rejections,dropped_video_frames,submit_to_first_action_ms,submit_to_first_visible_ms,task_total_ms,summary,error
+loopback_with_cpp_hub,fake:multistep,1,3,True,True,True,1,8,338.988166,339.838375,1117.036916,DONE 3/3 - COMPLETED,
+loopback_with_cpp_hub,fake:multistep,2,3,True,True,True,1,7,236.261875,236.92725,1003.017584,DONE 3/3 - COMPLETED,
+loopback_with_cpp_hub,fake:multistep,3,3,True,True,True,1,7,236.63725,237.879333,1006.009042,DONE 3/3 - COMPLETED,
+loopback_with_cpp_hub,fake:multistep,4,3,True,True,True,1,8,237.771292,238.350667,1018.703334,DONE 3/3 - COMPLETED,
+loopback_with_cpp_hub,fake:multistep,5,3,True,True,True,1,7,244.121167,245.038583,1013.909917,DONE 3/3 - COMPLETED,

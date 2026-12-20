@@ -1,0 +1,55 @@
+{
+  "runs": 10,
+  "executor_receipts_ok": 10,
+  "model_verified_done": 10,
+  "task_succeeded": 10,
+  "success_rate": 1.0,
+  "stale_rejections_total": 0,
+  "dropped_frames_total": 159,
+  "submit_to_first_visible_ms": {
+    "n": 10,
+    "p50": 550.166,
+    "p95": 595.766,
+    "min": 542.797,
+    "max": 630.51
+  },
+  "adjacent_action_gap_ms": {
+    "n": 20,
+    "p50": 479.887,
+    "p95": 495.202,
+    "min": 462.626,
+    "max": 495.58
+  },
+  "frame_to_model_ms": {
+    "n": 30,
+    "p50": 454.858,
+    "p95": 455.17,
+    "min": 450.773,
+    "max": 455.174
+  },
+  "action_to_receipt_ms": {
+    "n": 30,
+    "p50": 1.517,
+    "p95": 2.782,
+    "min": 0.93,
+    "max": 3.241
+  },
+  "action_to_post_frame_ms": {
+    "n": 30,
+    "p50": 20.791,
+    "p95": 28.055,
+    "min": 2.473,
+    "max": 29.82
+  },
+  "task_total_ms": {
+    "n": 10,
+    "p50": 2000.854,
+    "p95": 2062.202,
+    "min": 1984.248,
+    "max": 2105.671
+  },
+  "source": "loopback_with_cpp_hub",
+  "model": "fake:multistep",
+  "runs_csv": "benchmarks/realtime-results/multistep-stress-hub-10-runs.csv",
+  "steps_csv": "benchmarks/realtime-results/multistep-stress-hub-10-steps.csv"
+}

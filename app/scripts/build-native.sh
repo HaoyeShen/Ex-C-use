@@ -20,13 +20,27 @@ if [[ -e "$FINAL" || -L "$FINAL" || "$OUT" == /Applications ]]; then
 fi
 cd "$ROOT"
 ./cpp/build.sh
-./app/scripts/test.sh -j "${JOBS:-6}"
-(
-  cd app
-  swift build -c release -j "${JOBS:-6}" --product ArchiveApp \
-    -Xswiftc -file-prefix-map -Xswiftc "$PWD=Archive" \
-    -Xswiftc -debug-prefix-map -Xswiftc "$PWD=Archive"
-)
+WEBRTC_ON="${EX_C_USE_WEBRTC:-0}"
+if [[ "$WEBRTC_ON" == "1" ]]; then
+  ./app/scripts/test.sh --scratch-path .build/webrtc -j "${JOBS:-6}"
+  (
+    cd app
+    EX_C_USE_WEBRTC=1 swift build -c release --scratch-path .build/webrtc-release -j "${JOBS:-6}" \
+      --product ArchiveApp --product ecu-client \
+      -Xswiftc -file-prefix-map -Xswiftc "$PWD=Archive" \
+      -Xswiftc -debug-prefix-map -Xswiftc "$PWD=Archive"
+  )
+  SWIFT_BIN="app/.build/webrtc-release/release"
+else
+  ./app/scripts/test.sh -j "${JOBS:-6}"
+  (
+    cd app
+    swift build -c release -j "${JOBS:-6}" --product ArchiveApp \
+      -Xswiftc -file-prefix-map -Xswiftc "$PWD=Archive" \
+      -Xswiftc -debug-prefix-map -Xswiftc "$PWD=Archive"
+  )
+  SWIFT_BIN="app/.build/release"
+fi
 
 STAGE="$(mktemp -d "$OUT/.ecu-native.XXXXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
@@ -34,9 +48,19 @@ APP="$STAGE/Ex C-use.app"
 BIN="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 mkdir -p "$BIN" "$RES"
-cp app/.build/release/ArchiveApp "$BIN/Ex C-use"
+cp "$SWIFT_BIN/ArchiveApp" "$BIN/Ex C-use"
 cp cpp/build/ecu-{hub,mcp,connect} "$BIN/"
 /usr/bin/strip -S "$BIN/Ex C-use" "$BIN"/ecu-{hub,mcp,connect}
+if [[ "$WEBRTC_ON" == "1" ]]; then
+  cp "$SWIFT_BIN/ecu-client" "$BIN/ecu-client"
+  /usr/bin/strip -S "$BIN/ecu-client"
+  mkdir -p "$APP/Contents/Frameworks"
+  /usr/bin/ditto "app/.tools/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework" "$APP/Contents/Frameworks/WebRTC.framework"
+  for target in "$BIN/Ex C-use" "$BIN/ecu-client"; do
+    /usr/bin/otool -l "$target" | grep -q '@executable_path/../Frameworks' || \
+      /usr/bin/install_name_tool -add_rpath '@executable_path/../Frameworks' "$target"
+  done
+fi
 cp app/Resources/Archive-Info.plist "$APP/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
@@ -48,7 +72,7 @@ cp app/Resources/Skills/ex-c-use/agents/openai.yaml "$RES/Skills/ex-c-use/agents
 ./app/scripts/stage-speech-runtime.sh "$APP/Contents"
 
 # 图标从应用本身绘制，不需要下载资源。
-app/.build/release/ArchiveApp --icon "$STAGE/icon.png"
+"$SWIFT_BIN/ArchiveApp" --icon "$STAGE/icon.png"
 ICON="$STAGE/AppIcon.iconset"
 mkdir -p "$ICON"
 for n in 16 32 128 256 512; do
@@ -61,10 +85,33 @@ if [[ -e "$RES/brain" || -n "$(find "$APP" \( -iname '*.py' -o -iname '*.pyc' -o
   echo "打包中止，发现非原生的服务组件。" >&2
   exit 1
 fi
-/usr/bin/codesign --force --deep --options runtime --entitlements app/Resources/Archive.entitlements --sign - "$APP"
+SIGN_ID="${CODESIGN_IDENTITY:--}"
+ENTITLEMENTS="app/Resources/Archive.entitlements"
+if [[ "$WEBRTC_ON" == "1" ]]; then
+  /usr/bin/codesign --force --options runtime --sign "$SIGN_ID" "$APP/Contents/Frameworks/WebRTC.framework"
+  if [[ "$SIGN_ID" == "-" ]]; then
+    ENTITLEMENTS="$STAGE/Archive-adhoc-webrtc.entitlements"
+    CLIENT_ENTITLEMENTS="$STAGE/ecu-client-adhoc-webrtc.entitlements"
+    cp app/Resources/Archive.entitlements "$ENTITLEMENTS"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$ENTITLEMENTS"
+    cat > "$CLIENT_ENTITLEMENTS" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.cs.disable-library-validation</key><true/></dict></plist>
+PLIST
+    /usr/bin/codesign --force --options runtime --entitlements "$CLIENT_ENTITLEMENTS" --sign "$SIGN_ID" "$BIN/ecu-client"
+  else
+    /usr/bin/codesign --force --options runtime --sign "$SIGN_ID" "$BIN/ecu-client"
+  fi
+fi
+/usr/bin/codesign --force --options runtime --sign "$SIGN_ID" "$BIN/ecu-hub" "$BIN/ecu-mcp" "$BIN/ecu-connect"
+/usr/bin/codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
 /usr/bin/codesign --verify --strict --deep "$APP"
 "$BIN/Ex C-use" --verify-install "$STAGE"
 "$BIN/ecu-mcp" </dev/null >/dev/null
+if [[ "$WEBRTC_ON" == "1" ]]; then
+  "$BIN/ecu-client" --help >/dev/null
+fi
 
 # 原子移入输出目录。并发构建时同样保留先完成的应用。
 python3 -I -B - "$APP" "$FINAL" <<'PY'

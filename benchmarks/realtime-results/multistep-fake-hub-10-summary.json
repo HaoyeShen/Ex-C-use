@@ -1,0 +1,53 @@
+{
+  "runs": 10,
+  "executor_receipts_ok": 10,
+  "model_verified_done": 10,
+  "task_succeeded": 10,
+  "success_rate": 1.0,
+  "submit_to_first_visible_ms": {
+    "n": 10,
+    "p50": 92.009,
+    "p95": 142.859,
+    "min": 86.158,
+    "max": 176.288
+  },
+  "adjacent_action_gap_ms": {
+    "n": 20,
+    "p50": 17.112,
+    "p95": 24.673,
+    "min": 11.072,
+    "max": 58.033
+  },
+  "frame_to_model_ms": {
+    "n": 30,
+    "p50": 0.038,
+    "p95": 0.051,
+    "min": 0.031,
+    "max": 0.163
+  },
+  "action_to_receipt_ms": {
+    "n": 30,
+    "p50": 0.91,
+    "p95": 1.129,
+    "min": 0.777,
+    "max": 1.214
+  },
+  "action_to_post_frame_ms": {
+    "n": 30,
+    "p50": 10.112,
+    "p95": 35.908,
+    "min": 1.475,
+    "max": 49.277
+  },
+  "task_total_ms": {
+    "n": 10,
+    "p50": 164.507,
+    "p95": 224.476,
+    "min": 140.001,
+    "max": 258.292
+  },
+  "source": "loopback_with_cpp_hub",
+  "model": "fake:multistep",
+  "runs_csv": "benchmarks/realtime-results/multistep-fake-hub-10-runs.csv",
+  "steps_csv": "benchmarks/realtime-results/multistep-fake-hub-10-steps.csv"
+}

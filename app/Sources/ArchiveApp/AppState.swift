@@ -15,6 +15,7 @@ struct Step: Identifiable, Codable, Equatable {
     var ok = true
     var via = ""
     var see: Double?, send: Double?, think: Double?, act: Double?, app: Double?, check: Double?
+    var batchReceiptMs: Double?  // cumulative from batch dispatch, excluded from totalMs
     var waitedMs: Double?  // confirmation wait inside Act
     var totalMs: Double { [see, send, think, act, app, check].compactMap { $0 }.reduce(0, +) }
 }
@@ -181,10 +182,13 @@ final class AppState: ObservableObject {
                 active.close()
                 session = nil
                 status = .off
+                stopRealtimeVisual(reason: nil)
                 cancelFirstLook("已停止：模式已切换。")
                 // Live sends no request that would reconnect: without a new
                 // session its open mic would stream to nothing.
                 if live { connect() }
+            } else if realtimeVisual && choiceRequiresReset(modeChoice) {
+                stopRealtimeVisual(reason: nil)
             }
         }
     }
@@ -429,6 +433,11 @@ final class AppState: ObservableObject {
     @Published var listening = false
     @Published var live = false
     @Published var liveDetail: String?
+    @Published var realtimeVisual = false
+    @Published var realtimeVisualDetail: String?
+    var pendingRealtimeTask: String?
+    var realtimeBridgeBox: AnyObject?
+    var realtimeVisualTaskID: String?
     /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
     @Published var speechModel: String {
         didSet {
@@ -778,6 +787,9 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
+        if changed && realtimeVisual && (captureMode != .app || sharedApp == nil) {
+            stopRealtimeVisual(reason: nil)
+        }
         guard changed, session != nil else { return }
         connect()
     }
@@ -959,6 +971,9 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
+        if realtimeVisual && !Self.supportsRealtimeVisionSpec(providerSpec) {
+            stopRealtimeVisual(reason: nil)
+        }
         // Before the consent (a brain left from the first look), never connect:
         // connect() would ask for the disclosure, and accepting it would start
         // a capturing session before the permissions page. Stop the brain; the
@@ -1127,10 +1142,12 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
             }
+            self.beginPendingRealtimeTaskIfReady()
         }
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
+            self.stopRealtimeVisual(reason: "连接已断开：\(why)")
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1169,9 +1186,10 @@ final class AppState: ObservableObject {
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
-        s.events.commandDone = { [weak self] c, out in
-            if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
-            self?.commandDone(c, out)
+        s.events.commandDone = { [weak self, weak s] c, out in
+            guard let self, let s, self.session === s else { return }
+            if c.line.hasPrefix("type ") { self.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
+            self.commandDone(c, out)
         }
         s.events.error = { [weak self] e in
             if e.code == "insert" || e.code == "bad_event" { self?.insertFinished(ok: false, dryRun: false) }
@@ -1180,7 +1198,10 @@ final class AppState: ObservableObject {
             let n = CompanionNotice.error(code: e.code, message: e.message)
             if n.full != n.short { self?.showProblem(n.full) }
         }
-        s.events.clock = { [weak self] c in self?.clock(c) }
+        s.events.clock = { [weak self, weak s] c in
+            guard let self, let s, self.session === s else { return }
+            self.clock(c)
+        }
         s.events.log = { NSLog("Ex C-use: %@", $0) }
     }
 
@@ -1194,6 +1215,10 @@ final class AppState: ObservableObject {
         if let problem = checkReadiness(for: .typed) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
+        }
+        if realtimeVisual && !replay {
+            runRealtimeVisualTask(t)
+            return
         }
         if let session, status == .connected, disclosureAccepted {
             session.sendText(t, replay: replay)  // also resumes input after a stop
@@ -1341,6 +1366,7 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
+        stopRealtimeVisual(reason: "已停止")
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
@@ -1719,12 +1745,17 @@ final class AppState: ObservableObject {
 
     func clock(_ c: ClockReport) {
         guard let (i, j) = TaskBook.stepIndex(cmd: c.cmd_id, session: brainSession, in: tasks) else { return }
-        tasks[i].steps[j].see = c.obs
-        tasks[i].steps[j].send = c.net
-        tasks[i].steps[j].think = c.inf
-        tasks[i].steps[j].act = c.disp
-        tasks[i].steps[j].app = c.app
-        tasks[i].steps[j].check = c.fb
+        guard tasks[i].state != "stopped" else { return }
+        var step = tasks[i].steps[j]
+        step.see = step.see ?? c.obs
+        step.send = step.send ?? c.net
+        step.think = step.think ?? c.inf
+        step.act = step.act ?? c.disp
+        step.batchReceiptMs = step.batchReceiptMs ?? c.batch_ms
+        step.app = step.app ?? c.app
+        step.check = step.check ?? c.fb
+        guard step != tasks[i].steps[j] else { return }
+        tasks[i].steps[j] = step
         HistoryStore.save(tasks, session: brainSession)
     }
 }
