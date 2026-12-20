@@ -63,8 +63,8 @@ open "dist/Ex C-use.app"
 ## 开发与测试
 
 ```sh
-./app/scripts/test.sh -j 6
 python -m pip install --require-hashes --only-binary=:all: -r app/scripts/requirements-tests.txt
+./app/scripts/test.sh -j 6
 python -I -B app/scripts/test-native-session.py --hub "$PWD/cpp/build/ecu-hub"
 ```
 

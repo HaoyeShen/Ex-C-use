@@ -2,6 +2,15 @@
 
 先完成[原生版构建](../README.md#从源码构建)。除非另有说明，所有命令均在仓库根目录、已激活的 Python 3.13 虚拟环境中执行。测试数据使用临时目录，构建时请留出足够空间。
 
+## 准备测试环境
+
+在仓库根目录的 `.venv` 中安装测试依赖。Swift 测试脚本会把当前仓库的 `src` 加入 Python 子进程的模块搜索路径，直接测试本次检出的代码。无需另行安装 Ex C-use，也不会写入系统 Python。
+
+```sh
+source .venv/bin/activate
+python -m pip install --require-hashes --only-binary=:all: -r app/scripts/requirements-tests.txt
+```
+
 ## 原生组件与安装演练
 
 ```sh
@@ -23,7 +32,6 @@ HOME="$TEST_HOME" "$EXE" --self-test "$TEST_HOME/result"
 ## 集成测试
 
 ```sh
-python -m pip install --require-hashes --only-binary=:all: -r app/scripts/requirements-tests.txt
 python -I -B app/scripts/test-native-session.py --hub "$PWD/cpp/build/ecu-hub"
 python -I -B app/scripts/test-archive-mcp.py
 python -I -B app/scripts/test-archive-native.py
