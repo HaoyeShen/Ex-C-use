@@ -1,6 +1,6 @@
 """Exercise real, process-targeted drags on a disposable AppKit test pad.
 
-Run with the packaged Python and -I -B. Uses no harness profile or model.
+使用开发环境的 Python 加 -I -B 运行。无需用户配置或模型。
 Only this process's own fixture receives input. The display is never shared.
 """
 import asyncio
