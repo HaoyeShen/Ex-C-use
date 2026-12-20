@@ -21,6 +21,10 @@ import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from websockets.sync.client import connect
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ecu_test_bridge import send, receive, control
 
 ROOT = Path(__file__).resolve().parents[2]
 TONE = struct.pack("<2h", 640, -640) * 6000
@@ -49,20 +53,6 @@ class LocalASR(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(result)))
             self.end_headers()
             self.wfile.write(result)
-
-
-def send(ws, kind, **data):
-    ws.send(json.dumps({"type": kind, "data": data}))
-
-
-def receive(ws, kind, timeout=10, *, reject=()):
-    until = time.monotonic() + timeout
-    while True:
-        msg = json.loads(ws.recv(timeout=max(.001, until - time.monotonic())))
-        assert msg["type"] not in reject, msg
-        if msg["type"] == kind:
-            return msg["data"]
-        assert msg["type"] != "error", msg
 
 
 def record(ws, data, kind=2):
@@ -208,15 +198,6 @@ def control_cases(binary):
             if continuous:
                 label = receive(ws, "computer.label.updated", 2)
                 assert label["label"] == "Listening" and not label["control_active"]
-
-
-def control(sock, op, **params):
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-        client.settimeout(3)
-        client.connect(sock)
-        client.sendall(json.dumps(dict(op=op, **params)).encode() + b"\n")
-        with client.makefile("rb") as f:
-            return json.loads(f.readline())
 
 
 AUTO = dict(mode="background", modes=["dry-run", "background", "drive"], drive_consent=True,
@@ -645,7 +626,7 @@ def mcp_presence(binary):
             marker = root / f".ex-c-use/clients/codex.{proc.pid}.ready"
             try:
                 assert not marker.exists()
-                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.18-cpp20"}
+                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.19-cpp20"}
                 tools = call(2, "tools/list")["tools"]
                 assert len({tool["name"] for tool in tools if tool["name"].startswith("ex_c_use_")}) == 14
                 by_name = {tool["name"]: tool["inputSchema"] for tool in tools}

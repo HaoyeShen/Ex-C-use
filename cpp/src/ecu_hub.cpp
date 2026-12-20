@@ -216,6 +216,7 @@ void Hub::Session::update_privacy_locked(const ecu::json::Value& state) {
     awaiting_fresh_frame = frames_held.empty();
     ++hold_generation;
     drive_channel.clear();
+    guide_table.clear();
     last_native_table.clear();
     last_native_hold_gen = -1;
     if (!frames_held.empty()) cancel_waits_locked();
@@ -257,9 +258,7 @@ void Hub::launch(std::function<void()> job, int fd) {
     }));
 }
 
-Hub::Hub(HubConfig cfg) : cfg_(std::move(cfg)) {
-    socket_path_ = cfg_.socket_path.empty() ? default_socket_path(cfg_.port) : cfg_.socket_path;
-}
+Hub::Hub(HubConfig cfg) : cfg_(std::move(cfg)) {}
 
 Hub::~Hub() {
     stop();
@@ -352,6 +351,8 @@ bool Hub::start(std::string* error_out) {
         bound_port_.store(ntohs(addr.sin_port));
     }
 
+    // 端口 0 由系统分配。控制地址与发布的端口必须始终一致。
+    socket_path_ = cfg_.socket_path.empty() ? default_socket_path(bound_port_.load()) : cfg_.socket_path;
     // 2. Unix Domain Socket listener
     ::unlink(socket_path_.c_str());
     unix_listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
@@ -589,7 +590,7 @@ void Hub::handle_ws_client(int fd) {
 
                 ecu::json::Value rdata = ecu::json::Value::object();
                 rdata["session"] = session->session_id;
-                rdata["brain"] = "ex_c_use_cpp/1.3.18";
+                rdata["brain"] = "ex_c_use_cpp/1.3.19";
                 rdata["provider"] = cfg_.provider;
                 if (session->automatic_input) rdata["automatic_input"] = true;
                 rdata["decider"] = "local:";
@@ -780,40 +781,27 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             }
         }
         s->update_privacy_locked(*data);
+    } else if (type == "ax.elements" && data && data->is_object()) {
+        std::lock_guard lock(s->state_mu);
+        if (s->mode != "guide" || s->privacy_blocked_locked() || s->ring.empty()) return;
+        const auto* table = data->get("table");
+        const auto* seq = data->get("frame_seq");
+        if (!seq || !seq->is_int() || seq->as_int() != static_cast<int64_t>(s->ring.back().seq)) return;
+        s->guide_table.clear();
+        if (table && table->is_string() && table->as_string().size() <= 128) {
+            s->guide_table = table->as_string();
+            s->guide_frame_seq = s->ring.back().seq;
+        }
     } else if (type == "ax.result" && data && data->is_object()) {
-        auto* id = data->get("query_id");
-        if (!id || !id->is_string()) return;
-        std::lock_guard<std::mutex> lock(s->state_mu);
+        const auto* id = data->get("query_id");
+        if (!id || !id->is_string() || !id->as_string().starts_with("q_")) return;
+        std::lock_guard lock(s->state_mu);
         auto pending = s->pending.find(id->as_string());
-        if (pending == s->pending.end()) return;
-        if (const auto* nt = data->get("native_table"); nt && nt->is_object()) {
-            const auto* tbl = nt->get("table");
-            if (tbl && tbl->is_string() && !tbl->as_string().empty() && !s->privacy_blocked_locked() &&
-                pending->second->hold_generation == s->hold_generation) {
-                s->last_native_table = tbl->as_string();
-                s->last_native_hold_gen = s->hold_generation;
-                s->last_native_table_seq =
-                    (nt->get("frame_seq") && nt->get("frame_seq")->is_int())
-                        ? static_cast<uint64_t>(nt->get("frame_seq")->as_int())
-                        : (s->ring.empty() ? 0 : s->ring.back().seq);
-                s->last_native_display.clear();
-                for (auto it = s->ring.rbegin(); it != s->ring.rend(); ++it) {
-                    if (it->seq == s->last_native_table_seq) {
-                        s->last_native_display = it->display;
-                        break;
-                    }
-                }
-                if (s->last_native_display.empty() && !s->ring.empty()) {
-                    s->last_native_display = s->ring.back().display;
-                }
-            }
-        }
-        auto it = s->pending.find(id->as_string());
-        if (it != s->pending.end()) {
-            it->second->value = *data;
-            it->second->ready = true;
-            s->state_cv.notify_all();
-        }
+        if (pending == s->pending.end() || pending->second->ready) return;
+        // 只在请求方复核窗口、隐私代次和停止状态后发布控件表。
+        pending->second->value = *data;
+        pending->second->ready = true;
+        s->state_cv.notify_all();
     } else if (type == "confirm.reply" && data && data->is_object()) {
         auto* id = data->get("confirm_id");
         if (!id || !id->is_string()) return;
@@ -987,6 +975,7 @@ void Hub::stop_session(const std::shared_ptr<Session>& s) {
         std::lock_guard lock(s->state_mu);
         s->active_channel.clear();
         s->reset_input_locked();
+        s->guide_table.clear();
         s->last_native_table.clear();
         ++s->stop_generation;
         s->safety.reset();
@@ -1191,6 +1180,11 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
     }
 
     if (op == "native_windows" || op == "native_controls") {
+        const auto* wid = req.get("window_id");
+        if (op == "native_controls" &&
+            (!wid || !wid->is_int() || wid->as_int() < 1 || wid->as_int() > UINT32_MAX)) {
+            return make_err("请选择有效的窗口编号。");
+        }
         uint64_t frame_seq = 0;
         int64_t hold_gen = 0;
         int64_t stop_gen = 0;
@@ -1200,7 +1194,10 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             if (s->privacy_blocked_locked()) {
                 return make_err("capture_held: " + s->privacy_reason_locked());
             }
+            if (!s->capabilities.contains("native.accessibility"))
+                return make_err("当前客户端不支持原生控件查询。");
             if (!s->ring.empty()) frame_seq = s->ring.back().seq;
+            if (op == "native_controls") s->last_native_table.clear();
             hold_gen = s->hold_generation;
             stop_gen = s->stop_generation;
             ++s->query_counter;
@@ -1212,12 +1209,12 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         q["query_id"] = qid;
         q["kind"] = op;
         if (frame_seq > 0) q["frame_seq"] = static_cast<int64_t>(frame_seq);
-        if (op == "native_controls") {
-            auto* wid = req.get("window_id");
-            if (!wid || !wid->is_int()) return make_err("window_id is required");
-            q["window_id"] = wid->as_int();
+        if (op == "native_controls") q["window_id"] = wid->as_int();
+        if (!s->send_envelope("ax.query", std::move(q))) {
+            std::lock_guard lock(s->state_mu);
+            s->pending.erase(qid);
+            return make_err("客户端已断开");
         }
-        if (!s->send_envelope("ax.query", std::move(q))) return make_err("客户端已断开");
         auto reply = s->wait_reply(qid, 5000);
         {
             std::lock_guard<std::mutex> lock(s->state_mu);
@@ -1229,11 +1226,45 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                 s->last_native_table.clear();
                 return make_err("已停止操作，原生窗口查询已作废");
             }
-            if (reply) s->describe_input_locked(*reply);
-        }
-        if (!reply) return make_err("原生窗口查询超时");
-        if (auto* ne = reply->get("native_error"); ne && ne->is_string()) {
-            return make_err(ne->as_string());
+            if (!reply) return make_err("原生窗口查询超时");
+            if (const auto* ne = reply->get("native_error"); ne && ne->is_string()) {
+                return make_err(ne->as_string());
+            }
+            auto protected_field = [](const json::Value* elements) {
+                if (!elements || !elements->is_array()) return false;
+                for (const auto& item : elements->as_array()) {
+                    for (const auto field : {"role", "subrole"}) {
+                        const auto* role = item.get(field);
+                        if (role && role->as_string_or("") == "AXSecureTextField") return true;
+                    }
+                }
+                return false;
+            };
+            const auto* nt = reply->get("native_table");
+            if (protected_field(reply->get("elements")) || (nt && protected_field(nt->get("elements"))))
+                return make_err("控件列表含受保护的输入框，已停止返回。");
+            if (op == "native_controls") {
+                const auto* selected = reply->get("selected_window");
+                const auto* id = selected ? selected->get("id") : nullptr;
+                const auto* table = nt ? nt->get("table") : nullptr;
+                const auto* seq = nt ? nt->get("frame_seq") : nullptr;
+                if (!id || !id->is_int() || id->as_int() != wid->as_int() ||
+                    !table || !table->is_string() || table->as_string().empty() ||
+                    !seq || !seq->is_int() || seq->as_int() < 0 ||
+                    !nt->get("elements") || !nt->get("elements")->is_array()) {
+                    return make_err("stale_table: 所选窗口或控件列表已变更，请重新查看。");
+                }
+                const auto match = std::find_if(s->ring.rbegin(), s->ring.rend(), [&](const auto& frame) {
+                    return frame.seq == static_cast<uint64_t>(seq->as_int()) && frame.hold_generation == hold_gen;
+                });
+                if (match == s->ring.rend() || match->display != s->ring.back().display)
+                    return make_err("stale_table: 控件列表已过期，请重新查看。");
+                s->last_native_table = table->as_string();
+                s->last_native_hold_gen = hold_gen;
+                s->last_native_table_seq = match->seq;
+                s->last_native_display = match->display;
+            }
+            s->describe_input_locked(*reply);
         }
         return make_val(*reply);
     }
@@ -1287,6 +1318,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         v["width"] = out_w;
         v["height"] = out_h;
         v["label"] = s->status;
+        v["capture"] = s->capture_mode;
         v["mode"] = s->automatic_input ? s->last_input : s->mode;
         s->describe_input_locked(v);
         v["planner"] = ecu::planner::resolve_provider(cfg_.provider).is_external() ? "client" : "builtin";
@@ -1876,7 +1908,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                s->stop_generation == stop_gen && s->hold_generation == hold_gen && !s->privacy_blocked_locked();
     };
 
-        // Validate timeline identically to dispatch.py:set_timeline (exact ControlCue scheduling).
+        // Validate the complete timeline before scheduling any ControlCue.
         struct CueSpec {
             std::string id;
             int64_t offset_us = 0;
@@ -1947,6 +1979,10 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             }
         }
 
+        if (mode_snapshot == "guide" && std::any_of(parsed_cmds.begin(), parsed_cmds.end(),
+            [](const auto& cmd) { return !cmd.is_guide_safe(); })) {
+            return fail("引导模式只允许讲解和标注。");
+        }
         const bool want_feedback = (is_step && after_ms > 0);
 
         bool confirmations_on = true;
@@ -1984,13 +2020,17 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             cobj["seq"] = static_cast<int64_t>(frame_seq);
             cobj["frame_seq"] = static_cast<int64_t>(frame_seq);
             if (pcmd.is_element_ref()) {
-                if (expected_table.empty()) {
-                    return fail("stale_table: 控件列表已失效，请重新查看。");
+                auto table = expected_table;
+                if (table.empty() && mode_snapshot == "guide" && pcmd.verb == "el_point" && cancelled) {
+                    std::lock_guard lock(s->state_mu);
+                    if (s->guide_frame_seq == frame_seq && s->hold_generation == hold_gen &&
+                        s->stop_generation == stop_gen) table = s->guide_table;
                 }
+                if (table.empty()) return fail("stale_table: 控件列表已失效，请重新查看。");
                 const auto* nv = pcmd.args.get("n");
                 if (!nv || !nv->is_int()) return fail("invalid element id");
                 ecu::json::Value el = ecu::json::Value::object();
-                el["table"] = expected_table;
+                el["table"] = table;
                 el["n"] = nv->as_int();
                 cobj["element"] = std::move(el);
             }

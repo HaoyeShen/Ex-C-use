@@ -6,34 +6,15 @@ import UniformTypeIdentifiers
 @testable import ArchiveClient
 @testable import ArchiveCore
 
-/// Guide end to end, dry: FixtureApp asks "where do I search". The real brain
-/// (fake provider, no model, no key) gets a frame and FixtureApp's real
-/// element table from the real client in Guide mode; the scripted answer says
-/// a line, points at the search field's pixels and tries a click. The overlay
-/// must land on the search field with the label, the click must never reach
-/// the client, and FixtureApp must be untouched.
-///
-/// The frame is synthetic (like KeysEndToEndTests), so this runs while
-/// FixtureApp has no on-screen window (another app in full screen); the
-/// element table, the re-read before pointing and the overlay are real.
-/// app/scripts/e2e_guide.sh runs the same flow with real screen capture.
-/// Opt in (it opens FixtureApp in the background, never activated):
-///
-///   app/scripts/build-fixture.sh
-///   EX_C_USE_E2E_GUIDE=1 app/scripts/test.sh --filter GuideEndToEndTests
+/// 可选的引导测试。仅操作 FixtureApp 的合成画面和本地脚本模型，验证标注及输入保护。
+/// EX_C_USE_E2E_GUIDE=1 app/scripts/test.sh --filter GuideEndToEndTests
 @Suite(.serialized) struct GuideEndToEndTests {
     static let env = ProcessInfo.processInfo.environment
     static let root = BrainProcessTests.root
     static let fixture = root + "/app/build/FixtureApp.app"
     static var enabled: Bool {
-        env["EX_C_USE_E2E_GUIDE"] == "1" && BrainProcessTests.hasVenv && FileManager.default.fileExists(atPath: fixture)
+        env["EX_C_USE_E2E_GUIDE"] == "1" && FileManager.default.fileExists(atPath: fixture)
             && AXIsProcessTrusted()
-    }
-
-    func scratch(_ name: String) -> URL {
-        let dir = URL(fileURLWithPath: Self.root).appendingPathComponent(".scratch/e2e-guide-swift")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent(name)
     }
 
     func run(_ path: String, _ args: [String]) throws {
@@ -74,24 +55,6 @@ import UniformTypeIdentifiers
         return out as Data
     }
 
-    func startBrain(port: Int, script: URL) throws -> Process {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: BrainProcessTests.venvPython)
-        p.arguments = ["-c", "import sys; from ex_c_use.cli import main; sys.exit(main())",
-                       "serve", "--port", String(port), "--provider", "fake:scripted", "--decider", "local"]
-        var env = Self.env.filter { !$0.key.hasSuffix("_API_KEY") }  // no key reaches this brain
-        env["PYTHONPATH"] = Self.root + "/src"
-        env["EX_C_USE_FAKE_SCRIPT_FILE"] = script.path
-        p.environment = env
-        let log = scratch("brain.log")
-        FileManager.default.createFile(atPath: log.path, contents: nil)
-        let h = try FileHandle(forWritingTo: log)
-        p.standardOutput = h
-        p.standardError = h
-        try p.run()
-        return p
-    }
-
     func waitUntil(_ timeout: Double, _ cond: () -> Bool) async {
         let end = Date().addingTimeInterval(timeout)
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 20_000_000) }
@@ -113,24 +76,31 @@ import UniformTypeIdentifiers
         let field = try #require(entries.first { $0.info.id == "search-field" }, "FixtureApp's element table: \(entries.map(\.info))")
         let valueBefore = field.ref.value ?? ""
 
-        // The planner's answer: pixels a little off the field's centre, then a click Guide must refuse.
-        let fx = field.info.x + field.info.w / 2 + 6, fy = field.info.y + field.info.h / 2 + 1
-        let script = scratch("script.txt")
+        let n = try #require(field.info.n)
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let tools = fixture.home.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: tools, withIntermediateDirectories: true)
+        let script = tools.appendingPathComponent("claude")
         try """
+        #!/bin/sh
+        cat <<'EOF'
         say "Type what you want to find in the search box at the top."
-        point \(fx) \(fy) "Search here"
-        click \(fx) \(fy)
+        point #\(n) "Search here"
+        click 10 10
         type "Jev"
-
+        done "引导演练完成"
+        EOF
         """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         let port = BrainProcessTests().freePort()
-        let brain = try startBrain(port: port, script: script)
-        defer { brain.terminate() }
-        await waitUntil(15) { BrainProcess.listening(host: "127.0.0.1", port: port) }
-        #expect(BrainProcess.listening(host: "127.0.0.1", port: port))
+        let brain = fixture.brain
+        try #require(brain.start(host: "127.0.0.1", port: port, providerSpec: "claude-code:fixture", keys: [:]) == .started)
 
         var cfg = SessionConfig()
         cfg.brainURL = URL(string: "ws://127.0.0.1:\(port)/v1/session")!
+        let owner = try #require(brain.ownerToken(for: cfg.brainURL))
+        cfg.ownerToken = owner
         cfg.mode = .guide
         cfg.targetApp = "FixtureApp"
         cfg.captureEnabled = false  // the synthetic frame below stands in for capture
@@ -161,10 +131,9 @@ import UniformTypeIdentifiers
 
         // Spoken, through the fake TTS.
         #expect(speech.spoken == ["Type what you want to find in the search box at the top."])
-        // Two lines reached the client: the answer and the point, snapped to the field's element.
+        // 语音走 say 事件，只有指向元素的命令可到达执行器。
         let sent = lines.map(\.0)
-        let n = try #require(entries.first { $0.info.id == "search-field" }?.info.n)
-        #expect(sent == [#"say "Type what you want to find in the search box at the top.""#, "point #\(n) \"Search here\""], "\(sent)")
+        #expect(sent == ["point #\(n) \"Search here\""])
         let point = try #require(lines.last?.1)
         #expect(point.ok && point.via == "overlay" && point.observed["id"] == "search-field")
         #expect(!sent.contains { $0.hasPrefix("click") || $0.hasPrefix("type") })  // refused in the brain

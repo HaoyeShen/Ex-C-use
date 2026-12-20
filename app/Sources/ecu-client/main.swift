@@ -16,7 +16,7 @@ import ArchiveCore
 //   ecu-client overlay-demo [--seconds N] [--state all|...]      show the overlay states
 //   ecu-client draw-shots --fixture PNG [--fixture-dark PNG] --out DIR   render every drawing offscreen
 //   ecu-client doctor                                            permissions and displays
-//   ecu-client update check|install|brain|rollback --app APP [--profile DIR] [--python PY]   built-in updates, no UI
+//   ecu-client update check|install|brain|rollback --app APP [--profile DIR]   built-in updates, no UI
 
 struct Args {
     var positional: [String] = []

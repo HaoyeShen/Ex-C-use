@@ -3,7 +3,7 @@ import Testing
 @testable import ArchiveCore
 
 /// What the client tells the brain's safety gate about an element besides
-/// its name (tests/test_gate_bypasses.py replays the brain side).
+/// its name.
 @Suite struct ElementContextTests {
     @Test func sheetsDialogsAndAlertsAreDialogsButTitledGroupsAreNot() {
         #expect(ElementContext.isDialog(role: "AXSheet", subrole: "", title: ""))

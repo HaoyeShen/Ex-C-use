@@ -1,7 +1,7 @@
 import Foundation
 
 /// Binary media frame: `[1 byte kind][8 bytes float64 ts][4 bytes uint32 seq][payload]`.
-/// Header fields are big-endian (network order, Python `struct.pack(">BdI", ...)`).
+/// Header fields are big-endian (network byte order).
 /// PCM16 audio samples inside the payload stay little-endian.
 public struct MediaFrame: Equatable, Sendable {
     public enum Kind: UInt8, Sendable {

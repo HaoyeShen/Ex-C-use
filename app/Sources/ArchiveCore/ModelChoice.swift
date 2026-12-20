@@ -72,8 +72,7 @@ public enum ModelChoice {
         return picks.defaultModel(vendor: p.vendor, fallback: p.defaultModel)
     }
 
-    /// Ollama model names that take images. Kept in step with
-    /// `VISION_HINTS` in src/ex_c_use/first_model.py.
+    /// Ollama model names that take images.
     static let visionHints = ["qwen3-vl", "qwen2.5vl", "qwen3.5", "holo", "llava", "llama3.2-vision", "minicpm-v",
                               "moondream", "gemma3", "granite3.2-vision", "mistral-small3", "-vl", "vision"]
 

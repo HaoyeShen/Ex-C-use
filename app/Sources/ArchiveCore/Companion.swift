@@ -110,8 +110,7 @@ public enum MicrophoneChoice {
 }
 
 extension String {
-    /// At most `n` Unicode scalars. The brain counts Python code points, which
-    /// are Unicode scalars; Swift's `count` counts grapheme clusters, so an
+    /// At most `n` Unicode scalars. Swift's `count` counts grapheme clusters, so an
     /// emoji-heavy text of 2000 Characters can be far over 2000 code points.
     public func prefixScalars(_ n: Int) -> String {
         guard unicodeScalars.count > n else { return self }
@@ -121,11 +120,11 @@ extension String {
     }
 }
 
-/// Wire limits shared with the brain (Python), in Unicode scalars.
+/// Wire limits shared with the service, in Unicode scalars.
 public enum WireLimits {
-    /// `memory.set` text (MAX_MEMORY_CHARS in server/session.py).
+    /// `memory.set` text.
     public static let memoryChars = 2_000
-    /// `answer.insert` text and one `type` line (MAX_TYPE_CHARS in commands.py).
+    /// `answer.insert` text and one `type` line.
     public static let typeChars = CommandParser.maxTypeChars
 }
 

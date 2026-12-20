@@ -1,7 +1,7 @@
 import Testing
 @testable import ArchiveCore
 
-/// Guide lines (point, ink): the mirror of tests/test_guide.py's grammar tests.
+/// Guide lines and annotations.
 @Suite struct GuideParserTests {
     func cmd(_ s: String, w: Int? = 128, h: Int? = 96) -> Command? { CommandParser.parse(s, width: w, height: h)?.command }
     func rejected(_ s: String, w: Int? = 128, h: Int? = 96) -> String? {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// Per-app notes (public issue #143): instructions the model follows in one
-/// app only. The brain keeps them (its `notes` command, src/ex_c_use/app_notes.py);
+/// app only. The brain keeps them (via `ecu-hub notes`);
 /// Settings > Privacy lists, adds and removes them through that command with `--json`.
 public enum AppNotes {
     /// What `notes --json` prints: the outcome, the app name the notes are
@@ -35,7 +35,7 @@ public enum AppNotes {
         return try? JSONDecoder().decode(Answer.self, from: Data(last.utf8))
     }
 
-    public static let module = ["-m", "ex_c_use.cli", "notes", "--json"]
+    public static let module = ["notes", "--json"]
     public static var listArguments: [String] { module + ["list"] }
     // "--" ends the options: an app name or note that starts with "-" is
     // still read as the app or the note, never as an option.

@@ -2,9 +2,7 @@ import AppKit
 import ArchiveClient
 import ArchiveCore
 
-/// Settings > Privacy's per-app notes: runs the brain's `notes --json` with its
-/// own Python (the bundled one first), off the main thread, and keeps what it
-/// answered. The brain stores the notes; this only shows and edits them.
+/// 通过内置服务读写每个应用的备注，磁盘操作在后台队列完成。
 final class AppNotesModel: ObservableObject {
     @Published private(set) var answer = AppNotes.Answer(ok: true, error: nil, app: nil, apps: [:], enabled: true)
     @Published private(set) var error: String?
@@ -25,36 +23,23 @@ final class AppNotesModel: ObservableObject {
         choices = AppNotes.choices(running: running, own: NSRunningApplication.current.localizedName)
     }
 
-    func refresh() { run(["list"]) }
+    func refresh() { run(AppNotes.listArguments) }
     func add(app: String, note: String, done: @escaping (Bool) -> Void = { _ in }) {
-        run(["add", "--", app, note], done: done)
+        run(AppNotes.addArguments(app: app, note: note), done: done)
     }
-    func remove(app: String) { run(["remove", "--", app]) }
+    func remove(app: String) { run(AppNotes.removeArguments(app: app)) }
 
-    private func run(_ subArguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
+    private func run(_ arguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
         guard !working else { return }
-        let cppHub = appPath + "/Contents/MacOS/ecu-hub"
-        let runner: UpdateCheck.Runner
-        let runArguments: [String]
-        if FileManager.default.isExecutableFile(atPath: cppHub) {
-            runner = UpdateCheck.Runner(executable: cppHub, prefix: [])
-            runArguments = ["notes", "--json"] + subArguments
-        } else {
-            let pyArgs = AppNotes.module + subArguments
-            guard let cmd = try? BrainLaunch.pythonCommand(
-                pyArgs, install: BrainProcess.readInstall(), bundlePath: appPath,
-                uvCandidates: BrainProcess.uvCandidates, exists: { FileManager.default.fileExists(atPath: $0) })
-            else {
-                error = BrainLaunch.notInstalledMessage
-                done(false)
-                return
-            }
-            runner = UpdateCheck.Runner(command: cmd)
-            runArguments = pyArgs
+        guard let cmd = try? BrainLaunch.tool(bundlePath: appPath, arguments: arguments) else {
+            error = BrainLaunch.notInstalledMessage
+            done(false)
+            return
         }
+        let runner = UpdateCheck.Runner(executable: cmd.executable)
         working = true
         work.async { [weak self] in
-            let got = runner.run(runArguments, timeout: 30).flatMap(AppNotes.parse)
+            let got = runner.run(cmd.arguments, timeout: 30).flatMap(AppNotes.parse)
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.working = false
@@ -62,7 +47,7 @@ final class AppNotesModel: ObservableObject {
                     self.answer = got
                     self.error = got.ok ? nil : got.error
                 } else {
-                    self.error = "The brain did not answer. Try again in a moment."
+                    self.error = "内置服务没有返回备注，请稍后再试。"
                 }
                 done(got?.ok == true)
             }

@@ -79,8 +79,7 @@ public enum ChatGPTPlan {
     }
 
     /// The usual install folders, searched before PATH so an earlier PATH
-    /// folder cannot shadow a normal install. Kept in step with
-    /// `_candidate_dirs` in src/ex_c_use/providers/chatgpt.py.
+    /// folder cannot shadow a normal install.
     public static func candidateDirectories(home: String, nvmBins: [String] = []) -> [String] {
         ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.npm-global/bin",
          "\(home)/.bun/bin", "\(home)/.volta/bin", "\(home)/.cargo/bin",

@@ -1,8 +1,0 @@
-{
-  "about": "Models that passed the Ex C-use benchmark. ex_c_use models marks them 'tested with Ex C-use'. Add an id only after it passes the benchmark.",
-  "updated": "2026-12-15",
-  "models": {
-    "openrouter": [],
-    "vercel": []
-  }
-}

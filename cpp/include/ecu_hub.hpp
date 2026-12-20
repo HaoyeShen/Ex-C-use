@@ -52,7 +52,7 @@ struct FrameEntry {
 };
 
 /// Owner-only local WebSocket + Unix Domain Socket Hub written in C++20.
-/// Drop-in wire-compatible replacement for the local Python Hub in control path.
+/// Local WebSocket and Unix socket control service.
 class Hub {
 public:
     explicit Hub(HubConfig cfg);
@@ -107,6 +107,9 @@ private:
         bool action_busy = false;
         std::set<std::string> reported_held;
         std::string ax_focus_title;
+        // 引导只能引用当前画面的标注表。它不能授权点击或替代 MCP 查询结果。
+        std::string guide_table;
+        uint64_t guide_frame_seq = 0;
         std::string last_native_table;
         uint64_t last_native_table_seq = 0;
         int64_t last_native_hold_gen = -1;

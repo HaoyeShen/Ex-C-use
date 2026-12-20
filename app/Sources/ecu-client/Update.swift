@@ -5,8 +5,8 @@ import ArchiveCore
 /// Same code path as "Check for Updates…" (UpdateCheck + UpdateInstaller);
 /// the two dialogs are stood in for by `--confirm download,restart`.
 ///
-///   ecu-client update check    --app APP [--python PY]
-///   ecu-client update install  --app APP --profile DIR [--python PY] --confirm download,restart
+///   ecu-client update check    --app APP
+///   ecu-client update install  --app APP --profile DIR --confirm download,restart
 ///   ecu-client update brain    --app APP --profile DIR --result ok|fail
 ///   ecu-client update rollback --app APP --profile DIR --confirm yes
 ///
@@ -33,11 +33,11 @@ enum UpdateCommand {
         switch sub {
         case "check":
             let t = Date()
-            report("check", runner(args, app).check(current: version), t)
+            report("check", runner(app).check(current: version), t)
         case "install":
             guard let installer else { fail("install needs --profile DIR") }
             var t = Date()
-            let r = runner(args, app)
+            let r = runner(app)
             let checked = r.check(current: version)
             guard case .available(let offer) = checked else { report("check", checked, t); exit(1) }
             emit(["step": "check", "ms": ms(t), "status": "available", "version": offer.version, "current": version])
@@ -96,14 +96,11 @@ enum UpdateCommand {
         }
     }
 
-    static func runner(_ args: Args, _ app: URL) -> UpdateCheck.Runner {
-        if let py = args.options["python"] {
-            return UpdateCheck.Runner(executable: py, prefix: ["-I"])
+    static func runner(_ app: URL) -> UpdateCheck.Runner {
+        guard let executable = try? BrainLaunch.hubExecutable(bundlePath: app.path) else {
+            fail(BrainLaunch.notInstalledMessage)
         }
-        guard let cmd = try? BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: app.path,
-                                                       uvCandidates: [], exists: { FileManager.default.fileExists(atPath: $0) })
-        else { fail(BrainLaunch.notInstalledMessage) }
-        return UpdateCheck.Runner(command: cmd)
+        return UpdateCheck.Runner(executable: executable)
     }
 
     static func report(_ step: String, _ o: UpdateCheck.Outcome, _ t: Date) {

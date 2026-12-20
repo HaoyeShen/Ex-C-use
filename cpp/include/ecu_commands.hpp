@@ -29,7 +29,7 @@ struct ParseError {
 
 using ParseResult = std::variant<ParsedCommand, ParseError>;
 
-/// Parses a single command line following `commands.py` grammar (lenient bullets,
+/// Parses a single command line with the planner grammar (lenient bullets,
 /// backticks, commas, parentheses, smart quotes, aliases, `#N` element refs).
 /// Returns std::nullopt if the line is empty, comment/fence, or non-command prose.
 std::optional<ParseResult> parse_line(std::string_view line);
@@ -40,7 +40,7 @@ std::string normalize_key(std::string_view raw);
 /// Validates a keyboard shortcut combo like "cmd+shift+s" and returns normalized parts.
 std::optional<std::vector<std::string>> parse_combo(std::string_view combo);
 
-/// Double-quotes a string matching `commands.py:quote`.
+/// Double-quotes a string for the planner command grammar.
 std::string quote_string(std::string_view text);
 
 }  // namespace ecu::commands

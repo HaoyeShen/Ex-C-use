@@ -11,7 +11,7 @@ extension LocalSpeechModel {
 /// Nothing is downloaded until the user picks a model; a download that
 /// stops before `ready` is a failure, a cancelled one is back to missing,
 /// and a finished one is the model to use. The brain checks every file's
-/// SHA-256 before it counts (src/ex_c_use/audio/local_speech.py).
+/// SHA-256 before it counts.
 public struct SpeechInstall: Equatable, Sendable {
     public private(set) var states: [String: SpeechModelState] = [:]
     /// The model being downloaded, nil when idle.

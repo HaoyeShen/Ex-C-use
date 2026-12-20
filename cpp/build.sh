@@ -15,6 +15,13 @@ if [[ ! -f "$ORT" ]]; then
 fi
 ../app/scripts/stage-speech-runtime.sh build
 
+# 每个构建进程用独立目录运行测试，避免借用桌面应用的控制地址。
+TEST_HOME="$(mktemp -d /tmp/ecu-cpp.XXXXXXXX)"
+trap 'rm -rf "$TEST_HOME"' EXIT
+run_test() {
+  env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" "$@"
+}
+
 # Compile the common modules once so tests and the actual hub use the same objects.
 COMMON=()
 for name in fast json crypto commands safety notes planner point cli speech onnx ws hub mcp; do
@@ -35,15 +42,13 @@ for name in fast json commands hub_mcp planner speech; do
     *) OBJS=("${COMMON[@]}" "$ORT") ;;
   esac
   clang++ "${FLAGS[@]}" "tests/test_ecu_$name.cpp" "${OBJS[@]}" "${FRAMEWORKS[@]}" -o "build/test_ecu_$name"
-  "./build/test_ecu_$name"
+  run_test "./build/test_ecu_$name"
 done
 clang++ "${FLAGS[@]}" src/main_connect.cpp src/ecu_connect.cpp src/ecu_connect_formats.cpp \
   src/ecu_profile.cpp build/ecu_json.o -framework CoreFoundation -o build/ecu-connect
-./build/ecu-connect --rehearse
+run_test ./build/ecu-connect --rehearse
 
-clang++ "${FLAGS[@]}" -shared -fPIC build/ecu_fast.o src/ecu_fast_abi.cpp "${FRAMEWORKS[@]}" \
-  -o "../src/ex_c_use/libecu_fast.dylib"
 clang++ "${FLAGS[@]}" "${COMMON[@]}" src/main_hub.cpp "$ORT" "${FRAMEWORKS[@]}" -Wl,-dead_strip -o build/ecu-hub
 clang++ "${FLAGS[@]}" build/ecu_{fast,json,crypto,ws,mcp}.o src/main_mcp.cpp "${FRAMEWORKS[@]}" -o build/ecu-mcp
 
-echo "已构建 libecu_fast.dylib、ecu-hub、ecu-mcp 和 ecu-connect。"
+echo "已构建 ecu-hub、ecu-mcp 和 ecu-connect。"

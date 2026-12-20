@@ -13,11 +13,9 @@ set -eu
 # KeychainStore.service still reads and writes a throwaway one.
 export EX_C_USE_KEYCHAIN_SERVICE="${EX_C_USE_KEYCHAIN_SERVICE:-local.ex-c-use.tests}"
 cd "$(dirname "$0")/.."
-# 仓库中的 .venv 只装第三方依赖。让测试子进程加载当前检出的兼容模块。
-# 显式指定解释器时，沿用调用者提供的隔离环境。
-if [ -x ../.venv/bin/python ] && [ -z "${ECU_TEST_PYTHON:-}" ]; then
-  export PYTHONPATH="$(cd ../src && pwd -P)"
-  export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1
+# 集成测试使用 C++20 服务。缺少它时先构建，防止整组测试被静默跳过。
+if [ ! -x ../cpp/build/ecu-hub ]; then
+  ../cpp/build.sh
 fi
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib

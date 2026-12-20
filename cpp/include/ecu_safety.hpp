@@ -27,7 +27,7 @@ bool is_risky_text(std::string_view text);
 /// Returns true if the button/control label clearly backs out of a risky dialog.
 bool is_back_out_label(std::string_view label);
 
-/// C++20 rule-based SafetyGate matching the core Python SafetyGate contract:
+/// C++20 rule-based SafetyGate:
 /// 1. Hard deny rules (dangerous shell text, curl|sh, rm -rf /, etc.)
 /// 2. Always-confirm close/quit shortcuts (cmd+q, cmd+w) even with confirmations=false
 /// 3. High-risk shortcuts & risky typed newlines / risky focused controls
@@ -64,7 +64,7 @@ private:
     static constexpr size_t kTypedLineCap = 4096;
 };
 
-/// Offline rule-based decider matching `decide/local.py` for predicate / choice / score questions.
+/// Offline rule-based decider for predicate / choice / score questions.
 ecu::json::Value decide_local(const ecu::json::Value& questions);
 
 }  // namespace ecu::safety

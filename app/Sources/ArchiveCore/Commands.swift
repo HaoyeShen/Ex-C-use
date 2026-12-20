@@ -1,6 +1,6 @@
 import Foundation
 
-/// Line-command grammar, mirror of `ex_c_use/commands.py`.
+/// 客户端与 ecu_commands.cpp 共享的行指令语法。
 ///
 ///     move X Y            click X Y [left|right|middle] [xN]     double X Y
 ///     drag X1 Y1 X2 Y2    scroll X Y DX DY                        type "text"
@@ -19,7 +19,7 @@ import Foundation
 ///                                                          Draw.swift; `ink `
 ///                                                          prefix accepted)
 ///
-/// Lenient like the Python parser: bullets, numbering, backticks, commas,
+/// Accepts bullets, numbering, backticks, commas,
 /// `click(10, 20)` and smart quotes are accepted; prose returns nil.
 public enum MouseButton: String, Codable, Sendable { case left, right, middle }
 

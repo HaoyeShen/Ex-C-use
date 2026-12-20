@@ -169,10 +169,23 @@ void test_notes_and_cli() {
     assert(a1.get("ok")->as_bool());
     auto list = store.notes_for("Safari");
     assert(list.size() == 1 && list[0] == "Prefer CMD+L");
+    assert(store.notes_for("safari.app") == list);
+    assert(store.notes_for("Safari Preview").empty());
+    assert(store.add("safari", "Prefer CMD+L").get("ok")->as_bool());
+    assert(store.notes_for("Safari") == list);
+    std::string line;
+    for (unsigned i = 0; i < 200; ++i) line += "中";
+    assert(store.add("访达", line).get("ok")->as_bool());
+    assert(!store.add("访达", line + "文").get("ok")->as_bool());
+    assert(!store.add("访达", "一\n二").get("ok")->as_bool());
+    assert(!store.add("访达", "一\u2028二").get("ok")->as_bool());
+    assert(store.notes_for("访达") == std::vector<std::string>{line});
     Value rm = store.remove("Safari");
     assert(rm.get("ok")->as_bool());
     assert(store.notes_for("Safari").empty());
+    assert(store.notes_for("访达") == std::vector<std::string>{line});
     fs::remove(tmp);
+    fs::remove(tmp.string() + ".lock");
 
     // Point URL checks (never echo credentials)
     std::string err;

@@ -36,8 +36,7 @@ public enum KeyCheck {
         }
     }
 
-    /// The brain's vendor and default base URL for a provider (src/ex_c_use/config.py
-    /// DEFAULT_BASE_URLS), the check's path under it and the key's header.
+    /// The brain's vendor and default base URL for a provider, the check's path under it and the key's header.
     struct Route {
         let vendor: String
         let base: String
@@ -64,8 +63,7 @@ public enum KeyCheck {
     /// The brain's vendor name for a provider (`openai`, `anthropic` ...), nil without a key check.
     public static func vendor(provider: String) -> String? { route(provider)?.vendor }
 
-    /// Would the brain send keys to this base URL? The same rule as
-    /// `check_base_url` in src/ex_c_use/config.py: http or https with a
+    /// Would the brain send keys to this base URL? Accept HTTP or HTTPS with a
     /// host, no credentials in the URL, and cleartext http only to this Mac
     /// (or with EX_C_USE_ALLOW_CLEARTEXT_BASE_URL=1).
     public static func brainAllows(baseURL: String, allowCleartext: Bool = false) -> Bool {

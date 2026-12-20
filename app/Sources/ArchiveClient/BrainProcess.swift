@@ -38,7 +38,6 @@ public final class BrainProcess {
     public static let fallbackPorts = 10
     public var startTimeout: TimeInterval = 25
     /// Overrides for tests; the app uses the defaults.
-    public var install: BrainLaunch.Install? = BrainProcess.readInstall()
     public var bundlePath = Bundle.main.bundlePath
     public var logURL = BrainProcess.defaultLogURL
     public var baseEnvironment = ProcessInfo.processInfo.environment
@@ -51,34 +50,8 @@ public final class BrainProcess {
         return dir.appendingPathComponent("brain.log")
     }
 
-    /// ~/Library/Application Support/Ex C-use/brain.json, written by `make app`.
-    public static var installURL: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Ex C-use/brain.json")
-    }
-
-    public static func readInstall() -> BrainLaunch.Install? {
-        guard let d = try? Data(contentsOf: installURL) else { return nil }
-        return try? JSONDecoder().decode(BrainLaunch.Install.self, from: d)
-    }
-
-    public static var uvCandidates: [String] {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return [home + "/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv", home + "/.cargo/bin/uv"]
-    }
-
-    /// Any `ex_c_use` subcommand: prefer C++20 `ecu-hub` for native subcommands
-    /// (`notes`, `speech-model`, `update`), falling back to bundled Python when needed.
     public static func tool(_ arguments: [String]) throws -> BrainLaunch.Command {
-        let bundlePath = Bundle.main.bundlePath
-        let cppHub = bundlePath + "/Contents/MacOS/ecu-hub"
-        if let first = arguments.first,
-           first == "notes" || first == "speech-model" || first == "update",
-           FileManager.default.isExecutableFile(atPath: cppHub) {
-            return BrainLaunch.Command(executable: cppHub, arguments: arguments, bundled: true)
-        }
-        return try BrainLaunch.tool(install: readInstall(), bundlePath: bundlePath, uvCandidates: uvCandidates,
-                                    arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) })
+        try BrainLaunch.tool(bundlePath: Bundle.main.bundlePath, arguments: arguments)
     }
 
     /// Providers natively served by the standalone C++20 `ecu-hub` binary.
@@ -136,8 +109,7 @@ public final class BrainProcess {
         tokenLock.lock()
         defer { tokenLock.unlock() }
         guard running, let o = owner, o.port != o.requested else { return nil }
-        return "Port \(o.requested) is used by another program (not a Ex C-use brain), so Ex C-use's brain "
-            + "listens on \(o.port) this time."
+        return "端口 \(o.requested) 已被其他程序占用，本次使用端口 \(o.port)。"
     }
 
     private func setOwner(_ value: (token: String, host: String, port: Int, requested: Int)?) {
@@ -221,7 +193,7 @@ public final class BrainProcess {
 
     /// A Ex C-use brain upgrades a WebSocket on any path and closes one on a
     /// path other than /v1/session with 1008 "expected /v1/session"
-    /// (server/__init__.py `websocket`), before any session exists. So a
+    /// before any session exists. So a
     /// request to another path tells it apart from Docker Desktop, a web
     /// server or any other program, without a session, keys or a frame.
     /// Never through a proxy; `timeout` caps the whole check.
@@ -251,23 +223,12 @@ public final class BrainProcess {
 
     func start(host: String, port: Int, requested: Int? = nil, providerSpec: String, arguments: [String] = [],
                keys: [String: String]) -> Outcome {
-        let cmd: BrainLaunch.Command
-        let cppHub = bundlePath + "/Contents/MacOS/ecu-hub"
-        if Self.supportsNativeHub(providerSpec), FileManager.default.isExecutableFile(atPath: cppHub) {
-            cmd = BrainLaunch.Command(
-                executable: cppHub,
-                arguments: ["serve", "--host", host, "--port", String(port), "--app-provider", providerSpec] + arguments,
-                bundled: true
-            )
-        } else {
-            do {
-                cmd = try BrainLaunch.command(
-                    install: install ?? Self.readInstall(), bundlePath: bundlePath, uvCandidates: Self.uvCandidates,
-                    host: host, port: port, providerSpec: providerSpec, extraArguments: arguments,
-                    exists: { FileManager.default.fileExists(atPath: $0) })
-            } catch {
-                return .failed(BrainLaunch.notInstalledMessage)
-            }
+        guard Self.supportsNativeHub(providerSpec) else {
+            return .failed("当前内置服务不支持所选模型提供方，请在设置中更换。")
+        }
+        guard let cmd = try? BrainLaunch.command(bundlePath: bundlePath, host: host, port: port,
+                                                 providerSpec: providerSpec, extraArguments: arguments) else {
+            return .failed(BrainLaunch.notInstalledMessage)
         }
         lastCommand = cmd
         let p = Process()
@@ -295,7 +256,7 @@ public final class BrainProcess {
         do {
             try p.run()
         } catch {
-            return .failed("Could not start the brain (\(cmd.executable)): \(error.localizedDescription)")
+            return .failed("无法启动内置服务 ecu-hub。\(error.localizedDescription)")
         }
         process = p
         setOwner((token, host, port, requested ?? port))
@@ -317,7 +278,7 @@ public final class BrainProcess {
         }
         let tail = BrainLaunch.redact(logTail(), secrets: Array(keys.values))
         stopNow()
-        return .failed(BrainLaunch.explain(logTail: tail, port: port, bundled: cmd.bundled))
+        return .failed(BrainLaunch.explain(logTail: tail, port: port))
     }
 
     /// The app went away without quitting cleanly (tests only): close the

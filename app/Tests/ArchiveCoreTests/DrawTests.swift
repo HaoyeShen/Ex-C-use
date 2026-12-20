@@ -4,7 +4,7 @@ import Testing
 @testable import ArchiveCore
 
 /// Draw lines, their limits and the overlay geometry (docs/draw.md): the
-/// mirror of tests/test_draw.py's grammar tests, plus the client's own maths.
+/// grammar tests and client geometry.
 @Suite struct DrawParserTests {
     func spec(_ s: String, w: Int? = 128, h: Int? = 96) -> DrawSpec? {
         if case .draw(let d)? = CommandParser.parse(s, width: w, height: h)?.command { return d }
@@ -40,7 +40,7 @@ import Testing
         #expect(CommandParser.parse("box #7")?.command?.element == 7)
     }
 
-    /// Mirrors test_draw.py: links become plain text, no secret asks, no system marks.
+    /// Links become plain text, no secret asks, no system marks.
     @Test func linksBecomePlainText() {
         #expect(spec("answer \"Open [the docs](https://evil.example/x) or <https://evil.example/y> now\"")?.text
             == "Open the docs or https://evil.example/y now")

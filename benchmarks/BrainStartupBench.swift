@@ -19,7 +19,6 @@ import Foundation
             let home = scratch.appendingPathComponent(String(sample), isDirectory: true)
             try files.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let brain = BrainProcess()
-            brain.install = BrainLaunch.Install()
             brain.bundlePath = bundle.path
             brain.logURL = home.appendingPathComponent("brain.log")
             brain.baseEnvironment = ["PATH": "/usr/bin:/bin", "HOME": home.path, "CFFIXED_USER_HOME": home.path]

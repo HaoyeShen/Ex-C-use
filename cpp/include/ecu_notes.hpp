@@ -2,12 +2,13 @@
 
 #include "ecu_json.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace ecu::notes {
 
-/// Per-app notes store matching `app_notes.py` (~/.ex-c-use/app-notes.json).
+/// Per-app notes store (~/.ex-c-use/app-notes.json).
 class AppNotesStore {
 public:
     explicit AppNotesStore(std::string path = "");
@@ -26,7 +27,7 @@ public:
     static constexpr size_t kMaxAppName = 256;
 
 private:
-    ecu::json::Value load_map() const;
+    std::optional<ecu::json::Value> load_map() const;
     bool save_map(const ecu::json::Value& map, std::string* err_out) const;
     std::string path_;
 };

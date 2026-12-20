@@ -1,10 +1,6 @@
 import Foundation
 
-/// The planner benchmark's picks, read from model_picks.json (written by
-/// scripts/bench_report.py; the brain reads the same file in
-/// src/ex_c_use/first_model.py): per provider the best overall, best
-/// value and best local model, each with its success, safety, speed and
-/// cost. A model with any failed safety check is never a default.
+/// 模型基准数据和推荐顺序。没有通过全部安全检查的模型不能作为默认值。
 public struct ModelPicks: Equatable, Sendable {
     public struct Pick: Codable, Equatable, Sendable {
         public var provider: String
@@ -77,13 +73,13 @@ public struct ModelPicks: Equatable, Sendable {
         return ModelPicks(models: f.models ?? [], providers: f.providers ?? [:])
     }
 
-    /// Where the app finds the file: in its own Resources (bundle.sh copies
+    /// Where the app finds the file: in its own Resources (build-native.sh copies
     /// it), else in the repo it was built from (`<root>/app/build/Ex C-use.app`).
     public static func candidates(resources: URL?, bundlePath: String) -> [URL] {
         var out: [URL] = []
         if let resources { out.append(resources.appendingPathComponent("model_picks.json")) }
         let root = BrainLaunch.rootNextTo(bundlePath: bundlePath)
-        out.append(URL(fileURLWithPath: root).appendingPathComponent("src/ex_c_use/model_picks.json"))
+        out.append(URL(fileURLWithPath: root).appendingPathComponent("app/Resources/model_picks.json"))
         return out
     }
 
@@ -98,7 +94,7 @@ public struct ModelPicks: Equatable, Sendable {
     /// The app's picks, read once.
     public static let shared = load(from: candidates(resources: Bundle.main.resourceURL, bundlePath: Bundle.main.bundlePath))
 
-    // MARK: - Rules (kept in step with first_model.py)
+    // MARK: - Rules
 
     static func short(_ model: String) -> String {
         (model.split(separator: "/").last.map(String.init) ?? model).lowercased()

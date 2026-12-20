@@ -1,7 +1,7 @@
 import Foundation
 import Security
 
-/// Built-in updates, the install half (design: src/ex_c_use/update.py): stage the verified
+/// Built-in updates, the install half: stage the verified
 /// DMG's app next to the running one, check its code signature, swap the
 /// bundle keeping the old one, and go back if the new brain fails.
 /// The brain has already proved the DMG (signed manifest + SHA-256).

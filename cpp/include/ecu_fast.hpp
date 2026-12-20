@@ -22,7 +22,7 @@ struct DisplayGeometry {
     double height_pt = 0.0;
 };
 
-/// Fast coordinate mapping matching `act/mapping.py` and `ArchiveCore/Mapping.swift`.
+/// Fast coordinate mapping matching `ArchiveCore/Mapping.swift`.
 std::pair<double, double> map_to_global(int shot_w, int shot_h, const DisplayGeometry& d, double x, double y);
 
 /// Crops `jpeg_bytes` to [x, y, w, h] using native CoreGraphics/ImageIO and encodes as PNG + Base64.

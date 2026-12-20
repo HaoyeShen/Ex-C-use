@@ -9,7 +9,7 @@ import Foundation
 /// - the last task is its state, mode, step count and duration, never its
 ///   title (the title is the request);
 /// - from the brain logs only an allowlist of line shapes is kept (startup,
-///   task status, provider and push-to-talk errors, Python tracebacks), each
+///   task status, provider and push-to-talk errors, runtime diagnostics), each
 ///   with keys redacted, quoted text blanked and the home folder shortened.
 ///   A finished task's summary (model text about the screen) is dropped.
 ///   Every other line is counted, not copied.

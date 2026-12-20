@@ -17,13 +17,10 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from PIL import Image
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-from ex_c_use.config import Config
-from ex_c_use.server import Hub, listen, socket_path
+sys.path.insert(0, str(ROOT / "app/scripts"))
+from ecu_test_bridge import HUB, MCP, native_hub, test_env
+
 
 CONTROLS = ("standard", "custom", "nested", "pixel", "panel")
 ACK = re.compile(rb"^ACK (\w+) .*? time=(\d+\.\d+)$", re.M)
@@ -57,25 +54,23 @@ def make_fixture(root, bundle):
 
 
 def indicator(content):
-    if len(content) != 2 or content[1].type != "image":
+    if len(content) != 2 or content[1]["type"] != "image":
         return None
-    with Image.open(io.BytesIO(base64.b64decode(content[1].data))) as jpeg:
+    with Image.open(io.BytesIO(base64.b64decode(content[1]["data"]))) as jpeg:
         assert 500 <= jpeg.width <= 760 and 300 <= jpeg.height <= 560, jpeg.size
         _, g, b = jpeg.convert("RGB").getpixel((jpeg.width // 2, round(jpeg.height * .70)))
         return "green" if g > b + 35 else "indigo" if b > g + 35 else None
 
 
 async def call(client, tool, **args):
-    response = await client.call_tool(f"ex_c_use_{tool}", args)
-    if response.isError:
-        raise RuntimeError(response.content[0].text)
-    return json.loads(response.content[0].text), response.content
+    response = client.reply(client.start(tool, **args))
+    if response.get("isError"):
+        raise RuntimeError(response["content"][0]["text"])
+    return json.loads(response["content"][0]["text"]), response["content"]
 
 
 async def exercise(root, fixture, bundle, binary, label, block, laps):
     env = dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=str(root), CFFIXED_USER_HOME=str(root))
-    cfg = Config(provider="archive-external:external", decider="local:", data_dir=str(root), log_sessions=False)
-    hub = Hub(cfg)
     events = root / "fixture.log"
     with events.open("wb") as log, (root / "native.log").open("wb") as native:
         with launched([fixture], env, log) as target:
@@ -93,78 +88,81 @@ async def exercise(root, fixture, bundle, binary, label, block, laps):
                     raise RuntimeError("Expected coordinates in the AppKit fixture")
                 coordinates[name] = located
 
-            async with listen(hub.websocket, "127.0.0.1", 0, max_size=8 << 20,
-                              origins=[None], compression=None) as websocket:
-                port = websocket.sockets[0].getsockname()[1]
-                endpoint = socket_path(port)
-                env["EX_C_USE_PORT"] = str(port)
-                bootstrap = (
-                    f"import sys; sys.path.insert(0, {str(ROOT / 'src')!r}); "
-                    "from ex_c_use.mcp import run; run(None)"
-                )
-                params = StdioServerParameters(command=sys.executable, args=["-I", "-B", "-c", bootstrap], env=env)
-                async with await asyncio.start_unix_server(hub.control, endpoint, limit=256 << 10):
-                    async with stdio_client(params) as (read, write), ClientSession(read, write) as client:
-                        await client.initialize()
+            with native_hub() as (port, endpoint):
+                home = endpoint.parents[1]
+                mcp_env = dict(test_env(home), EX_C_USE_PORT=str(port))
+                with subprocess.Popen([HUB.with_name("ecu-mcp"), "--client", "fixture"],
+                                      env=mcp_env, cwd=home, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+                    client = MCP(proc)
+                    try:
+                        client.reply(client.request("initialize", dict(protocolVersion="2025-03-26",
+                            capabilities={}, clientInfo=dict(name="fixture", version="1"))))
+                        client.request("notifications/initialized")
                         start = time.perf_counter()
                         command = [binary, "connect", "--brain", f"ws://127.0.0.1:{port}",
                                    "--target-app", bundle, "--mode", "background", "--capture", "app",
                                    "--fps", "4", "--game-mode", "on", "--overlay", "--once", "55"]
                         with launched(command, env, native) as controller:
-                            try:
-                                async with asyncio.timeout(9):
-                                    while not hub.sessions:
-                                        if controller.poll() is not None:
-                                            raise RuntimeError("Capture client exited")
-                                        await asyncio.sleep(.001)
-                                    session, = hub.sessions
-                                    if not session.private_capture or session.target_app != bundle or session.mode != "background":
-                                        raise RuntimeError("The benchmark requires a private background session for its own fixture")
-                                    _, first = await call(client, "observe")
-                                startup = 1000 * (time.perf_counter() - start)
-                                assert indicator(first) == "indigo"
-                                records = []
-                                for index, name in enumerate(CONTROLS * laps):
-                                    start_wall = time.time()
-                                    start = time.perf_counter()
-                                    result, content = await call(client, "step", lines=["click " + coordinates[name]],
-                                                                 after_ms=400, intent="核对测试按钮的画面反馈")
-                                    returned = 1000 * (time.perf_counter() - start)
-                                    wanted = "green" if index % 2 == 0 else "indigo"
-                                    acks = ACK.findall(events.read_bytes())
-                                    if len(acks) != index + 1:
-                                        async with asyncio.timeout(1):
-                                            while len(acks) < index + 1:
-                                                await asyncio.sleep(.001)
-                                                acks = ACK.findall(events.read_bytes())
-                                    # A single distinct callback for each command, in order.
-                                    assert len(acks) == index + 1 and acks[-1][0].decode() == name
-                                    assert result["results"][0].endswith("(ok)")
-                                    correct = indicator(content) == wanted
-                                    verified = correct
-                                    seq = result.get("seq")
-                                    deadline = time.perf_counter() + .4
-                                    while not verified and time.perf_counter() < deadline:
-                                        # A fresh frame can still show the prior visual state.
-                                        # Observe again without posting another click.
-                                        await asyncio.sleep(.008)
-                                        observed, image = await call(client, "observe", if_seq=seq)
-                                        verified = indicator(image) == wanted
-                                        seq = observed["seq"]
-                                    verified_ms = returned if correct else 1000 * (time.perf_counter() - start)
-                                    records.append(dict(
-                                        build=label, block=block, index=index, control=name,
-                                        first_observe_ms=round(startup, 4) if index == 0 else "",
-                                        target_ms=round(1000 * (float(acks[-1][1]) - start_wall), 4),
-                                        return_ms=round(returned, 4), correct=int(correct),
-                                        verified_ms=round(verified_ms, 4), verified=int(verified),
-                                        bytes=len(base64.b64decode(content[1].data)) if len(content) == 2 else 0,
-                                    ))
-                                stopped, _ = await call(client, "stop", completed=True)
-                                assert stopped["completed"] and session.control_channel is None
-                                return records
-                            finally:
-                                await hub.cancel_control()
+                            async with asyncio.timeout(9):
+                                while controller.poll() is None:
+                                    try:
+                                        info, first = await call(client, "observe")
+                                        break
+                                    except RuntimeError:
+                                        await asyncio.sleep(.01)
+                                else:
+                                    raise RuntimeError("测试客户端已退出")
+                                if info.get("capture") != "app" or info.get("mode") != "background":
+                                    raise RuntimeError("只允许后台模式的应用共享测试。")
+                            startup = 1000 * (time.perf_counter() - start)
+                            assert indicator(first) == "indigo"
+                            records = []
+                            for index, name in enumerate(CONTROLS * laps):
+                                start_wall = time.time()
+                                start = time.perf_counter()
+                                result, content = await call(client, "step", lines=["click " + coordinates[name]],
+                                                             after_ms=400, intent="核对测试按钮的画面反馈")
+                                returned = 1000 * (time.perf_counter() - start)
+                                wanted = "green" if index % 2 == 0 else "indigo"
+                                acks = ACK.findall(events.read_bytes())
+                                if len(acks) != index + 1:
+                                    async with asyncio.timeout(1):
+                                        while len(acks) < index + 1:
+                                            await asyncio.sleep(.001)
+                                            acks = ACK.findall(events.read_bytes())
+                                # A single distinct callback for each command, in order.
+                                assert len(acks) == index + 1 and acks[-1][0].decode() == name
+                                assert result["results"][0].endswith("(ok)")
+                                correct = indicator(content) == wanted
+                                verified = correct
+                                seq = result.get("seq")
+                                deadline = time.perf_counter() + .4
+                                while not verified and time.perf_counter() < deadline:
+                                    # A fresh frame can still show the prior visual state.
+                                    # Observe again without posting another click.
+                                    await asyncio.sleep(.008)
+                                    observed, image = await call(client, "observe", if_seq=seq)
+                                    verified = indicator(image) == wanted
+                                    seq = observed["seq"]
+                                verified_ms = returned if correct else 1000 * (time.perf_counter() - start)
+                                records.append(dict(
+                                    build=label, block=block, index=index, control=name,
+                                    first_observe_ms=round(startup, 4) if index == 0 else "",
+                                    target_ms=round(1000 * (float(acks[-1][1]) - start_wall), 4),
+                                    return_ms=round(returned, 4), correct=int(correct),
+                                    verified_ms=round(verified_ms, 4), verified=int(verified),
+                                    bytes=len(base64.b64decode(content[1]["data"])) if len(content) == 2 else 0,
+                                ))
+                            stopped, _ = await call(client, "stop", completed=True)
+                            assert stopped["completed"]
+                            return records
+                    finally:
+                        proc.stdin.close()
+                        try:
+                            proc.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            proc.kill()
+                            raise
 
 
 async def main(args):

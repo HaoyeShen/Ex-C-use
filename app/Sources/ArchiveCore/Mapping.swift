@@ -32,7 +32,7 @@ public struct DisplayGeometry: Equatable, Sendable, Codable {
     }
 }
 
-/// Screenshot pixels <-> Quartz global points. Pure math; mirrors `act/mapping.py`.
+/// Screenshot pixels <-> Quartz global points. Pure math.
 /// Retina is handled by mapping to points, never backing pixels.
 public struct Mapping: Equatable, Sendable {
     public var shotW: Int

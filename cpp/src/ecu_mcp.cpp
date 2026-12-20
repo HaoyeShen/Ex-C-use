@@ -604,7 +604,7 @@ std::optional<Value> StdioServer::handle_message(const Value& msg) {
         result["capabilities"] = std::move(caps);
         Value info = Value::object();
         info["name"] = "ex_c_use";
-        info["version"] = "1.3.18-cpp20";
+        info["version"] = "1.3.19-cpp20";
         result["serverInfo"] = std::move(info);
         result["instructions"] =
             "Ex C-use（ECU）用于安全操作用户共享的 macOS 窗口。操作前请先调用 ex_c_use_observe 或 ex_c_use_windows 查看画面，"

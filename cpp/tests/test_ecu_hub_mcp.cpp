@@ -69,28 +69,30 @@ int main() {
     const std::string client_key = "dGhlIHNhbXBsZSBub25jZQ==";
     assert(ecu::crypto::ws_accept_key(client_key) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 
+    // 单独运行测试二进制时也隔离 HOME，验证真实的端口发现和退出清理。
+    char scratch[] = "/tmp/ecu-hub-test.XXXXXX";
+    assert(::mkdtemp(scratch));
+    assert(::setenv("HOME", scratch, 1) == 0);
+    assert(::unsetenv("EX_C_USE_PORT") == 0);
+    const std::string dir = std::string(scratch) + "/.ex-c-use";
+
     // 2. Start C++20 Hub on ephemeral port
     ecu::hub::HubConfig cfg;
     cfg.port = 0;
     cfg.owner_token = "0123456789abcdef0123456789abcdef0123456789abcdef";
-    const std::string sock = "/tmp/ecu-cpp-test-" + std::to_string(::getpid()) + ".sock";
-    cfg.socket_path = sock;
     ecu::hub::Hub hub(cfg);
     std::string err;
     assert(hub.start(&err));
 
     const int port = hub.bound_port();
     assert(port > 0);
-    // Point MCP server at this hub via env
-    const std::string home = std::getenv("HOME") ? std::getenv("HOME") : "/tmp";
-    (void)home;
-    // Create matching symlink/path only in test dir via direct control check
-    const std::string dir = std::string(std::getenv("HOME")) + "/.ex-c-use";
-    ::mkdir(dir.c_str(), 0700);
-    const std::string link_path = dir + "/control-" + std::to_string(port) + ".sock";
-    ::unlink(link_path.c_str());
-    assert(::symlink(sock.c_str(), link_path.c_str()) == 0);
-    ::setenv("EX_C_USE_PORT", std::to_string(port).c_str(), 1);
+    const std::string sock = dir + "/control-" + std::to_string(port) + ".sock";
+    const std::string marker = dir + "/app-endpoint";
+    struct stat st{};
+    assert(::lstat(sock.c_str(), &st) == 0 && S_ISSOCK(st.st_mode));
+    assert(::lstat(marker.c_str(), &st) == 0 && S_ISREG(st.st_mode));
+    assert((st.st_mode & 0777) == 0600);
+    assert(ecu::mcp::ControlBridge::resolve_socket_path() == sock);
 
     // 3. Connect mock Swift client over WebSocket
     int ws = ::socket(AF_INET, SOCK_STREAM, 0);
@@ -127,6 +129,8 @@ int main() {
     create["type"] = "session.create";
     ecu::json::Value cdata = ecu::json::Value::object();
     cdata["mode"] = "background";
+    cdata["capabilities"] = ecu::json::Value::array();
+    cdata["capabilities"].as_array().push_back("native.accessibility");
     cdata["owner_nonce"] = nonce;
     cdata["owner_proof"] = proof;
     create["data"] = std::move(cdata);
@@ -185,6 +189,8 @@ int main() {
                             nt["table"] = "tbl_test_1";
                             nt["frame_seq"] = static_cast<int64_t>(frame_seq.load());
                             nt["elements"] = ecu::json::Value::array();
+                            rd["selected_window"] = ecu::json::Value::object();
+                            rd["selected_window"]["id"] = qd->get("window_id")->as_int();
                             rd["native_table"] = std::move(nt);
                         } else {
                             rd["native_windows"] = ecu::json::Value::array();
@@ -504,7 +510,10 @@ int main() {
     ::close(ws);
     if (client_thread.joinable()) client_thread.join();
     hub.stop();
-    ::unlink((dir + "/control-" + std::to_string(port) + ".sock").c_str());
+    assert(::access(sock.c_str(), F_OK) == -1);
+    assert(::access(marker.c_str(), F_OK) == -1);
+    assert(::rmdir(dir.c_str()) == 0);
+    assert(::rmdir(scratch) == 0);
 
     std::cout << "PASS test_ecu_hub_mcp (14 tools, WS HMAC, SafetyGate, confirm, ControlCue, clock.report, decide, privacy, native table, stop)\n";
     std::cout << "C++20 MCP+Hub step (after_ms=0, 50 samples): p50=" << p50 << "ms p95=" << p95 << "ms\n";

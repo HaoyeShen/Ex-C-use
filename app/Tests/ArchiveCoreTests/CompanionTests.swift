@@ -146,7 +146,7 @@ import Testing
         #expect(line == #"type "Say \"hi\" \\ bye""#)
         #expect(CommandParser.parse(line)?.command == .type(text: #"Say "hi" \ bye"#))
         #expect(AnswerText.forInsert(String(repeating: "a", count: 5000))?.count == CommandParser.maxTypeChars)
-        // Limits count Unicode scalars, like the brain's Python len(): a thumbs-up
+        // Limits count Unicode scalars: a thumbs-up
         // with a skin tone is 1 Character but 2 scalars.
         let thumb = "👍🏽"
         #expect(thumb.count == 1 && thumb.unicodeScalars.count == 2)

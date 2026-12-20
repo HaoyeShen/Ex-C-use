@@ -1,10 +1,6 @@
 import Foundation
 
-/// Built-in updates, the app's half of the check (design: src/ex_c_use/update.py). The
-/// network, the signed manifest and the SHA-256 live in the brain
-/// (`ex_c_use/update.py`); the app runs it as
-/// `python -I -m ex_c_use.cli update check|download --json` and reads one
-/// JSON object. Everything here except `Runner` is pure and unit tested.
+/// 解析内置服务 `ecu-hub update` 返回的版本信息、进度和下载状态。
 public enum UpdateCheck {
     // MARK: - Versions
 
@@ -123,7 +119,7 @@ public enum UpdateCheck {
 
     // MARK: - Commands
 
-    public static let module = ["-m", "ex_c_use.cli", "update"]
+    private static let module = ["update"]
 
     public static func checkArguments(current: String) -> [String] {
         module + ["check", "--json", "--current", current, "--platform", "macos-arm64"]
@@ -190,20 +186,12 @@ public enum UpdateCheck {
     /// stderr go to `progress`. Kills it after `timeout`.
     public struct Runner {
         public var executable: String
-        public var prefix: [String]  // interpreter flags or `uv run ... python`
+        public var prefix: [String]
         public var environment: [String: String]
-        public init(executable: String, prefix: [String], environment: [String: String] = ProcessInfo.processInfo.environment) {
+        public init(executable: String, prefix: [String] = [], environment: [String: String] = ProcessInfo.processInfo.environment) {
             self.executable = executable
             self.prefix = prefix
             self.environment = environment
-        }
-
-        /// From BrainLaunch's interpreter search: `-I` keeps the user's Python setup out.
-        public init(command: BrainLaunch.Command, environment: [String: String] = ProcessInfo.processInfo.environment) {
-            let python = command.arguments.prefix { $0 != "-m" }
-            var flags = Array(python)
-            if !flags.contains("-I") && command.arguments.first != "run" { flags.insert("-I", at: 0) }
-            self.init(executable: command.executable, prefix: flags, environment: environment)
         }
 
         public func run(_ arguments: [String], timeout: TimeInterval,
@@ -211,9 +199,7 @@ public enum UpdateCheck {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = prefix + arguments
-            var env = environment
-            env["PYTHONUNBUFFERED"] = "1"
-            p.environment = env
+            p.environment = environment
             let out = Pipe(), err = Pipe()
             p.standardOutput = out
             p.standardError = err

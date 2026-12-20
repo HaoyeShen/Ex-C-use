@@ -164,7 +164,7 @@ public enum LiveProviders {
     }
 }
 
-/// A speech model the brain can run on this Mac (src/ex_c_use/audio/local_speech.py).
+/// A speech model the brain can run on this Mac.
 public struct LocalSpeechModel: Equatable, Sendable, Identifiable {
     public let id: String  // the brain's --stt spec
     public let name: String
@@ -741,7 +741,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        // Task ids may arrive as numbers (the Python task store uses ints).
+        // Task ids may arrive as numbers.
         if let s = try? c.decode(String.self, forKey: .task_id) {
             task_id = s
         } else {
@@ -792,13 +792,13 @@ public enum ArchiveProfile {
 }
 
 public enum ExCUse {
-    public static let version = "1.3.18"
+    public static let version = "1.3.19"
     public static let clientName = "Ex C-use.app/\(version)"
     /// Value put in kCGEventSourceUserData on every event Ex C-use posts, so the
-    /// listen-only tap can tell agent input from user input. Same as the Python core.
+    /// listen-only tap can tell agent input from user input.
     public static let eventTag: Int64 = 0x4355_4152
     public static let defaultBrainURL = "ws://127.0.0.1:18765/v1/session"
     public static let capabilities = ["ax.query", "ax.elements", "native.accessibility", "live", "voice.out"]
-    /// Instant commands that need no model or key (src/ex_c_use/instant.py).
+    /// Instant commands that need no model or key.
     public static let instantExamples = ["scroll down", "next tab", "zoom in", "open Safari", "again"]
 }

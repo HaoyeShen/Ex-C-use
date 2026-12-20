@@ -4,11 +4,11 @@ import Testing
 
 /// A fresh install starts on the planner benchmark's best model for the first
 /// provider that works on this Mac (model_picks.json), and never on a model
-/// that failed a safety check. The same rule as src/ex_c_use/first_model.py.
+/// that failed a safety check.
 @Suite struct FirstWorkingModelTests {
     /// The repo's picks file, the one bundle.sh copies into Ex C-use.app.
     static let repoPicksURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("src/ex_c_use/model_picks.json")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("app/Resources/model_picks.json")
     let picks = ModelPicks.load(from: [FirstWorkingModelTests.repoPicksURL])
 
     func keys(_ accounts: String...) -> (String) -> Bool { { accounts.contains($0) } }
@@ -66,7 +66,7 @@ import Testing
         let urls = ModelPicks.candidates(resources: URL(fileURLWithPath: "/Applications/Ex C-use.app/Contents/Resources"),
                                          bundlePath: "/opt/builds/ex_c_use/app/build/Ex C-use.app")
         #expect(urls.map(\.path) == ["/Applications/Ex C-use.app/Contents/Resources/model_picks.json",
-                                     "/opt/builds/ex_c_use/src/ex_c_use/model_picks.json"])
+                                     "/opt/builds/ex_c_use/app/Resources/model_picks.json"])
     }
 
     @Test func eachProviderShowsItsPicksWithNumbersAndWhyOrNotMeasuredYet() {

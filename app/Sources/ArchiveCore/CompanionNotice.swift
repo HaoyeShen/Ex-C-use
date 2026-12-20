@@ -69,8 +69,7 @@ public struct CompanionNotice: Equatable, Sendable {
         return CompanionNotice(short: short, full: withNextStep(msg.isEmpty ? short : msg, code: code))
     }
 
-    /// The next step for each model failure, in the words the brain uses
-    /// (providers/base.py `next_step`).
+    /// The next step for each model failure, in the words the service uses.
     static let keyStep = "Re-enter the key in Settings > Models."
     static let quotaStep = "Wait a minute or pick another model."
     static let slowStep = "Try again, or pick a faster model."

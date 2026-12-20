@@ -59,7 +59,7 @@ public enum Disclosure {
 
     /// Brain specs that send nothing anywhere: the offline safety checks, the
     /// scripted fakes, push to talk turned off, the loopback Whisper server and
-    /// the speech models the brain runs itself (audio/local_speech.py).
+    /// the speech models the brain runs itself.
     private static let offlineSpecs: Set<String> = [
         "local", "heuristic", "none", "fake", "off", "whisper-local", "parakeet", "canary", "whisper",
     ]

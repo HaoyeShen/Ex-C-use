@@ -9,11 +9,11 @@ import Testing
         return nil
     }
 
-    @Test func elementLinesParseLikeThePythonGrammar() {
+    @Test func elementLinesUseTheWireGrammar() {
         #expect(cmd("press #12") == .pressElement(n: 12))
         #expect(cmd("click #3") == .pressElement(n: 3))
         #expect(cmd(#"type #7 "Jev""#) == .typeElement(n: 7, text: "Jev"))
-        // The brain's canonical quoting (Python `quote`) round-trips.
+        // The brain's canonical quoting round-trips.
         #expect(cmd(#"type #7 "a \"b\"\n""#) == .typeElement(n: 7, text: "a \"b\"\n"))
         #expect(cmd("focus #1") == .focusElement(n: 1))
         #expect(cmd("press #12")?.element == 12 && cmd("press return")?.element == nil)

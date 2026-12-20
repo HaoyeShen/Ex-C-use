@@ -5,9 +5,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <cstdlib>
-#include <fstream>
 #include <iostream>
 
 namespace ecu::notes {
@@ -29,11 +31,48 @@ std::string to_lower(std::string_view s) {
     return out;
 }
 
-bool has_control(std::string_view s) {
-    for (unsigned char c : s) {
-        if (c < 0x20 || c == 0x7F) return true;
+// Bound Unicode scalar counts, including non-ASCII text from Settings.
+bool valid_text(std::string_view s, size_t limit) {
+    if (s.empty() || s.size() > limit * 4) return false;
+    auto value = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(s.data()),
+                                         s.size(), kCFStringEncodingUTF8, false);
+    if (!value) return false;
+    const auto range = CFRangeMake(0, CFStringGetLength(value));
+    bool ok = !CFStringFindCharacterFromSet(value, CFCharacterSetGetPredefined(kCFCharacterSetControl),
+                                            range, 0, nullptr) &&
+              !CFStringFindCharacterFromSet(value, CFCharacterSetGetPredefined(kCFCharacterSetNewline),
+                                            range, 0, nullptr);
+    CFRelease(value);
+    return ok && static_cast<size_t>(std::count_if(s.begin(), s.end(), [](unsigned char c) {
+        return (c & 0xc0) != 0x80;
+    })) <= limit;
+}
+
+class File {
+public:
+    explicit File(int fd) : fd_(fd) {}
+    ~File() { if (fd_ >= 0) ::close(fd_); }
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    int get() const { return fd_; }
+    bool regular() const {
+        struct stat st{};
+        return fd_ >= 0 && ::fstat(fd_, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == ::getuid();
     }
-    return false;
+    bool lock() const {
+        if (!regular()) return false;
+        while (::flock(fd_, LOCK_EX) != 0) {
+            if (errno != EINTR) return false;
+        }
+        return true;
+    }
+private:
+    int fd_;
+};
+
+File writer_lock(const std::string& path) {
+    // Serialize the whole read-modify-write across independent Settings/CLI processes.
+    return File(::open((path + ".lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
 }
 
 Value answer(bool ok, const std::string& err, const std::string& app, Value apps) {
@@ -44,6 +83,10 @@ Value answer(bool ok, const std::string& err, const std::string& app, Value apps
     v["apps"] = std::move(apps);
     v["enabled"] = true;
     return v;
+}
+
+Value read_error() {
+    return answer(false, "无法读取应用备注，文件格式或版本可能不受支持。原文件已保留。", "", Value::object());
 }
 
 }  // namespace
@@ -65,67 +108,85 @@ std::string AppNotesStore::app_key(std::string_view name) {
 AppNotesStore::AppNotesStore(std::string path)
     : path_(path.empty() ? default_path() : std::move(path)) {}
 
-Value AppNotesStore::load_map() const {
-    std::ifstream f(path_);
-    if (!f.good()) return Value::object();
-    std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+std::optional<Value> AppNotesStore::load_map() const {
+    File file(::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+    if (file.get() < 0 && errno == ENOENT) return Value::object();
+    if (!file.regular()) return std::nullopt;
+    std::string content;
+    char buffer[8192];
+    for (;;) {
+        const auto n = ::read(file.get(), buffer, sizeof(buffer));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 || content.size() + static_cast<size_t>(n) > 256 * 1024) return std::nullopt;
+        if (!n) break;
+        content.append(buffer, static_cast<size_t>(n));
+    }
     auto parsed = ecu::json::parse(content);
-    if (!parsed || !parsed->is_object()) return Value::object();
-    return *parsed;
+    if (!parsed || !parsed->is_object()) return std::nullopt;
+    // Support the v1 envelope and the flat table saved by earlier native versions.
+    // Merely listing or using a note must never rewrite an existing file.
+    const Value* apps = &*parsed;
+    if (auto nested = parsed->get("apps"); nested && nested->is_object()) {
+        if (auto version = parsed->get("version"); version && *version != Value(1)) return std::nullopt;
+        apps = nested;
+    }
+    if (apps->as_object().size() > kMaxApps) return std::nullopt;
+    for (const auto& [name, lines] : apps->as_object()) {
+        if (app_key(name).empty() || !valid_text(name, kMaxAppName) ||
+            !lines.is_array() || lines.as_array().size() > kMaxLines) return std::nullopt;
+        for (const auto& line : lines.as_array()) {
+            if (!line.is_string() || !valid_text(line.as_string(), kMaxChars)) return std::nullopt;
+        }
+    }
+    return *apps;
 }
 
 bool AppNotesStore::save_map(const Value& map, std::string* err_out) const {
-    const size_t slash = path_.rfind('/');
-    if (slash != std::string::npos) {
-        ::mkdir(path_.substr(0, slash).c_str(), 0700);
-    }
-    const std::string lock_path = path_ + ".lock";
-    int lfd = ::open(lock_path.c_str(), O_CREAT | O_RDWR, 0600);
-    if (lfd >= 0) ::flock(lfd, LOCK_EX);
-
-    const std::string tmp = path_ + ".tmp." + std::to_string(::getpid());
-    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) {
-        if (lfd >= 0) { ::flock(lfd, LOCK_UN); ::close(lfd); }
-        if (err_out) *err_out = "无法写入应用备注文件";
+    Value document = Value::object();
+    document["version"] = 1;
+    document["apps"] = map;
+    std::string wire = ecu::json::dump(document);
+    wire.push_back('\n');
+    std::string tmp = path_ + ".tmp.XXXXXXXX";
+    File file(::mkstemp(tmp.data()));
+    if (file.get() < 0) {
+        *err_out = "无法写入应用备注文件";
         return false;
     }
-    std::string wire = ecu::json::dump(map);
-    wire.push_back('\n');
     size_t off = 0;
     while (off < wire.size()) {
-        ssize_t n = ::write(fd, wire.data() + off, wire.size() - off);
+        ssize_t n = ::write(file.get(), wire.data() + off, wire.size() - off);
         if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            ::close(fd);
-            ::unlink(tmp.c_str());
-            if (lfd >= 0) { ::flock(lfd, LOCK_UN); ::close(lfd); }
-            if (err_out) *err_out = "写入应用备注失败";
-            return false;
-        }
+        if (n <= 0) break;
         off += static_cast<size_t>(n);
     }
-    ::close(fd);
-    ::chmod(tmp.c_str(), 0600);
-    ::rename(tmp.c_str(), path_.c_str());
-    if (lfd >= 0) { ::flock(lfd, LOCK_UN); ::close(lfd); }
+    if (off != wire.size() || ::fsync(file.get()) != 0 || ::rename(tmp.c_str(), path_.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        *err_out = "保存应用备注失败，原文件已保留。";
+        return false;
+    }
     return true;
 }
 
 Value AppNotesStore::list_json() const {
-    return answer(true, "", "", load_map());
+    auto map = load_map();
+    return map ? answer(true, "", "", std::move(*map)) : read_error();
 }
 
 Value AppNotesStore::add(std::string_view app_raw, std::string_view line_raw) {
     const std::string app = trim(app_raw);
     const std::string line = trim(line_raw);
     const std::string key = app_key(app);
-    Value map = load_map();
-    if (key.empty() || app.size() > kMaxAppName || has_control(app)) {
+    const auto lock = writer_lock(path_);
+    if (!lock.lock()) return answer(false, "无法锁定应用备注文件", "", Value::object());
+    auto current = load_map();
+    if (!current) return read_error();
+    Value map = *current;
+    if (key.empty() || !valid_text(app, kMaxAppName)) {
         return answer(false, "应用名称无效", app, std::move(map));
     }
-    if (line.empty() || line.size() > kMaxChars * 4 || has_control(line)) {
-        return answer(false, "备注须为单行有效文本", app, std::move(map));
+    if (!valid_text(line, kMaxChars)) {
+        return answer(false, "备注须为单行有效文本，最多 200 个字符", app, std::move(map));
     }
     std::string target_key = app;
     for (const auto& [k, _] : map.as_object()) {
@@ -140,20 +201,27 @@ Value AppNotesStore::add(std::string_view app_raw, std::string_view line_raw) {
     auto& arr = map.contains(target_key) && map[target_key].is_array()
                     ? map[target_key].as_array()
                     : (map[target_key] = Value::array()).as_array();
+    if (std::find(arr.begin(), arr.end(), Value(line)) != arr.end()) {
+        return answer(true, "", target_key, std::move(map));
+    }
     if (arr.size() >= kMaxLines) {
         return answer(false, "每个应用最多保存 5 条备注", target_key, std::move(map));
     }
     arr.push_back(line);
     std::string err;
     if (!save_map(map, &err)) {
-        return answer(false, err, target_key, std::move(map));
+        return answer(false, err, target_key, std::move(*current));
     }
     return answer(true, "", target_key, std::move(map));
 }
 
 Value AppNotesStore::remove(std::string_view app_raw) {
     const std::string key = app_key(app_raw);
-    Value map = load_map();
+    const auto lock = writer_lock(path_);
+    if (!lock.lock()) return answer(false, "无法锁定应用备注文件", "", Value::object());
+    auto current = load_map();
+    if (!current) return read_error();
+    Value map = *current;
     std::string found;
     for (const auto& [k, _] : map.as_object()) {
         if (app_key(k) == key) {
@@ -165,7 +233,7 @@ Value AppNotesStore::remove(std::string_view app_raw) {
         map.as_object().erase(found);
         std::string err;
         if (!save_map(map, &err)) {
-            return answer(false, err, found, std::move(map));
+            return answer(false, err, found, std::move(*current));
         }
     }
     return answer(true, "", found.empty() ? std::string(app_raw) : found, std::move(map));
@@ -174,8 +242,9 @@ Value AppNotesStore::remove(std::string_view app_raw) {
 std::vector<std::string> AppNotesStore::notes_for(std::string_view app) const {
     const std::string key = app_key(app);
     if (key.empty()) return {};
-    Value map = load_map();
-    for (const auto& [k, v] : map.as_object()) {
+    auto map = load_map();
+    if (!map) return {};
+    for (const auto& [k, v] : map->as_object()) {
         if (app_key(k) == key && v.is_array()) {
             std::vector<std::string> out;
             for (const auto& item : v.as_array()) {
@@ -191,7 +260,7 @@ int run_cli(int argc, char** argv) {
     // Expected: ecu-hub notes [--json] list|add|remove [--] [app] [note]
     std::vector<std::string> args;
     bool after_dashdash = false;
-    for (int i = 2; i < argc; ++i) {
+    for (int i = 0; i < argc; ++i) {
         std::string a = argv[i];
         if (!after_dashdash && a == "--json") continue;
         if (!after_dashdash && a == "--") {
@@ -202,11 +271,11 @@ int run_cli(int argc, char** argv) {
     }
     AppNotesStore store;
     Value res;
-    if (args.empty() || args[0] == "list") {
+    if (args.empty() || (args.size() == 1 && args[0] == "list")) {
         res = store.list_json();
-    } else if (args[0] == "add" && args.size() >= 3) {
+    } else if (args[0] == "add" && args.size() == 3) {
         res = store.add(args[1], args[2]);
-    } else if (args[0] == "remove" && args.size() >= 2) {
+    } else if (args[0] == "remove" && args.size() == 2) {
         res = store.remove(args[1]);
     } else {
         res = answer(false, "用法：ecu-hub notes --json list|add|remove ...", "", store.list_json()["apps"]);

@@ -3,7 +3,7 @@ import Testing
 @testable import ArchiveCore
 
 /// `open "name"`: the line instant commands send for "open Safari" and
-/// "open the Downloads folder" (src/ex_c_use/instant.py).
+/// "open the Downloads folder".
 @Suite struct OpenCommandTests {
     @Test func parses() throws {
         #expect(CommandParser.parse("open \"Safari\"")?.command == .open(target: "Safari"))

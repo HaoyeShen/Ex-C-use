@@ -130,19 +130,17 @@ import Testing
 
     // MARK: commands
 
-    @Test func argumentsAndInterpreter() throws {
-        #expect(UpdateCheck.checkArguments(current: "0.2.0")
-            == ["-m", "ex_c_use.cli", "update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"])
-        #expect(UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates").suffix(2) == ["--to", "/p/Updates"])
+    @Test func updateUsesTheNativeCommand() throws {
+        let args = UpdateCheck.checkArguments(current: "0.2.0")
+        #expect(args == ["update", "check", "--json", "--current", "0.2.0", "--platform", "macos-arm64"])
+        let download = UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates")
+        #expect(download.prefix(2) == ["update", "download"])
+        #expect(download.suffix(2) == ["--to", "/p/Updates"])
         let bundle = "/Applications/Ex C-use.app"
-        let bundled = try BrainLaunch.pythonCommand(UpdateCheck.module, install: nil, bundlePath: bundle, uvCandidates: [],
-                                                    exists: { $0 == BrainLaunch.bundledPython(bundlePath: bundle) })
-        let r = UpdateCheck.Runner(command: bundled, environment: [:])
-        #expect(r.prefix == ["-I", "-B", "-u"])
-        let venv = try BrainLaunch.pythonCommand(UpdateCheck.module, install: .init(python: "/r/.venv/bin/python", root: "/r"),
-                                                 bundlePath: bundle, uvCandidates: [],
-                                                 exists: { ["/r/.venv/bin/python", "/r/pyproject.toml"].contains($0) })
-        #expect(UpdateCheck.Runner(command: venv, environment: [:]).prefix == ["-I"])
+        let hub = bundle + "/Contents/MacOS/ecu-hub"
+        let cmd = try BrainLaunch.tool(bundlePath: bundle, arguments: args, isExecutable: { $0 == hub })
+        #expect(cmd.executable == hub && cmd.arguments == args)
+        #expect(UpdateCheck.Runner(executable: hub).prefix.isEmpty)
     }
 
     @Test func runnerReadsJSONAndProgressFromAProcess() throws {

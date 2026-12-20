@@ -20,6 +20,7 @@ if [[ -e "$FINAL" || -L "$FINAL" || "$OUT" == /Applications ]]; then
 fi
 cd "$ROOT"
 ./cpp/build.sh
+./app/scripts/test.sh -j "${JOBS:-6}"
 (
   cd app
   swift build -c release -j "${JOBS:-6}" --product ArchiveApp \
@@ -40,7 +41,7 @@ cp app/Resources/Archive-Info.plist "$APP/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp LICENSE "$RES/LICENSE.txt"
-cp app/Resources/ArchiveConnect.py src/ex_c_use/model_picks.json "$RES/"
+cp app/Resources/model_picks.json "$RES/"
 mkdir -p "$RES/Skills/ex-c-use/agents"
 cp app/Resources/Skills/ex-c-use/SKILL.md "$RES/Skills/ex-c-use/"
 cp app/Resources/Skills/ex-c-use/agents/openai.yaml "$RES/Skills/ex-c-use/agents/"
@@ -56,6 +57,10 @@ for n in 16 32 128 256 512; do
   /usr/bin/sips -z "$double" "$double" "$STAGE/icon.png" --out "$ICON/icon_${n}x${n}@2x.png" >/dev/null
 done
 /usr/bin/iconutil -c icns "$ICON" -o "$RES/AppIcon.icns"
+if [[ -e "$RES/brain" || -n "$(find "$APP" \( -iname '*.py' -o -iname '*.pyc' -o -iname '*python*' \) -print -quit)" ]]; then
+  echo "打包中止，发现非原生的服务组件。" >&2
+  exit 1
+fi
 /usr/bin/codesign --force --deep --options runtime --entitlements app/Resources/Archive.entitlements --sign - "$APP"
 /usr/bin/codesign --verify --strict --deep "$APP"
 "$BIN/Ex C-use" --verify-install "$STAGE"

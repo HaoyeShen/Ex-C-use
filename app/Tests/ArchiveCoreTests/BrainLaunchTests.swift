@@ -38,7 +38,7 @@ import Testing
         // Not a model key: the user's own pointer server and other settings stay.
         #expect(env["EX_C_USE_DEXTER_KEY"] == "own-server" && env["EX_C_USE_PROVIDER"] == "ollama:m")
         #expect(env["EX_C_USE_APP_KEYS"] == "OPENROUTER_API_KEY")
-        #expect(env["EX_C_USE_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == "1" && env["PATH"] == "/usr/bin")
+        #expect(env["EX_C_USE_EXIT_WITH_APP"] == "1" && env["PYTHONUNBUFFERED"] == nil && env["PATH"] == "/usr/bin")
         #expect(BrainLaunch.childEnvironment(base: [:], keys: [:])["EX_C_USE_APP_KEYS"] == "")
         // Every Keychain account is a key name that is stripped when inherited.
         #expect(BrainLaunch.keyAccounts.allSatisfy { BrainLaunch.isInheritedAPIKeyEnv($0) })
@@ -119,51 +119,39 @@ import Testing
         #expect(BrainLaunch.localEndpoint("not a url") == nil)
     }
 
-    let app = "/src/ex_c_use/app/build/Ex C-use.app"
+    let app = "/src/ecu/app/build/Ex C-use.app"
+    var hub: String { app + "/Contents/MacOS/ecu-hub" }
 
-    func command(_ install: BrainLaunch.Install?, files: Set<String>) throws -> BrainLaunch.Command {
-        try BrainLaunch.command(install: install, bundlePath: app, uvCandidates: ["/u/.local/bin/uv", "/opt/homebrew/bin/uv"],
-                                host: "127.0.0.1", port: 18765, providerSpec: "fake:demo", exists: { files.contains($0) })
+    @Test func onlyTheBundledHubCanStart() throws {
+        let cmd = try BrainLaunch.command(bundlePath: app, host: "127.0.0.1", port: 18765, providerSpec: "fake:demo",
+                                          isExecutable: { $0 == hub })
+        #expect(cmd.executable == hub)
+        #expect(cmd.arguments == ["serve", "--host", "127.0.0.1", "--port", "18765", "--app-provider", "fake:demo"])
     }
 
-    @Test func prefersRecordedVenvThenVenvNextToTheApp() throws {
-        #expect(BrainLaunch.rootNextTo(bundlePath: app) == "/src/ex_c_use")
-        let recorded = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: ["/x/.venv/bin/python", "/x/pyproject.toml"])
-        #expect(recorded.executable == "/x/.venv/bin/python")
-        #expect(recorded.arguments == ["-m", "ex_c_use.cli", "serve", "--host", "127.0.0.1", "--port", "18765", "--app-provider", "fake:demo"])
-        let near = try command(nil, files: ["/src/ex_c_use/pyproject.toml", "/src/ex_c_use/.venv/bin/python"])
-        #expect(near.executable == "/src/ex_c_use/.venv/bin/python")
-    }
-
-    @Test func prefersTheBrainBundledInTheApp() throws {
-        let bundled = BrainLaunch.bundledPython(bundlePath: app)
-        #expect(bundled == "/src/ex_c_use/app/build/Ex C-use.app/Contents/Resources/brain/python/bin/python3")
-        // Even with a recorded venv and a repo next to the app, the DMG build uses its own brain.
-        let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"),
-                              files: [bundled, "/x/.venv/bin/python", "/x/pyproject.toml", "/src/ex_c_use/pyproject.toml"])
-        #expect(cmd.executable == bundled && cmd.bundled)
-        #expect(cmd.arguments == ["-I", "-B", "-u", "-m", "ex_c_use.cli", "serve", "--host", "127.0.0.1",
-                                  "--port", "18765", "--app-provider", "fake:demo"])
-        // Without it, the source-build order is unchanged and not marked bundled.
-        let venv = try command(.init(python: "/x/.venv/bin/python", root: "/x"), files: ["/x/.venv/bin/python", "/x/pyproject.toml"])
-        #expect(venv.executable == "/x/.venv/bin/python" && !venv.bundled && venv.arguments.first == "-m")
+    @Test func nativeToolsKeepTheExactArguments() throws {
+        for args in [AppNotes.listArguments, ["speech-model", "status"], ["update", "check", "--json"]] {
+            let cmd = try BrainLaunch.tool(bundlePath: app, arguments: args, isExecutable: { $0 == hub })
+            #expect(cmd.executable == hub && cmd.arguments == args)
+        }
+        for args in [[], ["serve"], ["unknown"]] {
+            #expect(throws: BrainLaunch.LaunchError.unsupportedCommand) {
+                try BrainLaunch.tool(bundlePath: app, arguments: args, isExecutable: { _ in true })
+            }
+        }
     }
 
     @Test func aDamagedBundledBrainAsksForAFreshDownload() {
-        let tail = "ModuleNotFoundError: No module named 'websockets'"
-        #expect(BrainLaunch.explain(logTail: tail, port: 18765, bundled: true).contains("内置服务组件受损"))
-        #expect(BrainLaunch.explain(logTail: "dyld: Library not loaded: @executable_path/../lib/libpython3.13.dylib",
-                                    port: 18765, bundled: true).contains("内置服务组件受损"))
-        #expect(BrainLaunch.explain(logTail: tail, port: 18765).contains("重新构建应用"))  // source builds keep their fix
-        #expect(BrainLaunch.explain(logTail: "error: port 18765 is already in use.", port: 18765, bundled: true).hasPrefix("端口 18765"))
+        for message in ["code signature invalid", "dyld: Library not loaded", "Bad CPU type"] {
+            #expect(BrainLaunch.explain(logTail: message, port: 18765).contains("内置服务组件受损"))
+        }
     }
 
     @Test func theBundledBrainGetsTheVoiceArgumentsToo() throws {
-        let bundled = BrainLaunch.bundledPython(bundlePath: app)
         let cmd = try BrainLaunch.command(
-            install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 18765, providerSpec: "fake:demo",
-            extraArguments: BrainLaunch.Voice(local: true, language: "es").serveArguments, exists: { $0 == bundled })
-        #expect(cmd.bundled && Array(cmd.arguments.prefix(3)) == ["-I", "-B", "-u"])
+            bundlePath: app, host: "127.0.0.1", port: 18765, providerSpec: "fake:demo",
+            extraArguments: BrainLaunch.Voice(local: true, language: "es").serveArguments, isExecutable: { $0 == hub })
+        #expect(cmd.executable == hub && cmd.arguments.first == "serve")
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"])
     }
 
@@ -180,10 +168,10 @@ import Testing
         let codes = BrainLaunch.Voice.languages.map(\.code)
         for c in ["es", "fr", "de", "pt", "ar", "hi", "zh", "ja", "ko", "ru"] { #expect(codes.contains(c)) }
         let cmd = try BrainLaunch.command(
-            install: .init(python: "/x/.venv/bin/python", root: "/x"), bundlePath: app, uvCandidates: [],
+            bundlePath: app,
             host: "127.0.0.1", port: 18765, providerSpec: "fake:demo",
             extraArguments: BrainLaunch.Voice(local: true, language: "fr").serveArguments,
-            exists: { ["/x/.venv/bin/python", "/x/pyproject.toml"].contains($0) })
+            isExecutable: { $0 == hub })
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "fr"])
     }
 
@@ -201,23 +189,30 @@ import Testing
     }
 
     @Test func passesTheSpeechToTextChoice() throws {
-        let c = try BrainLaunch.command(install: .init(python: "/x/py", root: "/x"), bundlePath: app, uvCandidates: [],
+        let c = try BrainLaunch.command(bundlePath: app,
                                         host: "127.0.0.1", port: 1, providerSpec: "fake:demo",
                                         extraArguments: BrainLaunch.Voice(local: true, model: LocalSpeechModel.all[0].id).serveArguments,
-                                        exists: { $0 == "/x/py" })
+                                        isExecutable: { $0 == hub })
         #expect(Array(c.arguments.suffix(4)) == ["--app-provider", "fake:demo", "--stt", "parakeet:v3"])
     }
 
-    @Test func fallsBackToUvThenExplains() throws {
-        let uv = try command(nil, files: ["/src/ex_c_use/pyproject.toml", "/opt/homebrew/bin/uv"])
-        #expect(uv.executable == "/opt/homebrew/bin/uv")
-        #expect(Array(uv.arguments.prefix(5)) == ["run", "--quiet", "--project", "/src/ex_c_use", "python"])
-        #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(nil, files: ["/opt/homebrew/bin/uv"]) }
-        #expect(throws: BrainLaunch.LaunchError.notInstalled) { try command(.init(python: "/gone/python"), files: []) }
+    @Test func missingHubDoesNotSearchAnyOtherLocation() {
+        var checked: [String] = []
+        let available: (String) -> Bool = { path in
+            checked.append(path)
+            return path != self.hub
+        }
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try BrainLaunch.command(bundlePath: app, host: "127.0.0.1", port: 18765,
+                                    providerSpec: "fake:demo", isExecutable: available)
+        }
+        #expect(throws: BrainLaunch.LaunchError.notInstalled) {
+            try BrainLaunch.tool(bundlePath: app, arguments: AppNotes.listArguments, isExecutable: available)
+        }
+        #expect(checked == [hub, hub])
     }
 
     @Test func explainsCommonFailuresInPlainWords() {
-        #expect(BrainLaunch.explain(logTail: "ModuleNotFoundError: No module named 'websockets'", port: 18765).contains("重新构建应用"))
         #expect(BrainLaunch.explain(logTail: "error: port 18765 is already in use.", port: 18765).hasPrefix("端口 18765 已被其他程序占用"))
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.ex-c-use must be private (0700)", port: 1).contains("chmod 700"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "本地服务已停止：ValueError: bad provider")

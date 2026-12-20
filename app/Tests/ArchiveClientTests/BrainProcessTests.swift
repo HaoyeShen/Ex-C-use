@@ -4,16 +4,76 @@ import Testing
 @testable import ArchiveClient
 @testable import ArchiveCore
 
-/// Starting the local brain the way Ex C-use.app does. The live tests need the
-/// packaged runtime (ECU_TEST_PYTHON) or a local .venv. Without one,
-/// they are skipped. They use loopback only, with the scripted model or a
-/// synthetic key with no network call.
+/// 每个子进程拥有独立的 HOME 和应用目录，即使模拟应用崩溃，也不会覆盖真实 MCP 地址。
+struct NativeHubFixture {
+    let home = URL(fileURLWithPath: "/private/tmp/ecu-\(UUID().uuidString)", isDirectory: true)
+    let brain = BrainProcess()
+
+    init(executable: String = BrainProcessTests.hubPath) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: home, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        do {
+            let bundle = home.appendingPathComponent("Fixture.app")
+            let bin = bundle.appendingPathComponent("Contents/MacOS")
+            try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(atPath: bin.appendingPathComponent("ecu-hub").path, withDestinationPath: executable)
+            brain.bundlePath = bundle.path
+            brain.logURL = home.appendingPathComponent("test.log")
+            brain.baseEnvironment = ["HOME": home.path, "CFFIXED_USER_HOME": home.path, "PATH": "/usr/bin:/bin"]
+        } catch {
+            try? fm.removeItem(at: home)
+            throw error
+        }
+    }
+
+    func close() {
+        brain.stop()
+        try? FileManager.default.removeItem(at: home)
+    }
+}
+
 @Suite(.serialized) struct BrainProcessTests {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().path
-    static let venvPython = ProcessInfo.processInfo.environment["ECU_TEST_PYTHON"] ?? root + "/.venv/bin/python"
-    static var hasVenv: Bool { FileManager.default.isExecutableFile(atPath: venvPython) }
+    static let hubPath = root + "/cpp/build/ecu-hub"
     static let syntheticKey = "sk-or-v1-synthetic-\(UUID().uuidString)"
+
+    @Test func nativeToolsPreserveNotesAndRecognizeTheSettingsArguments() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        func notes(_ args: [String]) throws -> AppNotes.Answer {
+            let command = try BrainLaunch.tool(bundlePath: fixture.brain.bundlePath, arguments: args)
+            let runner = UpdateCheck.Runner(executable: command.executable, environment: fixture.brain.baseEnvironment)
+            let data = try #require(runner.run(command.arguments, timeout: 5))
+            return try #require(AppNotes.parse(data))
+        }
+        let file = fixture.home.appendingPathComponent(".ex-c-use/app-notes.json")
+        let empty = try notes(AppNotes.listArguments)
+        #expect(empty.ok && empty.apps.isEmpty)
+        for document in [#"{"访达":["保留原备注"]}"#, #"{"version":1,"apps":{"访达":["保留原备注"]}}"#] {
+            let original = Data(document.utf8)
+            try original.write(to: file)
+            let before = try notes(AppNotes.listArguments)
+            #expect(before.apps == ["访达": ["保留原备注"]])
+            #expect(try Data(contentsOf: file) == original)
+            let add = AppNotes.addArguments(app: "--config", note: "--json")
+            for _ in 0..<2 {
+                let result = try notes(add)
+                #expect(result.ok && result.apps == ["访达": ["保留原备注"], "--config": ["--json"]])
+            }
+            let after = try notes(AppNotes.removeArguments(app: "--config"))
+            #expect(after.ok && after.apps == before.apps)
+            let stored = try notes(AppNotes.listArguments)
+            #expect(stored == before)
+        }
+        for document in [#"{"version":2,"apps":{}}"#, "{", #"{"apps":null}"#] {
+            let original = Data(document.utf8)
+            try original.write(to: file)
+            let result = try notes(AppNotes.addArguments(app: "访达", note: "不应写入"))
+            #expect(!result.ok && result.error != nil)
+            #expect(try Data(contentsOf: file) == original)
+        }
+    }
 
     func scratchLog(_ name: String) -> URL {
         FileManager.default.temporaryDirectory.appendingPathComponent("ex_c_use-test-\(name)-\(UUID().uuidString).log")
@@ -25,16 +85,6 @@ import Testing
             if !BrainProcess.listening(host: "127.0.0.1", port: p) { return p }
         }
         return 28765
-    }
-
-    /// A brain like the app's, with no key in its inherited environment, so
-    /// the only way a key can reach the child is the `keys` we hand it.
-    func repoBrain(_ name: String) -> BrainProcess {
-        let b = BrainProcess()
-        b.install = BrainLaunch.Install(python: Self.venvPython, root: Self.root)
-        b.logURL = scratchLog(name)
-        b.baseEnvironment = ProcessInfo.processInfo.environment.filter { !$0.key.hasSuffix("_API_KEY") }
-        return b
     }
 
     /// `ensure` calls back on the main queue; wait for it from any thread.
@@ -89,7 +139,7 @@ import Testing
         #expect(readiness.signalled)
     }
 
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: BrainProcessTests.root + "/cpp/build/ecu-hub")))
+    @Test
     func localSpeechStartsTheNativeHubWithItsLanguage() throws {
         let fm = FileManager.default
         let home = URL(fileURLWithPath: "/private/tmp/ecu-\(UUID().uuidString)")
@@ -103,7 +153,6 @@ import Testing
         let brain = BrainProcess()
         brain.bundlePath = bundle.path
         brain.baseEnvironment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
-        brain.install = BrainLaunch.Install(python: "/usr/bin/false")
         brain.logURL = home.appendingPathComponent("test.log")
         defer { brain.stop() }
         for voice in [BrainLaunch.Voice(language: "en", model: "parakeet:v3"),
@@ -120,7 +169,7 @@ import Testing
     }
 
     @MainActor
-    @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: BrainProcessTests.root + "/cpp/build/ecu-hub")))
+    @Test
     func automaticNativeSessionPostsToBothRoutesInOneTask() async throws {
         let fm = FileManager.default
         let home = URL(fileURLWithPath: "/private/tmp/ecu-\(UUID().uuidString)")
@@ -150,7 +199,6 @@ import Testing
         let brain = BrainProcess()
         brain.bundlePath = bundle.path
         brain.baseEnvironment = ["HOME": home.path, "PATH": "/usr/bin:/bin"]
-        brain.install = BrainLaunch.Install(python: "/usr/bin/false")
         brain.logURL = home.appendingPathComponent("test.log")
         defer { brain.stop() }
         let port = freePort()
@@ -159,7 +207,8 @@ import Testing
         try #require(outcome == .started, "\(brain.logTail())")
         var cfg = SessionConfig()
         cfg.brainURL = try #require(URL(string: "ws://127.0.0.1:\(port)/v1/session"))
-        cfg.ownerToken = try #require(brain.ownerToken(for: cfg.brainURL))
+        let owner = try #require(brain.ownerToken(for: cfg.brainURL))
+        cfg.ownerToken = owner
         cfg.mode = .background
         cfg.driveConsent = true
         cfg.automaticInput = true
@@ -204,9 +253,18 @@ import Testing
         #expect(s.executor.mode == .background && s.executor.held.isEmpty)
     }
 
+    @Test func everyConfiguredProviderCanUseTheNativeHub() {
+        for provider in BrainLaunch.providers {
+            #expect(BrainProcess.supportsNativeHub(provider.vendor + ":" + provider.defaultModel))
+        }
+        let b = BrainProcess()
+        #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "unknown:test", keys: [:])
+            == .failed("当前内置服务不支持所选模型提供方，请在设置中更换。"))
+        #expect(b.lastCommand == nil && !b.running)
+    }
+
     @Test func notInstalledSaysWhatToRun() {
         let b = BrainProcess()
-        b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
         b.bundlePath = "/nonexistent/app/build/Ex C-use.app"
         b.logURL = scratchLog("missing")
         #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
@@ -214,17 +272,16 @@ import Testing
         #expect(!b.running)
     }
 
-    @Test func brainThatExitsIsExplained() {
-        let b = BrainProcess()
-        b.install = BrainLaunch.Install(python: "/usr/bin/false")
-        b.bundlePath = "/nonexistent/app/build/Ex C-use.app"
-        b.logURL = scratchLog("exits")
+    @Test func brainThatExitsIsExplained() throws {
+        let fixture = try NativeHubFixture(executable: "/usr/bin/false")
+        defer { fixture.close() }
+        let b = fixture.brain
         b.startTimeout = 5
         guard case .failed(let why) = b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:]) else {
             Issue.record("expected a failure")
             return
         }
-        #expect(why.contains("brain.log") || why.hasPrefix("The brain stopped"))
+        #expect(why.contains("brain.log") || why.hasPrefix("本地服务已停止"))
         #expect(!b.running)
     }
 
@@ -282,7 +339,6 @@ import Testing
     @Test func anotherProgramOnThePortIsNotUsedAndAllPortsTakenSaysSo() {
         let b = BrainProcess()
         b.logURL = scratchLog("taken")
-        b.install = BrainLaunch.Install(python: "/nonexistent/python", root: "/nonexistent")
         b.bundlePath = "/nonexistent/app/build/Ex C-use.app"
         b.isArchiveBrain = { _, _ in false }
         let port = freePortPair()
@@ -294,8 +350,10 @@ import Testing
         #expect(b.lastCommand == nil)
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func aProgramOnThePortMovesOurBrainToTheNextPort() throws {
-        let b = repoBrain("moved")
+    @Test func aProgramOnThePortMovesOurBrainToTheNextPort() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePortPair()
         let fd = foreignListener(port: port)  // Docker Desktop on the brain's port (public #1048)
         defer { close(fd) }
@@ -308,8 +366,8 @@ import Testing
         let asked18765 = try #require(URL(string: url))
         let own = try #require(b.ownerConnection(for: asked18765))
         #expect(own.url.absoluteString == "ws://127.0.0.1:\(port + 1)/v1/session")
-        #expect(b.movedNote?.contains("Port \(port) is used by another program") == true)
-        #expect(b.movedNote?.contains("listens on \(port + 1)") == true)
+        #expect(b.movedNote?.contains("端口 \(port) 已被其他程序占用") == true)
+        #expect(b.movedNote?.contains("使用端口 \(port + 1)") == true)
         // Our brain answers the check; the other program never did.
         #expect(BrainProcess.probe(host: "127.0.0.1", port: port + 1))
         #expect(!BrainProcess.probe(host: "127.0.0.1", port: port))
@@ -324,8 +382,10 @@ import Testing
     /// The user picks another port in Settings > Brain while our brain runs
     /// on the port it moved to: that brain is not the one for the new URL
     /// (no owner token there), so it stops and ours starts on the new port.
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func aNewBrainPortWhileOurMovedBrainRunsStartsItThere() throws {
-        let b = repoBrain("moved-then-port")
+    @Test func aNewBrainPortWhileOurMovedBrainRunsStartsItThere() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePortPair()
         let fd = foreignListener(port: port)
         defer { close(fd) }
@@ -344,34 +404,50 @@ import Testing
         b.stop()
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func aArchiveBrainSomeoneElseStartedIsRecognisedAndGetsNoKeys() {
-        let theirs = repoBrain("theirs")
+    @Test func aBrainSomeoneElseStartedIsRecognisedAndGetsNoKeys() throws {
+        let other = try NativeHubFixture()
+        defer { other.close() }
+        let theirs = other.brain
         let port = freePort()
         #expect(theirs.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started)
-        defer { theirs.stop() }
         #expect(BrainProcess.probe(host: "127.0.0.1", port: port))
-        let b = repoBrain("ours")
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         var asked = false
         #expect(ensure(b, port: port, spec: "fake:demo", keys: { asked = true; return [:] }) == .alreadyRunning)
         #expect(!asked && !b.running)
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func startsTheRepoBrainAndStopsIt() {
-        let b = repoBrain("live")
+    @Test func startsTheRepoBrainAndStopsIt() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         let out = b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: ["OPENAI_API_KEY": ""])
         #expect(out == .started, "log: \(b.logTail())")
         #expect(b.running && b.spec == "fake:demo")
         #expect(BrainProcess.listening(host: "127.0.0.1", port: port))
-        #expect(b.logTail().contains("provider=fake:demo"))
+        #expect(b.lastCommand?.arguments.suffix(2) == ["--app-provider", "fake:demo"])
+        #expect(b.lastCommand?.executable == b.bundlePath + "/Contents/MacOS/ecu-hub")
+        let folder = fixture.home.appendingPathComponent(".ex-c-use")
+        let marker = folder.appendingPathComponent("app-endpoint")
+        let socket = folder.appendingPathComponent("control-\(port).sock")
+        let inode = try #require(FileManager.default.attributesOfItem(atPath: socket.path)[.systemFileNumber] as? NSNumber)
+        #expect(try String(contentsOf: marker, encoding: .utf8) == "\(port) \(inode)")
+        #expect(b.baseEnvironment["HOME"] != ProcessInfo.processInfo.environment["HOME"])
         b.stop()
         #expect(!b.running)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(!FileManager.default.fileExists(atPath: socket.path))
         Thread.sleep(forTimeInterval: 0.3)
         #expect(!BrainProcess.listening(host: "127.0.0.1", port: port))
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func keychainKeyReachesTheChildOnly() throws {
-        let b = repoBrain("key")
+    @Test func keychainKeyReachesTheChildOnly() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         // The injected reader stands in for the Keychain.
         let reader: (String) -> String? = { $0 == "OPENROUTER_API_KEY" ? Self.syntheticKey : nil }
@@ -380,9 +456,11 @@ import Testing
                          keys: { KeychainStore.keys(for: accounts, read: reader) })
         #expect(out == .started, "log: \(b.logTail())")
         let pid = try #require(b.process?.processIdentifier)
-        // The brain found the key in its environment and says so by name.
         let log = b.logTail()
-        #expect(log.contains("uses OPENROUTER_API_KEY, from Ex C-use.app (Keychain)"), "log: \(log)")
+        let received = b.process?.environment?["OPENROUTER_API_KEY"] == Self.syntheticKey
+        #expect(received)
+        #expect(b.baseEnvironment["OPENROUTER_API_KEY"] == nil)
+        #expect(b.process?.environment?["EX_C_USE_APP_KEYS"] == "OPENROUTER_API_KEY")
         // Never in the log, never in ps-visible arguments.
         #expect(!log.contains(Self.syntheticKey))
         let argv = arguments(of: pid)
@@ -392,8 +470,10 @@ import Testing
         b.stop()
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func ownerTokenGoesOnlyToTheBrainWeStarted() throws {
-        let b = repoBrain("owner")
+    @Test func ownerTokenGoesOnlyToTheBrainWeStarted() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started,
                 "log: \(b.logTail())")
@@ -418,8 +498,10 @@ import Testing
         #expect(b.ownerToken(for: ours) == nil)  // the next brain gets a new one
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func changedKeyRestartsOurBrain() throws {
-        let b = repoBrain("restart")
+    @Test func changedKeyRestartsOurBrain() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         var key = "sk-or-v1-first-\(UUID().uuidString)"
         #expect(ensure(b, port: port, spec: "fake:demo", keys: { ["OPENROUTER_API_KEY": key] }) == .started)
@@ -432,8 +514,10 @@ import Testing
         b.stop()
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func voiceSettingsReachTheBrainAndRestartIt() throws {
-        let b = repoBrain("voice")
+    @Test func voiceSettingsReachTheBrainAndRestartIt() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         let url = "ws://127.0.0.1:\(port)/v1/session"
         func go(_ v: BrainLaunch.Voice) -> BrainProcess.Outcome {
@@ -452,8 +536,7 @@ import Testing
         let first = try #require(b.process?.processIdentifier)
         let argv = arguments(of: first)
         #expect(Array(argv.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"], "argv: \(argv)")
-        let log = b.logTail()
-        #expect(log.contains("audio stays on this Mac") && log.contains("Spanish"), "log: \(log)")
+        #expect(b.lastCommand?.executable == b.bundlePath + "/Contents/MacOS/ecu-hub")
         #expect(go(BrainLaunch.Voice(local: true, language: "es")) == .started)
         #expect(b.process?.processIdentifier == first, "same settings, same brain")
         #expect(go(BrainLaunch.Voice(local: false, language: "es")) == .started)
@@ -462,15 +545,22 @@ import Testing
         b.stop()
     }
 
-    @Test(.enabled(if: BrainProcessTests.hasVenv)) func brainExitsWhenTheAppGoesAway() throws {
-        let b = repoBrain("orphan")
+    @Test func brainExitsWhenTheAppGoesAway() throws {
+        let fixture = try NativeHubFixture()
+        defer { fixture.close() }
+        let b = fixture.brain
         let port = freePort()
         #expect(b.start(host: "127.0.0.1", port: port, providerSpec: "fake:demo", keys: [:]) == .started)
         let p = try #require(b.process)
+        let marker = fixture.home.appendingPathComponent(".ex-c-use/app-endpoint")
+        let socket = fixture.home.appendingPathComponent(".ex-c-use/control-\(port).sock")
+        try #require(FileManager.default.fileExists(atPath: marker.path))
         b.simulateAppExit()  // what a crash or force quit does to the pipe
         let deadline = Date().addingTimeInterval(5)
         while p.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         #expect(!p.isRunning, "an orphaned brain would keep stale keys and block the port")
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(!FileManager.default.fileExists(atPath: socket.path))
         b.stop()
     }
 }

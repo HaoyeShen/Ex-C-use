@@ -100,10 +100,10 @@ enum SelfTest {
         if let cmd = state.brain.lastCommand {
             result["brain_executable"] = cmd.executable
             result["brain_arguments"] = cmd.arguments
-            result["brain_bundled"] = cmd.bundled
+            result["brain_bundled"] = cmd.executable == Bundle.main.bundlePath + "/Contents/MacOS/ecu-hub"
+            result["brain_native"] = URL(fileURLWithPath: cmd.executable).lastPathComponent == "ecu-hub"
         }
-        let log = (try? String(contentsOf: state.brain.logURL, encoding: .utf8)) ?? ""
-        result["brain_python_line"] = log.split(separator: "\n").first { $0.hasPrefix("brain python:") }.map(String.init) ?? ""
+        result["ok"] = result["ok"] as? Bool == true && result["brain_bundled"] as? Bool == true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             png(w, to: out.appendingPathComponent("onboarding-dry-run.png"))
             state.session?.close()

@@ -113,7 +113,6 @@ public enum BrainLaunch {
         if let ownerToken { env[ownerTokenEnv] = ownerToken }
         env["EX_C_USE_APP_KEYS"] = given.keys.sorted().joined(separator: ",")
         env["EX_C_USE_EXIT_WITH_APP"] = "1"
-        env["PYTHONUNBUFFERED"] = "1"
         return env
     }
 
@@ -132,7 +131,7 @@ public enum BrainLaunch {
     }
 
     /// Who signs an owner proof. The two labels keep the app's proof from
-    /// being replayed as the brain's (src/ex_c_use/server/__init__.py).
+    /// being replayed as the brain's.
     public enum OwnerRole: String, Sendable {
         case app = "ex_c_use owner app\n"
         case brain = "ex_c_use owner brain\n"
@@ -197,13 +196,10 @@ public enum BrainLaunch {
         return note
     }
 
-    /// Auth schemes beyond Bearer and Basic (src/ex_c_use/redact.py
-    /// `_AUTH_SCHEMES`): after `Authorization:` the token is the word after
-    /// the scheme.
+    /// 识别 Authorization 中除 Bearer、Basic 之外的认证方式。
     static let authSchemes = #"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)"#
 
-    /// The same shapes as the brain's `redact.py` `_PATTERNS`, plus Groq
-    /// (`gsk_`) and xAI (`xai-`) keys: (pattern, template, case-insensitive).
+    /// 敏感字段识别规则、替换文本和是否忽略大小写。
     static let redactPatterns: [(String, String, Bool)] = [
         (#"\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=\-]{6,}"#, "$1 [redacted]", true),
         (#"(authorization"?\s*[:=]\s*"?"# + authSchemes + #"\s+)[^\s"',;&}]{6,}"#, "$1[redacted]", true),
@@ -321,44 +317,22 @@ public enum BrainLaunch {
         return (host == "localhost" ? "127.0.0.1" : host, u.port ?? 18765)
     }
 
-    /// Where `make app` / `scripts/install.sh` recorded the brain.
-    public struct Install: Codable, Equatable, Sendable {
-        public var python: String?
-        public var root: String?
-        public init(python: String? = nil, root: String? = nil) {
-            self.python = python
-            self.root = root
-        }
-    }
-
     public struct Command: Equatable, Sendable {
-        public var executable: String
-        public var arguments: [String]
-        /// True for the brain shipped inside Ex C-use.app (the DMG build).
-        public var bundled = false
-
-        public init(executable: String, arguments: [String], bundled: Bool = false) {
-            self.executable = executable
-            self.arguments = arguments
-            self.bundled = bundled
-        }
+        public let executable: String
+        public let arguments: [String]
     }
-
-    /// The brain shipped inside Ex C-use.app by scripts/build_dmg.sh: a
-    /// relocatable CPython with the pinned brain in its site-packages.
-    public static let bundledBrainDir = "Contents/Resources/brain"
-    public static func bundledPython(bundlePath: String) -> String {
-        bundlePath + "/" + bundledBrainDir + "/python/bin/python3"
-    }
-
-    /// Flags for the bundled interpreter: -I isolates it from the user's
-    /// Python (no PYTHON* variables, user site-packages or current folder on
-    /// the path), -B never writes bytecode into the signed bundle (it ships
-    /// compiled), -u keeps the log unbuffered (-I ignores PYTHONUNBUFFERED).
-    public static let bundledFlags = ["-I", "-B", "-u"]
 
     public enum LaunchError: Error, Equatable {
         case notInstalled
+        case unsupportedCommand
+    }
+
+    /// 本地服务及其管理命令只使用当前应用内的原生程序。
+    public static func hubExecutable(bundlePath: String,
+                                     isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) throws -> String {
+        let path = bundlePath + "/Contents/MacOS/ecu-hub"
+        guard isExecutable(path) else { throw LaunchError.notInstalled }
+        return path
     }
 
     /// The repo root when the app runs from `<root>/app/build/Ex C-use.app`.
@@ -417,72 +391,36 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
-    /// Pick the command: the brain bundled in the app (DMG build), then the
-    /// recorded venv Python, then the venv next to the app, then `uv run` in
-    /// the repo. `exists` is injected for tests. The model goes as
-    /// `--app-provider`: a model the user's config file names for the same
-    /// service wins over the app's default (public #1276).
-    public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
-                               exists: (String) -> Bool) throws -> Command {
-        let serve = ["-m", "ex_c_use.cli", "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec]
-            + extraArguments
-        return try pythonCommand(serve, install: install, bundlePath: bundlePath, uvCandidates: uvCandidates,
-                                 exists: exists)
+    public static func command(bundlePath: String, host: String, port: Int, providerSpec: String,
+                               extraArguments: [String] = [],
+                               isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) throws -> Command {
+        let executable = try hubExecutable(bundlePath: bundlePath, isExecutable: isExecutable)
+        return Command(executable: executable, arguments: [
+            "serve", "--host", host, "--port", String(port), "--app-provider", providerSpec
+        ] + extraArguments)
     }
 
-    /// Any `ecu-client` subcommand (Settings > Voice runs `speech-model`), with the
-    /// same Python as the brain: the one bundled in the app first.
-    public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
-                            exists: (String) -> Bool) throws -> Command {
-        try pythonCommand(["-m", "ex_c_use.cli"] + arguments, install: install, bundlePath: bundlePath,
-                          uvCandidates: uvCandidates, exists: exists)
+    public static func tool(bundlePath: String, arguments: [String],
+                            isExecutable: (String) -> Bool = FileManager.default.isExecutableFile(atPath:)) throws -> Command {
+        guard let operation = arguments.first, ["notes", "speech-model", "update"].contains(operation) else {
+            throw LaunchError.unsupportedCommand
+        }
+        return Command(executable: try hubExecutable(bundlePath: bundlePath, isExecutable: isExecutable),
+                       arguments: arguments)
     }
 
-    /// The same interpreter search for any `python ARGS` (the updater runs
-    /// `-m ex_c_use.cli update ...` with it).
-    public static func pythonCommand(_ pythonArguments: [String], install: Install?, bundlePath: String,
-                                     uvCandidates: [String], exists: (String) -> Bool) throws -> Command {
-        let cli = pythonArguments
-        let bundled = bundledPython(bundlePath: bundlePath)
-        if exists(bundled) {
-            return Command(executable: bundled, arguments: bundledFlags + cli, bundled: true)
-        }
-        let nearRoot = rootNextTo(bundlePath: bundlePath)
-        let roots = [install?.root, nearRoot].compactMap { $0 }.filter { exists($0 + "/pyproject.toml") }
-        let pythons = [install?.python] + roots.map { $0 + "/.venv/bin/python" }
-        if let py = pythons.compactMap({ $0 }).first(where: exists) {
-            return Command(executable: py, arguments: cli)
-        }
-        if let root = roots.first, let uv = uvCandidates.first(where: exists) {
-            return Command(executable: uv, arguments: ["run", "--quiet", "--project", root, "python"] + cli)
-        }
-        throw LaunchError.notInstalled
-    }
+    public static let notInstalledMessage = "找不到可执行的内置服务 ecu-hub，请重新安装 Ex C-use。"
 
-    public static let notInstalledMessage =
-        "Ex C-use could not find its brain. In the Ex C-use folder, run: make app"
-
-    /// Turn the tail of the brain's log into one plain sentence. `bundled`:
-    /// the brain shipped inside the app, so the fix is a fresh download, not
-    /// `make app`.
-    public static func explain(logTail: String, port: Int, bundled: Bool = false) -> String {
+    public static func explain(logTail: String, port: Int) -> String {
         let t = logTail
-        if bundled && (t.contains("No module named") || t.contains("ModuleNotFoundError")
-            || t.contains("Library not loaded") || t.contains("code signature")) {
+        if t.contains("Library not loaded") || t.contains("code signature") || t.contains("Bad CPU type") {
             return "Ex C-use 内置服务组件受损，请重新安装或替换应用。"
-        }
-        if t.contains("No module named") || t.contains("ModuleNotFoundError") {
-            return "本地 Python 环境不完整，请在源码目录重新构建应用。"
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
             return "端口 \(port) 已被其他程序占用，请退出占用程序或在设置中更换地址。"
         }
         if t.contains("must be private") {
             return "目录 ~/.ex-c-use 权限过宽，请执行：chmod 700 ~/.ex-c-use"
-        }
-        if t.contains("requires a different Python") || t.contains("SyntaxError") {
-            return "内置服务需要 Python 3.11 或更高版本。"
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {

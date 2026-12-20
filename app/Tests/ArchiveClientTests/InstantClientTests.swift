@@ -203,7 +203,7 @@ import Testing
     }
 
     @Test func instantLinesParseOnTheClient() {
-        // The lines src/ex_c_use/instant.py sends.
+        // Instant command lines.
         for line in ["scroll 64 48 0 360", "press control+tab", "press control+shift+tab", "press cmd+=", "press cmd+-",
                      "press cmd+t", "click 20 20", "click 20 20 right", "double 20 20", "type \"hi\"", "open \"Safari\""] {
             #expect(CommandParser.parse(line, width: 128, height: 96)?.command != nil, "\(line)")

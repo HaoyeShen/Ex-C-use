@@ -2,7 +2,7 @@ import ECUNative
 import Foundation
 
 /// One OS input event. Pure value, so dry-run, tests and live backends see
-/// exactly the same plan. Mirrors `act/events.py`.
+/// exactly the same plan.
 public struct OSEvent: Equatable, Sendable {
     public enum Kind: String, Sendable {
         case mouseMove = "mouse_move", mouseDown = "mouse_down", mouseUp = "mouse_up", mouseDrag = "mouse_drag"

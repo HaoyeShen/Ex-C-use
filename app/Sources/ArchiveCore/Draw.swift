@@ -1,6 +1,6 @@
 import Foundation
 
-/// Draw lines (docs/draw.md), mirror of `ex_c_use/draw.py`: shapes, ink
+/// Draw lines: shapes, ink
 /// and the answer card on the overlay. They never act.
 ///
 ///     box X Y W H ["label"] | box #N          circle X Y R | circle #N

@@ -2,7 +2,7 @@
 
 Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以输入任务、按住快捷键说话，或通过 MCP 客户端控制选定的窗口。在「自动」模式下，模型会逐步选择后台操作或前台输入。
 
-**[下载 1.3.18 安装包（DMG，74.4 MiB）](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/6654b9de547268a8ef2e5bb10301121eb264b8fa/v1.3.18/Ex-C-use-1.3.18-macOS-arm64.dmg)** · [SHA-256](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/6654b9de547268a8ef2e5bb10301121eb264b8fa/v1.3.18/Ex-C-use-1.3.18-macOS-arm64.dmg.sha256) · [安装包说明](https://github.com/HaoyeShen/Ex-C-use/blob/6654b9de547268a8ef2e5bb10301121eb264b8fa/README.md)
+**1.3.19 · 原生服务版**　[从源码构建](#从源码构建) · [测试与验证](docs/testing.md)
 
 适用于 **Apple Silicon · macOS 14 及以上**。使用 SwiftUI、AppKit 和 C++20 开发，按 [MIT](LICENSE) 许可开源。
 
@@ -16,17 +16,17 @@ Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以�
 
 ## 安装
 
-打开 DMG，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。下载版包含 C++20 服务和 Python 兼容运行时，无需另装开发工具。
+打开 DMG，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。从 1.3.19 起，应用只运行内置 C++20 服务，无需安装 Python。升级后 macOS 可能要求重新授予屏幕录制和辅助功能权限。
 
 此版本为本机临时签名，未经 Apple 公证。macOS 可能会阻止首次启动。请先核对来源和校验值，再按系统提示操作。
 
 <details>
 <summary>在终端核对下载文件</summary>
 
-进入存放 DMG 的目录，运行下面的命令。结果应为 `OK`。
+将同一版本的 DMG 和 `.sha256` 文件放在同一目录，再在终端进入该目录。结果应为 `OK`。
 
 ```sh
-echo "7a1e72fc2c698e0d6800124b6f72e986a0e33fcb582301e6d5be04b7cd1b9058  Ex-C-use-1.3.18-macOS-arm64.dmg" | shasum -a 256 -c -
+shasum -a 256 -c Ex-C-use-1.3.19-macOS-arm64.dmg.sha256
 ```
 
 </details>
@@ -56,29 +56,31 @@ open "dist/Ex C-use.app"
 
 首次编译 ONNX Runtime 需要一些时间和磁盘空间。构建脚本会核对下载源码的 SHA-256 和本仓库的接口头文件。静态库可复用，日常开发不用重复构建。可以用 `JOBS=4` 降低并行编译数。
 
-`build-native.sh` 会运行六组 C++ 测试，编译 Swift Release 客户端，生成本机临时签名并演练安装。默认输出 `dist/Ex C-use.app`，保留已有应用。再次构建时可以指定新目录，例如 `./app/scripts/build-native.sh "$PWD/dist/next"`。重新签名可能需要重新授权。
+`build-native.sh` 会运行六组 C++ 测试、接入演练和 Swift 测试，编译 Swift Release 客户端，生成本机临时签名并演练安装。默认输出 `dist/Ex C-use.app`，保留已有应用。再次构建时可以指定新目录，例如 `./app/scripts/build-native.sh "$PWD/dist/next"`。重新签名可能需要重新授权。
 
-原生版中的 `ecu-hub`、`ecu-mcp` 和 `ecu-connect` 可独立运行。Python 用于构建、可选集成测试和兼容入口。原生版不随包分发 Python、API 密钥或语音识别权重。需要离线听写时，可在「设置 → 语音」选择下载模型。
+`ecu-hub` 负责模型规划、本机语音和控制，`ecu-mcp` 连接客户端，`ecu-connect` 管理接入。应用中没有 Python 解释器、脚本或旧服务回退路径。仓库中的 Python 文件仅供打包、测试和性能测量使用。离线听写模型可在「设置 → 语音」中按需下载。
 
 ## 开发与测试
 
 ```sh
 python -m pip install --require-hashes --only-binary=:all: -r app/scripts/requirements-tests.txt
 ./app/scripts/test.sh -j 6
-python -I -B app/scripts/test-native-session.py --hub "$PWD/cpp/build/ecu-hub"
+python -I -B app/scripts/test-native-session.py
+python -I -B app/scripts/test-archive-mcp.py
+python -I -B app/scripts/test-archive-native.py
 ```
 
-更多测试命令、临时安装演练和兼容版打包方法见[测试与验证](docs/testing.md)。
+更多测试命令、临时安装演练和 DMG 打包方法见[测试与验证](docs/testing.md)。
 
 | 目录 | 用途 |
 | --- | --- |
 | [app/Sources](app/Sources) | Swift 客户端、权限、窗口采集、指针和输入执行，含 ECUNative |
 | [cpp](cpp) | C++20 本地服务、规划器、语音、MCP 网关与接入工具 |
-| [src/ex_c_use](src/ex_c_use) | Python 兼容实现及测试辅助模块 |
+| [app/scripts](app/scripts) | 原生构建、DMG 打包及隔离测试 |
 | [protocol](protocol) | 客户端与本地服务之间的消息格式 |
 | [benchmarks](benchmarks) | 合成测试的历史数据、测量方法及复算脚本 |
 
-应用标识为 `local.ex-c-use`，构建号为 `21`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.18-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
+应用标识为 `local.ex-c-use`，构建号为 `22`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.19-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
 
 ## 项目来源与许可
 
