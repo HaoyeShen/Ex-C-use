@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.24)
+project(ExCUseWindows VERSION 1.3.19 LANGUAGES CXX)
+if(NOT WIN32)
+    message(FATAL_ERROR "该构建只面向 Windows。交叉编译需指定 Windows 工具链。macOS 继续使用 cpp/build.sh。")
+endif()
+include(CTest)
+add_subdirectory(../windows windows)

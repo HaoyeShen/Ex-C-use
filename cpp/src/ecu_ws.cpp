@@ -1,9 +1,12 @@
 #include "ecu_ws.hpp"
 #include "ecu_crypto.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <sys/socket.h>
 #include <unistd.h>
-
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -184,10 +187,11 @@ std::optional<Frame> FrameDecoder::next_frame() {
     }
 }
 
-bool send_all(int fd, std::string_view bytes) {
+bool send_all(Socket fd, std::string_view bytes) {
     size_t sent = 0;
     while (sent < bytes.size()) {
-        const ssize_t n = ::send(fd, bytes.data() + sent, bytes.size() - sent,
+        const auto n = ::send(fd, bytes.data() + sent,
+                               static_cast<int>(std::min<size_t>(bytes.size() - sent, 1 << 20)),
 #ifdef MSG_NOSIGNAL
                                  MSG_NOSIGNAL
 #else
@@ -196,7 +200,12 @@ bool send_all(int fd, std::string_view bytes) {
         );
         if (n > 0) {
             sent += static_cast<size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
+        }
+#ifdef _WIN32
+        else if (n < 0 && WSAGetLastError() == WSAEINTR) {
+#else
+        else if (n < 0 && errno == EINTR) {
+#endif
             continue;
         } else {
             return false;

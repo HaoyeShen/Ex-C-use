@@ -3,11 +3,14 @@
 #include "ecu_http.hpp"
 #include "ecu_notes.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
+#endif
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -20,8 +23,12 @@ namespace {
 using ecu::json::Value;
 
 std::string getenv_str(const char* name) {
+#ifdef _WIN32
+    return win::environment(name);
+#else
     const char* v = std::getenv(name);
     return v ? std::string(v) : std::string();
+#endif
 }
 
 std::string trim_line(std::string_view s) {
@@ -59,6 +66,11 @@ std::string flush_line_buffer(std::string& buffer,
 }
 
 std::string extract_http_error(long status, const std::string& body) {
+#ifdef _WIN32
+    // 不向任务日志转发服务端返回的原文，错误正文可能含令牌或用户数据。
+    (void)body;
+    return status ? "模型服务返回 HTTP " + std::to_string(status) : "模型服务连接失败或已取消。";
+#else
     if (auto parsed = ecu::json::parse(body); parsed && parsed->is_object()) {
         if (const auto* err = parsed->get("error")) {
             if (err->is_object() && err->get("message") && err->get("message")->is_string()) {
@@ -69,8 +81,16 @@ std::string extract_http_error(long status, const std::string& body) {
     }
     std::string snippet = body.substr(0, 200);
     return "HTTP " + std::to_string(status) + (snippet.empty() ? "" : ": " + snippet);
+#endif
 }
 
+#ifdef _WIN32
+std::string run_cli_harness(const ProviderSpec& provider, const std::string& prompt,
+                            const std::function<bool(const std::string&)>& on_line,
+                            const std::atomic_bool& cancelled, std::string* full) {
+    return win::run_cli(provider.vendor, prompt, on_line, cancelled, full);
+}
+#else
 std::string find_cli_binary(const std::string& vendor) {
     const std::string home = getenv_str("HOME");
     std::vector<std::string> candidates;
@@ -166,7 +186,7 @@ std::string run_cli_harness(const ProviderSpec& provider,
     }
     return {};
 }
-
+#endif
 }  // namespace
 
 bool starts_with_ci(std::string_view s, std::string_view prefix) {
@@ -265,7 +285,12 @@ ProviderSpec resolve_provider(const std::string& spec) {
 std::string build_system_prompt(int width, int height, const std::string& mode,
                                 const std::vector<std::string>& app_notes) {
     std::ostringstream ss;
+#ifdef _WIN32
+    ss << "你是 Ex C-use（ECU）Windows 单窗口操作规划器。只在获准的窗口内操作。"
+       << "后台仅使用已支持的控件能力，不擅自切换焦点。当前共享画面分辨率 " << width << "x" << height
+#else
     ss << "你是 Ex C-use（ECU）macOS 桌面操作规划器。当前画面分辨率 " << width << "x" << height
+#endif
        << " 像素，输入模式为 " << mode << "。\n"
        << "请逐行输出单条简洁指令（每行一条，不要输出代码块或多余解释），可选动词：\n"
        << "  click X Y | double X Y | drag X1 Y1 X2 Y2 | scroll X Y DX DY\n"
@@ -278,7 +303,11 @@ std::string build_system_prompt(int width, int height, const std::string& mode,
         ss << "用户已开启自动切换。由你根据任务、最新画面及上一步反馈为每条操作选择输入模式。\n"
            << "优先后台，格式为 background click 120 240 或 background type \"内容\"。省略前缀也走后台。\n"
            << "仅在系统快捷键、必须获取真实焦点、游戏或不支持后台输入的界面需要时使用前台，"
+#ifdef _WIN32
+           << "例如 drive press ctrl+l。每条前台操作都写 drive，完成后回到后台。\n"
+#else
            << "例如 drive press cmd+space。需要保持焦点时每条操作都写 drive，完成后回到后台。\n"
+#endif
            << "先在原模式松开按键和鼠标再切换。禁止扩大共享范围或通过换模式绕过确认、隐私和权限限制。"
            << "画面未变化不代表失败。先核对再决定下一步，不重复不确定是否执行过的操作。"
            << "say、note、done 不加前缀。\n";
@@ -375,7 +404,11 @@ std::string stream_model_turn(const ProviderSpec& provider,
                 auto ev = ecu::json::parse(json_str);
                 if (!ev || !ev->is_object()) return true;
                 if (ev->get("type") && ev->get("type")->as_string_or("") == "error") {
+#ifdef _WIN32
+                    err = "模型服务在响应中报告错误。";
+#else
                     err = ecu::json::dump(*ev);
+#endif
                     return false;
                 }
                 if (const auto* delta = ev->get("delta"); delta && delta->is_object()) {
@@ -536,7 +569,11 @@ std::string stream_model_turn(const ProviderSpec& provider,
                 auto ev = ecu::json::parse(json_str);
                 if (!ev || !ev->is_object()) return true;
                 if (const auto* ev_err = ev->get("error"); ev_err && !ev_err->is_null()) {
+#ifdef _WIN32
+                    err = "模型服务在响应中报告错误。";
+#else
                     err = ecu::json::dump(*ev_err);
+#endif
                     return false;
                 }
                 if (const auto* choices = ev->get("choices"); choices && choices->is_array()) {

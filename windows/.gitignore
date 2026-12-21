@@ -1,0 +1,9 @@
+/bin/
+/build*/
+/phase0-report-*.json
+*.exe
+*.obj
+*.pdb
+*.dll
+*.lib
+*.zip

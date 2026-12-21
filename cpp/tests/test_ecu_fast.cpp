@@ -1,9 +1,12 @@
 #include "ecu_fast.hpp"
 
+#ifdef _WIN32
+#include "ecu_wic.hpp"
+#else
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
-
+#endif
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -12,6 +15,19 @@
 namespace {
 
 std::vector<uint8_t> make_test_jpeg(int w, int h, uint8_t r, uint8_t g, uint8_t b, int box_x = -1, int box_y = -1) {
+#ifdef _WIN32
+    std::vector<uint8_t> pixels(static_cast<size_t>(w) * h * 3);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const size_t i = (static_cast<size_t>(y) * w + x) * 3;
+            const bool box = box_x >= 0 && x >= box_x && x < box_x + 12 && y >= box_y && y < box_y + 12;
+            pixels[i] = box ? 220 : b;
+            pixels[i + 1] = box ? 210 : g;
+            pixels[i + 2] = box ? 200 : r;
+        }
+    }
+    return ecu::win::encode_jpeg(pixels, w, h);
+#else
     std::vector<uint8_t> rgba(static_cast<size_t>(w) * static_cast<size_t>(h) * 4, 255);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -38,6 +54,7 @@ std::vector<uint8_t> make_test_jpeg(int w, int h, uint8_t r, uint8_t g, uint8_t 
     CGContextRelease(ctx);
     CGColorSpaceRelease(cs);
     return out;
+#endif
 }
 
 }  // namespace

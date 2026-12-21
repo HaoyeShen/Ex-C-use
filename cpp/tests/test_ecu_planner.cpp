@@ -6,12 +6,16 @@
 #include "ecu_planner.hpp"
 #include "ecu_point.hpp"
 
+#ifdef _WIN32
+#include "ecu_win_test.hpp"
+#include "ecu_ws.hpp"
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-
+#endif
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -33,15 +37,24 @@ class MockSSEServer {
 public:
     MockSSEServer() {
         fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        assert(fd_ >= 0);
+        assert(fd_ != ecu::invalid_socket);
         int one = 1;
+#ifdef _WIN32
+        assert(::setsockopt(fd_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                            reinterpret_cast<const char*>(&one), sizeof(one)) == 0);
+#else
         ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = 0;
         assert(::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+#ifdef _WIN32
+        int len = sizeof(addr);
+#else
         socklen_t len = sizeof(addr);
+#endif
         assert(::getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
         port_ = ntohs(addr.sin_port);
         assert(::listen(fd_, 8) == 0);
@@ -50,8 +63,13 @@ public:
 
     ~MockSSEServer() {
         stop_.store(true);
+#ifdef _WIN32
+        ::shutdown(fd_, SD_BOTH);
+        ::closesocket(fd_);
+#else
         ::shutdown(fd_, SHUT_RDWR);
         ::close(fd_);
+#endif
         if (th_.joinable()) th_.join();
     }
 
@@ -59,18 +77,36 @@ public:
     std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/v1"; }
 
 private:
+    static void reply(ecu::Socket fd, const std::string& text) {
+#ifdef _WIN32
+        assert(ecu::ws::send_all(fd, text));
+#else
+        ::send(fd, text.data(), text.size(), 0);
+#endif
+    }
+    static void close_client(ecu::Socket fd) {
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    }
     void serve() {
         while (!stop_.load()) {
             sockaddr_in cli{};
+#ifdef _WIN32
+            int clen = sizeof(cli);
+#else
             socklen_t clen = sizeof(cli);
-            int cfd = ::accept(fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
-            if (cfd < 0) break;
+#endif
+            ecu::Socket cfd = ::accept(fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
+            if (cfd == ecu::invalid_socket) break;
             std::string req;
             char buf[8192];
             size_t header_end = std::string::npos;
             size_t content_len = 0;
             while (true) {
-                ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+                auto n = ::recv(cfd, buf, sizeof(buf), 0);
                 if (n <= 0) break;
                 req.append(buf, static_cast<size_t>(n));
                 if (header_end == std::string::npos) {
@@ -99,11 +135,11 @@ private:
                         << "Connection: close\r\n\r\n"
                         << body;
                     std::string resp = oss.str();
-                    ::send(cfd, resp.data(), resp.size(), 0);
-                    ::close(cfd);
+                    reply(cfd, resp);
+                    close_client(cfd);
                     continue;
                 }
-                if (req.find("\"model\":\"gpt-5\"") != std::string::npos) {
+                if ((req.find("\"model\":\"gpt-5\"") != std::string::npos || req.find("\"model\":\"gpt-6\"") != std::string::npos)) {
                     assert(req.find("\"max_completion_tokens\"") != std::string::npos);
                     assert(req.find("\"max_tokens\"") == std::string::npos);
                     assert(req.find("\"temperature\"") == std::string::npos);
@@ -125,7 +161,7 @@ private:
                           "data: {\"choices\":[{\"delta\":{\"content\":\"ve press cmd+space\\nbackground type \\\"drive field\\\"\\nmove 5 8\\ndone \\\"ok\\\"\\ndrive click 8 9\"}}]}\n\n"
                           "data: [DONE]\n\n";
                 } else if (req.find("\"model\":\"custom-strict\"") != std::string::npos ||
-                           req.find("\"model\":\"gpt-5\"") != std::string::npos) {
+                           (req.find("\"model\":\"gpt-5\"") != std::string::npos || req.find("\"model\":\"gpt-6\"") != std::string::npos)) {
                     sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"strict ok\\\"\\n\"}}]}\n\n"
                           "data: [DONE]\n\n";
                 } else {
@@ -147,13 +183,13 @@ private:
                     << "Connection: close\r\n\r\n"
                     << sse;
                 std::string resp = oss.str();
-                ::send(cfd, resp.data(), resp.size(), 0);
+                reply(cfd, resp);
             }
-            ::close(cfd);
+            close_client(cfd);
         }
     }
 
-    int fd_ = -1;
+    ecu::Socket fd_ = ecu::invalid_socket;
     int port_ = 0;
     std::atomic<bool> stop_{false};
     std::atomic<int> calls_{0};
@@ -162,9 +198,14 @@ private:
 
 void test_notes_and_cli() {
     namespace fs = std::filesystem;
+#ifdef _WIN32
+    const auto tmp = ecu::win::app_dir() / L"备注.json";
+    ecu::notes::AppNotesStore store(ecu::win::utf8(tmp.native()));
+#else
     fs::path tmp = fs::temp_directory_path() / ("ecu_notes_test_" + std::to_string(::getpid()) + ".json");
     fs::remove(tmp);
     ecu::notes::AppNotesStore store(tmp.string());
+#endif
     Value a1 = store.add("Safari", "Prefer CMD+L");
     assert(a1.get("ok")->as_bool());
     auto list = store.notes_for("Safari");
@@ -185,8 +226,11 @@ void test_notes_and_cli() {
     assert(store.notes_for("Safari").empty());
     assert(store.notes_for("访达") == std::vector<std::string>{line});
     fs::remove(tmp);
+#ifdef _WIN32
+    fs::remove(tmp.native() + L".lock");
+#else
     fs::remove(tmp.string() + ".lock");
-
+#endif
     // Point URL checks (never echo credentials)
     std::string err;
     assert(ecu::point::validate_dexter_url("ws://127.0.0.1:9999/ws", err));
@@ -195,9 +239,14 @@ void test_notes_and_cli() {
     assert(!ecu::point::validate_dexter_url("ws://127.0.0.1:9999/bad", err));
 
     // Speech model status & remove without network
+#ifdef _WIN32
+    auto mdir = ecu::win::app_dir() / L"模型";
+    ecu::win::test::set(L"EX_C_USE_MODELS_DIR", mdir.native());
+#else
     fs::path mdir = fs::temp_directory_path() / ("ecu_models_test_" + std::to_string(::getpid()));
     fs::remove_all(mdir);
     ::setenv("EX_C_USE_MODELS_DIR", mdir.c_str(), 1);
+#endif
     char arg_status[] = "status";
     char* argv_status[] = {arg_status};
     assert(ecu::cli::run_speech_model(1, argv_status) == 0);
@@ -227,8 +276,16 @@ void test_live_controller_fake() {
 
 void test_planner_sse_backends() {
     MockSSEServer srv;
+#ifdef _WIN32
+    ecu::win::test::set(L"OPENAI_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("OPENAI_API_KEY", "test-key", 1);
+#endif
+#ifdef _WIN32
+    ecu::win::test::set(L"OPENAI_BASE_URL", ecu::win::wide(srv.base_url()));
+#else
     ::setenv("OPENAI_BASE_URL", srv.base_url().c_str(), 1);
+#endif
 
     ecu::planner::TaskRequest req;
     req.task_id = 1;
@@ -290,9 +347,17 @@ void test_planner_sse_backends() {
     }
 
     // Anthropic SSE single turn
+#ifdef _WIN32
+    ecu::win::test::set(L"ANTHROPIC_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("ANTHROPIC_API_KEY", "test-ant", 1);
+#endif
     std::string ant_url = "http://127.0.0.1:" + std::to_string(srv.port());
+#ifdef _WIN32
+    ecu::win::test::set(L"ANTHROPIC_BASE_URL", ecu::win::wide(ant_url));
+#else
     ::setenv("ANTHROPIC_BASE_URL", ant_url.c_str(), 1);
+#endif
     auto spec_ant = ecu::planner::resolve_provider("anthropic:claude-test");
     std::string ant_full;
     std::vector<std::string> ant_lines;
@@ -314,9 +379,17 @@ void test_planner_sse_backends() {
     assert(!ant_lines.empty() && ant_lines[0] == "done \"anthropic ok\"");
 
     // Gemini SSE single turn
+#ifdef _WIN32
+    ecu::win::test::set(L"GEMINI_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("GEMINI_API_KEY", "test-gem", 1);
+#endif
     std::string gem_url = "http://127.0.0.1:" + std::to_string(srv.port());
+#ifdef _WIN32
+    ecu::win::test::set(L"GEMINI_BASE_URL", ecu::win::wide(gem_url));
+#else
     ::setenv("GEMINI_BASE_URL", gem_url.c_str(), 1);
+#endif
     auto spec_gem = ecu::planner::resolve_provider("gemini:gemini-2.5-flash");
     std::vector<std::string> gem_lines;
     err = ecu::planner::stream_model_turn(
@@ -326,9 +399,9 @@ void test_planner_sse_backends() {
     assert(err.empty());
     assert(!gem_lines.empty() && gem_lines[0] == "done \"gemini ok\"");
 
-    // Proactive max_completion_tokens for openai:gpt-5
-    {
-        auto spec_g5 = ecu::planner::resolve_provider("openai:gpt-5");
+    // GPT-5 和 GPT-6 均使用 max_completion_tokens 并省略 temperature。
+    for (auto provider : {"openai:gpt-5", "openai:gpt-6"}) {
+        auto spec_g5 = ecu::planner::resolve_provider(provider);
         std::vector<std::string> lines5;
         err = ecu::planner::stream_model_turn(
             spec_g5, "sys", msgs, snap,
@@ -356,6 +429,9 @@ void test_planner_sse_backends() {
 }  // namespace
 
 int main() {
+#ifdef _WIN32
+    ecu::win::test::Root scratch;
+#endif
     test_notes_and_cli();
     test_live_controller_fake();
     test_planner_sse_backends();

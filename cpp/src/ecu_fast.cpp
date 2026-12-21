@@ -1,15 +1,17 @@
 #include "ecu_fast.hpp"
 
+#ifndef _WIN32
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
-
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <memory>
 
 namespace ecu::fast {
+#ifndef _WIN32
 namespace {
 
 template <typename T>
@@ -76,7 +78,7 @@ bool render_rgb_crop(CGImageRef img, int x0, int y0, int w, int h, std::vector<u
 }
 
 }  // namespace
-
+#endif
 std::pair<double, double> map_to_global(int shot_w, int shot_h, const DisplayGeometry& d, double x, double y) {
     const int sw = std::max(1, shot_w);
     const int sh = std::max(1, shot_h);
@@ -119,6 +121,7 @@ std::string base64_encode(const uint8_t* data, size_t size) {
     return out;
 }
 
+#ifndef _WIN32
 std::optional<CropPngResult> crop_png_base64(const uint8_t* jpeg_data, size_t jpeg_size, int x, int y, int w, int h) {
     auto img = decode_jpeg(jpeg_data, jpeg_size);
     if (!img) return std::nullopt;
@@ -168,5 +171,5 @@ bool crop_region_changed(const uint8_t* jpeg_a, size_t size_a,
     if (!render_rgb_crop(img_b.ptr, x0, y0, w, h, buf_b)) return true;
     return buf_a != buf_b;
 }
-
+#endif
 }  // namespace ecu::fast

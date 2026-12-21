@@ -1,13 +1,16 @@
 #include "ecu_mcp.hpp"
 #include "ecu_ws.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <poll.h>
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-
+#endif
 #include <algorithm>
 #include <cstdlib>
 #include <future>
@@ -20,6 +23,20 @@
 
 namespace ecu::mcp {
 namespace {
+
+#ifdef _WIN32
+using ecu::json::Value;
+using ClientPresence = win::ClientPresence;
+Control connect_unix(const std::string& path) { return win::connect_pipe(path); }
+void close_control(Control fd) { win::close_pipe(fd); }
+bool recv_line(Control fd, std::string& carry, std::string& line) {
+    // 确认窗口最长等待 60 秒，管道不能在用户决定前提前超时。
+    return win::read_line(fd, carry, line, 75000);
+}
+bool send_control(Control fd, std::string_view wire) { return win::write_pipe(fd, wire); }
+#else
+void close_control(Control fd) { ::close(fd); }
+bool send_control(Control fd, std::string_view wire) { return ecu::ws::send_all(fd, wire); }
 
 // The connection window reads these empty, per-process markers. They are
 // advisory only. Neither a PID nor a marker grants access to the hub.
@@ -106,7 +123,7 @@ bool recv_line(int fd, std::string& carry, std::string& line, int timeout_ms = 1
         if (carry.size() > 32 * 1024 * 1024) return false;
     }
 }
-
+#endif
 Value make_schema(const std::string& name, const std::string& desc, Value props, Value required = Value::array()) {
     Value tool = Value::object();
     tool["name"] = name;
@@ -200,7 +217,7 @@ ControlBridge::~ControlBridge() {
 void ControlBridge::close_stream() {
     std::lock_guard<std::mutex> lock(stream_mu_);
     if (stream_fd_ >= 0) {
-        ::close(stream_fd_);
+        close_control(stream_fd_);
         stream_fd_ = -1;
     }
     stream_path_.clear();
@@ -208,6 +225,9 @@ void ControlBridge::close_stream() {
 }
 
 std::string ControlBridge::resolve_socket_path() {
+#ifdef _WIN32
+    return win::resolve_pipe();
+#else
     const char* home = std::getenv("HOME");
     const std::string dir = std::string(home ? home : "/tmp") + "/.ex-c-use";
     if (const char* env_port = std::getenv("EX_C_USE_PORT")) {
@@ -231,6 +251,7 @@ std::string ControlBridge::resolve_socket_path() {
         return candidate;
     }
     return default_sock;
+#endif
 }
 
 bool ControlBridge::call(const std::string& op,
@@ -254,7 +275,7 @@ bool ControlBridge::call(const std::string& op,
         ~Guard() { if (active) flag = false; }
     } guard{sending_, continuous};
 
-    int fd = -1;
+    Control fd = -1;
     bool using_cached = false;
     if (continuous && stream_fd_ >= 0) {
         if (stream_path_ == path) {
@@ -262,7 +283,7 @@ bool ControlBridge::call(const std::string& op,
             using_cached = true;
         } else {
             if (stream_fd_ >= 0) {
-                ::close(stream_fd_);
+                close_control(stream_fd_);
                 stream_fd_ = -1;
             }
             stream_path_.clear();
@@ -296,8 +317,8 @@ bool ControlBridge::call(const std::string& op,
     std::string& carry = using_cached ? carry_ : local_carry;
     std::string raw_resp;
 
-    if (!ecu::ws::send_all(fd, wire) || !recv_line(fd, carry, raw_resp)) {
-        ::close(fd);
+    if (!send_control(fd, wire) || !recv_line(fd, carry, raw_resp)) {
+        close_control(fd);
         if (using_cached) {
             stream_fd_ = -1;
             stream_path_.clear();
@@ -309,7 +330,7 @@ bool ControlBridge::call(const std::string& op,
 
     auto parsed = ecu::json::parse(raw_resp);
     if (!parsed || !parsed->is_object()) {
-        ::close(fd);
+        close_control(fd);
         if (using_cached) {
             stream_fd_ = -1;
             stream_path_.clear();
@@ -325,7 +346,7 @@ bool ControlBridge::call(const std::string& op,
         stream_path_ = path;
         if (!using_cached) carry_ = std::move(local_carry);
     } else {
-        ::close(fd);
+        close_control(fd);
         if (using_cached) {
             stream_fd_ = -1;
             stream_path_.clear();
@@ -608,7 +629,12 @@ std::optional<Value> StdioServer::handle_message(const Value& msg) {
         info["version"] = "1.3.19-cpp20";
         result["serverInfo"] = std::move(info);
         result["instructions"] =
+#ifdef _WIN32
+            "Ex C-use（ECU）仅可操作用户授权的 Windows 单个窗口。操作前请先调用 ex_c_use_observe 或 ex_c_use_windows 查看画面，"
+            "后台操作仅限受支持的 UIA 控件，遇到权限或隐私阻止应立即停止。"
+#else
             "Ex C-use（ECU）用于安全操作用户共享的 macOS 窗口。操作前请先调用 ex_c_use_observe 或 ex_c_use_windows 查看画面，"
+#endif
             "优先使用 ex_c_use_step 在一次调用中执行校验并核对新画面。"
             "仅当返回 automatic_input=true 且 can_drive=true 时，由你逐步选择 mode。优先 background，"
             "系统快捷键、必须真实焦点或游戏输入时才用 drive，用完回后台。单应用共享时两种模式都受共享范围限制。"

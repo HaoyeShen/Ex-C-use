@@ -4,7 +4,12 @@
 #include "ecu_speech.hpp"
 #include "ecu_json.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#include "ecu_crypto.hpp"
+#else
 #include <CommonCrypto/CommonDigest.h>
+#endif
 #include <algorithm>
 #include <charconv>
 #include <sys/stat.h>
@@ -96,6 +101,15 @@ const std::vector<LocalSpeechSpec>& speech_models() {
 }
 
 fs::path speech_models_root() {
+#ifdef _WIN32
+    auto dir = win::environment("EX_C_USE_MODELS_DIR");
+    if (!dir.empty()) {
+        fs::path path = win::wide(dir);
+        if (!path.is_absolute()) throw speech::Error("语音模型目录必须是绝对路径。");
+        return path;
+    }
+    return win::app_dir() / L"models";
+#else
     if (const char* env = std::getenv("EX_C_USE_MODELS_DIR"); env && *env) {
         std::string s = env;
         if (s.rfind("~/", 0) == 0) {
@@ -106,9 +120,13 @@ fs::path speech_models_root() {
     }
     const char* home = std::getenv("HOME");
     return fs::path(home ? home : "/tmp") / "Library/Application Support/Ex C-use/models";
+#endif
 }
 
 std::string sha256_hex_file(const fs::path& p, uint64_t* out_size = nullptr) {
+#ifdef _WIN32
+    return win::sha256_file(p, out_size);
+#else
     std::ifstream in(p, std::ios::binary);
     if (!in) return "";
     CC_SHA256_CTX ctx;
@@ -133,6 +151,7 @@ std::string sha256_hex_file(const fs::path& p, uint64_t* out_size = nullptr) {
         out[i * 2 + 1] = kHex[hash[i] & 0xf];
     }
     return out;
+#endif
 }
 
 bool model_installed(const LocalSpeechSpec& m, const fs::path& root, bool verify = false) {
@@ -320,14 +339,22 @@ int run_speech_model(int argc, char** argv) {
 
             std::string url = "https://huggingface.co/" + target_spec->repo + "/resolve/" +
                               target_spec->revision + "/" + f.remote_path;
+#ifdef _WIN32
+            fs::path part = folder / (f.local_name + "." + crypto::random_hex(16) + ".part");
+#else
             fs::path part = folder / (f.local_name + "." + std::to_string(arc4random()) +
                                       "-" + std::to_string(arc4random()) + ".part");
+#endif
             std::string dl_err;
             std::atomic<bool> cancel_flag{false};
             long status = ecu::http::download_file(
                 url,
                 {},
+#ifdef _WIN32
+                win::utf8(part.native()),
+#else
                 part.string(),
+#endif
                 1800.0,
                 [&](uint64_t got, uint64_t /*expected*/) {
                     if (g_cancelled) cancel_flag.store(true);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ecu_transport.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -53,7 +55,7 @@ private:
     bool in_fragment_ = false;
 };
 
-/// Helper: send all bytes to a POSIX fd reliably (handles partial writes & EINTR).
-bool send_all(int fd, std::string_view bytes);
+/// Helper: send all bytes to a socket reliably (handles partial writes & EINTR).
+bool send_all(Socket fd, std::string_view bytes);
 
 }  // namespace ecu::ws
