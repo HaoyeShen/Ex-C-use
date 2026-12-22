@@ -23,3 +23,5 @@ shasum -a 256 -c Ex-C-use-1.3.19-macOS-arm64.dmg.sha256
 确认校验成功后，退出旧版 Ex C-use，打开镜像，将应用拖入 Applications 文件夹，再从「应用程序」启动。此版使用本机临时签名，未经 Apple 公证。首次启动或更新后，macOS 可能要求重新授予屏幕录制和辅助功能权限。外部 MCP 客户端重新连接后会读取新版工具说明。
 
 本分支存放当前安装包。[主仓库](https://github.com/HaoyeShen/Ex-C-use) 保留源码与版本历史，遵循 [MIT 许可](LICENSE)，保留 [Freefall](https://github.com/walidboulanouar/freefall) 原始版权声明。
+
+实时视觉使用 WebRTC M159，随附 [WebRTC 版权声明与许可](v1.3.19/WebRTC-LICENSE.txt)。
