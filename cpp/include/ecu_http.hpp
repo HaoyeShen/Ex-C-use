@@ -3,6 +3,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 
 namespace ecu::http {
@@ -11,6 +12,23 @@ struct Response {
     long status = 0;
     std::string body;
     std::string error;
+};
+
+/// One connection pool for one planner task. No shared cookies, cache or credentials.
+class SSESession {
+public:
+    SSESession();
+    ~SSESession();
+    SSESession(const SSESession&) = delete;
+    SSESession& operator=(const SSESession&) = delete;
+
+    long post(const std::string& url, const std::map<std::string, std::string>& headers,
+              const std::string& body, double timeout_seconds,
+              const std::function<bool(const std::string&)>& on_line,
+              const std::atomic<bool>* cancelled, std::string* error_out);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
 };
 
 /// Native macOS NSURLSession HTTP/TLS POST with streaming SSE line delivery.

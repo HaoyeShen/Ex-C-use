@@ -581,6 +581,29 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoCapturedAt: Double = -.infinity
     private var videoWatchdog: DispatchSourceTimer?
     private static let idleVideoInterval = 0.125
+    private static let minVideoInterval = 1.0 / 31
+    private var videoFeedbackTicket: UInt = 0
+
+    /// Do not wait up to two idle watchdog ticks after a control result. Let a real
+    /// stream frame win, otherwise request one freshly filtered snapshot at the
+    /// next video slot. All work stays on the capture queue, never the input queue.
+    func requestVideoFeedback(after boundary: Double, for feed: ScreenVideoFeed) {
+        queue.async { [weak self, weak feed] in
+            guard let self, let feed, self.videoFeed === feed, feed.active, feed.marksSequence,
+                  !self.stopped, self.videoCapturedAt <= boundary else { return }
+            self.videoFeedbackTicket &+= 1
+            let ticket = self.videoFeedbackTicket
+            let generation = self.filterGeneration
+            let due = max(boundary + 1.0 / 120, self.videoCapturedAt + Self.minVideoInterval)
+            self.queue.asyncAfter(deadline: .now() + max(0, due - self.clock.now())) { [weak self, weak feed] in
+                guard let self, let feed, self.videoFeed === feed, feed.active,
+                      self.videoFeedbackTicket == ticket, self.filterGeneration == generation,
+                      !self.stopped, self.movingTo == nil, self.lastHold == nil,
+                      self.videoCapturedAt <= boundary else { return }
+                self.takeSnapshot(videoKeepalive: true)
+            }
+        }
+    }
 
     func setVideoFeed(_ feed: ScreenVideoFeed?) {
         queue.async { [weak self] in
@@ -763,6 +786,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let asked = clock.now()
         snapshotPending = true
         let generation = filterGeneration
+        let requestedFeed = videoFeed
         snapshot(configuration(for: display)) { [weak self] pb in
             guard let self else { return }
             self.queue.async {
@@ -774,7 +798,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let posted {
                     guard self.lastCaptureTime <= posted else { return }
                 } else if videoKeepalive {
-                    guard self.videoFeed?.active == true, self.videoCapturedAt < asked else { return }
+                    guard self.videoFeed === requestedFeed, self.videoFeed?.active == true,
+                          self.videoCapturedAt < asked else { return }
                 } else if self.lastCallback >= asked { return }
                 self.process(pb, status: nil, displayTime: nil, captured: asked, force: posted != nil)
             }
@@ -808,7 +833,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         let now = clock.now()
         let videoOn = videoFeed?.active == true
-        let sendVideo = videoOn && captured.map { $0 - videoCapturedAt >= 1.0 / 31 } == true
+        let sendVideo = videoOn && captured.map { $0 - videoCapturedAt >= Self.minVideoInterval } == true
         var feedback = false
         if let after = feedbackStart, let stamp = captured, stamp > after {
             feedback = stamp - after < 0.10 && lastCaptureTime <= after

@@ -172,11 +172,59 @@ def conditional_observe(binary):
     print("通过　条件观察跳过未变画面，支持超时、并行观察与抢占停止。")
 
 
+def event_driven_feedback(binary):
+    # Exercise a real stdio client, including the second image that arrives
+    # after the compositing grace period. Only synthetic pixels leave this test.
+    with mcp_session(binary) as (ws, gateway):
+        for extra in ({"wait_for_change": 1}, {"wait_for_change": True, "after_ms": 0},
+                      {"after_ms": 2**32 + 1}):
+            assert gateway.call("step", lines=["click 10 20"], failure=True, **extra)
+        pending = gateway.start("step", lines=["click 40 50"], expected_seq=7,
+                                wait_for_change=True, after_ms=1000)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        assert cmd["feedback_frame"] and cmd["line"] == "click 40 50"
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True,
+                                                            feedback_after=time.monotonic())])
+        frame(ws, 8)
+        assert ws.ping().wait(2)
+        time.sleep(.09)  # Simulated load, well past the ordinary 38 ms grace period.
+        frame(ws, 9, b"LOADED")
+        out = gateway.finish(pending)
+        assert out["seq"] == 9 and out["fresh_frame"] and out["changed"]
+        pending = gateway.start("step", lines=["move 50 60"], expected_seq=out["seq"],
+                                wait_for_change=True, after_ms=1500)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        frame(ws, 10, b"LOADED")
+        assert ws.ping().wait(2)
+        time.sleep(.02)
+        assert gateway.finish(gateway.start("stop"), timeout=1)["stopped"]
+        assert not gateway.finish(pending, timeout=1)["fresh_frame"]
+
+    # The shell fixture writes one literal line; it cannot run an inference engine.
+    with mcp_session(binary, fixture="wait 1") as (ws, gateway):
+        task = gateway.call("run_task", text="测试任务状态通知", max_turns=2, max_seconds=10)
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        first = gateway.call("task_status", id=task["id"], after_turn=0, wait_ms=2000)
+        assert first["turns"] == 1 and first["state"] == "active"
+        pending = gateway.start("task_status", id=task["id"], after_turn=1, wait_ms=4000)
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        cmd, = receive(ws, "computer.commands")["cmds"]
+        assert gateway.finish(pending, timeout=1)["turns"] == 2
+        pending = gateway.start("task_status", id=task["id"], wait_ms=5000)
+        send(ws, "computer.command.results", results=[dict(cmd_id=cmd["cmd_id"], ok=True)])
+        assert gateway.finish(pending, timeout=1)["state"] == "failed"
+        again = gateway.start("task_status", id=task["id"], wait_ms=5000)
+        assert gateway.finish(again, timeout=1)["state"] == "failed"
+    print("通过　延迟跳转只回一次图，停止可打断等待，内置任务按轮次和终态唤醒。")
+
+
 def run(binary):
     discovery(binary)
     safety_and_budget(binary)
     command_receipts(binary)
     conditional_observe(binary)
+    event_driven_feedback(binary)
     with mcp_session(binary) as (ws, gateway):
         def command(tool, line, **args):
             seq = gateway.start(tool, lines=[line], **args)

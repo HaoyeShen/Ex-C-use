@@ -91,6 +91,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
     private var latestMapping: Mapping?
     private var lastID = 0
     private var pendingAction: Int?
+    private var completion = RealtimeExecutionBoundary()
     private var providerStarted = false
     private var signaled = false
     private var channelReady = false
@@ -268,8 +269,13 @@ final class RealtimeVideoSession: @unchecked Sendable {
             let next = Self.bitrateCap(buffered: buffered, estimate: estimate, current: rate)
             if next != rate { rate = next; lastRateChange = now; peer.setBitrateLimit(Int32(next)) }
         }
-        guard buffered < 48_000, now - frame.capturedAt <= 0.20,
-              peer.publish(frame.pixels, atNanoseconds: Int64(frame.capturedAt * 1_000_000_000)) else { return }
+        // Rendering a filtered frame can take longer than a frame interval.
+        // Pace the local live track on handoff to WebRTC. The original capture
+        // clock still governs the age limit, action references and frame fence.
+        let mediaTime = local && allowControl ? now : frame.capturedAt
+        guard buffered < 48_000, frame.capturedAt.isFinite, frame.capturedAt >= 0, frame.capturedAt <= now,
+              now - frame.capturedAt <= 0.20,
+              peer.publish(frame.pixels, atNanoseconds: Int64(mediaTime * 1_000_000_000)) else { return }
         if !local {
             if !toldProviderVideoIsLive {
                 toldProviderVideoIsLive = true
@@ -292,6 +298,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
             if references.count > 600 { references.removeFirst(references.count - 600) }
         }
         if !send(["type": "frame", "session_epoch": epoch, "frame": frame.sequence,
+                  "captured_at": frame.capturedAt,
                   "content": [frame.content.minX, frame.content.minY, frame.content.width, frame.content.height]]) {
             stop(.transport)
         }
@@ -346,6 +353,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
                     $0.content == latestContent && $0.mapping == latestMapping
             }) else { return (nil, "stale_frame") }
             pendingAction = action.id
+            completion = RealtimeExecutionBoundary(expected: action.steps.count)
             return (reference, "")
         }
         guard let reference else {
@@ -373,19 +381,40 @@ final class RealtimeVideoSession: @unchecked Sendable {
         peer.setBitrateLimit(bps)
     }
 
-    func complete(_ id: Int, ok: Bool, status: String) {
-        let known = state.withLock {
-            guard pendingAction == id else { return false }
-            pendingAction = nil
-            return true
+    /// Only one control action may be in flight. Count completions from this
+    /// session's authenticated video commands, including the last step of a drag.
+    func noteExecutedCommand(epoch: String) {
+        state.withLock {
+            guard self.epoch == epoch, !closed, pendingAction != nil else { return }
+            completion.finished(at: clock.now())
         }
-        if known { report(id, ok: ok, status: status) }
     }
 
-    private func report(_ id: Int, ok: Bool, status: String) {
-        if !send(["type": "result", "session_epoch": epoch, "id": id, "ok": ok, "status": status]) {
-            stop(.transport)
+    /// Both captured_at and capture_after use this publisher's SessionClock. Transport
+    /// arrival timestamps cannot tell whether a frame was already in the encoder.
+    @discardableResult
+    func complete(_ id: Int, ok: Bool, status: String) -> Double? {
+        let boundary = state.withLock { () -> Double? in
+            guard !closed, pendingAction == id else { return nil }
+            pendingAction = nil
+            // A frame captured after the last command but before the hub's ACK
+            // may already be in flight. Use it only after the ACK verifies all
+            // steps. On ambiguity or rejection always require a fresh sample.
+            return completion.boundary(ok: ok, resultAt: clock.now())
         }
+        guard let boundary else { return nil }
+        return report(id, ok: ok, status: status, after: boundary)
+    }
+
+    @discardableResult
+    private func report(_ id: Int, ok: Bool, status: String, after: Double? = nil) -> Double? {
+        let boundary = after ?? clock.now()
+        guard send(["type": "result", "session_epoch": epoch, "id": id, "ok": ok,
+                    "status": status, "capture_after": boundary]) else {
+            stop(.transport)
+            return nil
+        }
+        return boundary
     }
 
     func stop(_ reason: ScreenVideoFeed.End) {

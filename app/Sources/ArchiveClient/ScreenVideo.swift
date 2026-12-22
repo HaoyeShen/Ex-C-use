@@ -24,6 +24,8 @@ final class ScreenVideoFeed: @unchecked Sendable {
     private var accepting = true
     private var scheduled = false
     private var pending: ScreenVideoFrame?
+    private var newestSequence: UInt64 = 0
+    private var newestCapture: Double = -.infinity
     let marksSequence: Bool
     private let onFrame: (ScreenVideoFrame) -> Void
     private let onEnd: (End) -> Void
@@ -38,7 +40,12 @@ final class ScreenVideoFeed: @unchecked Sendable {
 
     func submit(_ frame: ScreenVideoFrame) {
         let schedule = lock.withLock {
-            guard accepting else { return false }
+            // An older render may finish after a newer frame. Never replace
+            // either the pending frame or the last delivered mapping with it.
+            guard accepting, frame.sequence > newestSequence, frame.capturedAt.isFinite,
+                  frame.capturedAt >= 0, frame.capturedAt >= newestCapture else { return false }
+            newestSequence = frame.sequence
+            newestCapture = frame.capturedAt
             pending = frame
             guard !scheduled else { return false }
             scheduled = true

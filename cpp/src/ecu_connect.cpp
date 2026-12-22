@@ -52,7 +52,8 @@ bool stock_skill(const string& data) {
         "8da8cc0981510b4473c6e1872dcda022d0d2e7580ef0ac5f9531d5b5c62f2c58",
         "b54bace0a60193fa6854505d526e9f60845b98c486bfa9ddb41da727a6e7c131",
         "ff59cc5c1becb35c050b21602359929eae9fff2e6343b3c7accd7ee002dd66b3",
-        "518a06a22ed7a6a632b5fe3bb3fe7ddc72f50bc88531d8e2d56063a930af2844"  // 1.3.17
+        "518a06a22ed7a6a632b5fe3bb3fe7ddc72f50bc88531d8e2d56063a930af2844", // 1.3.17
+        "ee4de2a61ac80ff179fbb82165ed8a7d45291ff5f3ac6bf9a84c46f0a7850b61"  // 1.3.19 (22)
     };
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.data(), static_cast<CC_LONG>(data.size()), hash);

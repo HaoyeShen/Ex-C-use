@@ -2,7 +2,7 @@
 
 Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以输入任务、按住快捷键说话，或通过 MCP 客户端控制选定的窗口。在「自动」模式下，模型会逐步选择后台操作或前台输入。
 
-**1.3.19 · 原生服务版**　[从源码构建](#从源码构建) · [测试与验证](docs/testing.md)
+**1.3.19 · 原生服务版**　[构建 23 的实时反馈与操作间隔](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md)
 
 适用于 **Apple Silicon · macOS 14 及以上**。使用 SwiftUI、AppKit 和 C++20 开发，按 [MIT](LICENSE) 许可开源。
 
@@ -80,7 +80,7 @@ python -I -B app/scripts/test-archive-native.py
 | [protocol](protocol) | 客户端与本地服务之间的消息格式 |
 | [benchmarks](benchmarks) | 合成测试的历史数据、测量方法及复算脚本 |
 
-应用标识为 `local.ex-c-use`，构建号为 `22`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.19-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
+应用标识为 `local.ex-c-use`，当前候选构建号为 `23`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.19-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
 
 ## 项目来源与许可
 

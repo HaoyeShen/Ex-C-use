@@ -1,6 +1,7 @@
 #include "ecu_ws.hpp"
 #include "ecu_crypto.hpp"
 
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -182,6 +183,35 @@ std::optional<Frame> FrameDecoder::next_frame() {
         frag_opcode_ = opcode;
         frag_payload_ = std::move(payload);
     }
+}
+
+bool receive_line(int fd, std::string& carry, std::string& line, int timeout_ms, size_t limit) {
+    size_t scanned = 0;
+    while (carry.size() <= limit) {
+        const size_t nl = carry.find('\n', scanned);
+        if (nl != std::string::npos) {
+            if (nl + 1 == carry.size()) {
+                carry.pop_back();
+                line.swap(carry);
+                carry.clear();
+            } else {
+                line.assign(carry.data(), nl);
+                carry.erase(0, nl + 1);
+            }
+            return true;
+        }
+        // JPEG replies can span hundreds of reads. Do not re-scan the prefix.
+        scanned = carry.size();
+        if (scanned == limit) return false;
+        struct pollfd pfd{fd, POLLIN, 0};
+        if (::poll(&pfd, 1, timeout_ms) <= 0) return false;
+        char buf[16384];
+        const auto n = ::recv(fd, buf, std::min(limit - scanned, sizeof(buf)), 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return false;
+        carry.append(buf, static_cast<size_t>(n));
+    }
+    return false;
 }
 
 bool send_all(int fd, std::string_view bytes) {

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <stdexcept>
 
 namespace ecu::fast {
 namespace {
@@ -89,32 +90,27 @@ std::pair<double, double> map_to_global(int shot_w, int shot_h, const DisplayGeo
 
 std::string base64_encode(const uint8_t* data, size_t size) {
     static constexpr char kTable[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve(((size + 2) / 3) * 4);
+    // Size the output once. Updating std::string for every Base64 byte was
+    // on the capture path, including for frames not requested over MCP.
+    const size_t groups = size / 3 + (size % 3 != 0);
+    if (groups > std::string().max_size() / 4) throw std::length_error("Base64 输入过长");
+    std::string out(groups * 4, '=');
+    char* dst = out.data();
     size_t i = 0;
-    while (i + 3 <= size) {
-        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) |
-                           (static_cast<uint32_t>(data[i + 1]) << 8) |
-                           static_cast<uint32_t>(data[i + 2]);
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back(kTable[(v >> 6) & 0x3F]);
-        out.push_back(kTable[v & 0x3F]);
-        i += 3;
+    for (; size - i >= 3; i += 3, dst += 4) {
+        const auto a = data[i], b = data[i + 1], c = data[i + 2];
+        dst[0] = kTable[a >> 2];
+        dst[1] = kTable[((a & 3) << 4) | (b >> 4)];
+        dst[2] = kTable[((b & 15) << 2) | (c >> 6)];
+        dst[3] = kTable[c & 63];
     }
-    const size_t rem = size - i;
-    if (rem == 1) {
-        const uint32_t v = static_cast<uint32_t>(data[i]) << 16;
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back('=');
-        out.push_back('=');
-    } else if (rem == 2) {
-        const uint32_t v = (static_cast<uint32_t>(data[i]) << 16) | (static_cast<uint32_t>(data[i + 1]) << 8);
-        out.push_back(kTable[(v >> 18) & 0x3F]);
-        out.push_back(kTable[(v >> 12) & 0x3F]);
-        out.push_back(kTable[(v >> 6) & 0x3F]);
-        out.push_back('=');
+    if (i != size) {
+        const auto a = data[i];
+        const bool two = size - i == 2;
+        const auto b = two ? data[i + 1] : 0;
+        dst[0] = kTable[a >> 2];
+        dst[1] = kTable[((a & 3) << 4) | (b >> 4)];
+        if (two) dst[2] = kTable[(b & 15) << 2];
     }
     return out;
 }

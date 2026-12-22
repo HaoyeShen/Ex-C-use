@@ -62,9 +62,44 @@ std::string make_binary_frame(uint64_t seq, std::string_view jpeg) {
     return out;
 }
 
+void test_control_lines() {
+    int fd[2];
+    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    std::string carry = "first\n\npart";
+    std::string line = "discard me";
+    using ecu::ws::receive_line;
+    assert(receive_line(fd[1], carry, line, 0, 16) && line == "first");
+    assert(receive_line(fd[1], carry, line, 0, 16) && line.empty());
+    assert(carry == "part");
+    assert(ecu::ws::send_all(fd[0], "ial\nA\nB\n"));
+    assert(receive_line(fd[1], carry, line, 500, 8) && line == "partial");
+    assert(receive_line(fd[1], carry, line, 500, 8) && line == "A");
+    assert(receive_line(fd[1], carry, line, 500, 8) && line == "B");
+    assert(!receive_line(fd[1], carry, line, 0, 8));
+    const std::string image(3 * 1024 * 1024 + 13, 'x');
+    std::thread writer([&] {
+        assert(ecu::ws::send_all(fd[0], image));
+        assert(ecu::ws::send_all(fd[0], "\nnext\n"));
+        ::close(fd[0]);
+    });
+    assert(receive_line(fd[1], carry, line, 3000, image.size()+1) && line == image);
+    assert(receive_line(fd[1], carry, line, 500, 8) && line == "next");
+    writer.join();
+    assert(!receive_line(fd[1], carry, line, 500, 8));
+    ::close(fd[1]);
+
+    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    assert(ecu::ws::send_all(fd[0], "12345678\n"));
+    assert(!receive_line(fd[1], carry, line, 500, 8));
+    assert(carry.size() == 8);
+    ::close(fd[0]);
+    ::close(fd[1]);
+}
+
 }  // namespace
 
 int main() {
+    test_control_lines();
     // 1. Test RFC 6455 handshake helper
     const std::string client_key = "dGhlIHNhbXBsZSBub25jZQ==";
     assert(ecu::crypto::ws_accept_key(client_key) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
@@ -288,9 +323,18 @@ int main() {
     auto init_resp = mcp.handle_message(*init_req);
     assert(init_resp && init_resp->get("result")->get("serverInfo")->get("name")->as_string() == "ex_c_use");
 
+    const auto instructions = init_resp->get("result")->get("instructions")->as_string();
+    for (const auto* marker : {"fresh_frame", "expected_seq", "立即", "不重复观察", "用户决定",
+                              "automatic_input=true", "can_drive=true", "ex_c_use_stop()"})
+        assert(instructions.find(marker) != std::string::npos);
+
     auto list_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})");
     auto list_resp = mcp.handle_message(*list_req);
     assert(list_resp && list_resp->get("result")->get("tools")->as_array().size() == 14);
+
+    const auto schemas = ecu::json::dump(*list_resp->get("result")->get("tools"));
+    for (const auto* marker : {"after_turn", "目标明确", "缺图", "240", "wait_ms"})
+        assert(schemas.find(marker) != std::string::npos);
 
     // Wait for session.created
     for (int i = 0; i < 100 && !created_ok.load(); ++i) ::usleep(5000);
@@ -471,6 +515,13 @@ int main() {
     assert(dec_arr->as_array()[1].get("value")->as_double() < 0.3);
     assert(dec_arr->as_array()[2].get("value")->as_string() == "A");
 
+    for (const auto* invalid : {"\"wait_ms\":-1", "\"wait_ms\":10001", "\"wait_ms\":\"500\"", "\"after_turn\":-1"}) {
+        auto status = ecu::json::parse(std::string(R"({"jsonrpc":"2.0","id":148,"method":"tools/call","params":{"name":"ex_c_use_task_status","arguments":{"id":999,)") + invalid + "}}}");
+        auto reply = mcp.handle_message(*status);
+        assert(reply && reply->get("result")->get("isError")->as_bool());
+        const auto detail = ecu::json::dump(*reply);
+        assert(detail.find("非负整数") != std::string::npos || detail.find("10000") != std::string::npos);
+    }
     auto ts_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":147,"method":"tools/call","params":{"name":"ex_c_use_task_status","arguments":{"id":999}}})");
     assert(mcp.handle_message(*ts_req)->get("result")->get("isError")->as_bool() == true);
 

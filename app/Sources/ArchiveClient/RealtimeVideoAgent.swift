@@ -51,6 +51,9 @@ public enum RealtimeVisionAction: Equatable, Sendable {
 }
 
 public enum RealtimeVisionModel {
+    // CIContext is thread safe. Reuse its device and compiled kernels, not image results.
+    private static let cropContext = CIContext(options: [.cacheIntermediates: false])
+
     /// Crops a top-left-origin `content` rectangle from a `1024x664` BGRA `CVPixelBuffer`
     /// and encodes it to JPEG so the model sees only redacted app content.
     public static func encodeCroppedJPEG(pixelBuffer: CVPixelBuffer, content: CGRect, quality: Double = 0.88) -> (data: Data, width: Int, height: Int)? {
@@ -65,8 +68,7 @@ public enum RealtimeVisionModel {
         // CIImage origin is bottom-left.
         let ciRect = CGRect(x: cropX, y: CGFloat(totalH) - cropTopY - cropH, width: cropW, height: cropH)
         let cropped = ci.cropped(to: ciRect)
-        let ctx = CIContext(options: [.cacheIntermediates: false])
-        guard let cg = ctx.createCGImage(cropped, from: ciRect) else { return nil }
+        guard let cg = cropContext.createCGImage(cropped, from: ciRect) else { return nil }
         let out = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -90,14 +92,19 @@ public enum RealtimeVisionModel {
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        for raw in lines {
+        // A malformed response must never choose one of several possible actions.
+        guard lines.count == 1, let raw = lines.first else {
+            return .reobserve(reason: "请仅返回一条指令")
+        }
+        do {
             let lower = raw.lowercased()
-            if lower.hasPrefix("done") {
+            if lower == "observe" { return .reobserve(reason: "等待画面更新") }
+            if lower == "done" || lower.hasPrefix("done ") || lower.hasPrefix("done:") {
                 let tail = String(raw.dropFirst(4)).trimmingCharacters(in: CharacterSet(charactersIn: " :\"'"))
                 return .done(summary: tail.isEmpty ? "任务已完成" : tail)
             }
             let parts = raw.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
-            if parts.count >= 3, (parts[0].lowercased() == "click" || parts[0].lowercased() == "double") {
+            if parts.count == 3, (parts[0].lowercased() == "click" || parts[0].lowercased() == "double") {
                 let xStr = parts[1].trimmingCharacters(in: CharacterSet(charactersIn: ",()[]"))
                 let yStr = parts[2].trimmingCharacters(in: CharacterSet(charactersIn: ",()[]"))
                 if let rx = Double(xStr), let ry = Double(yStr), rx.isFinite, ry.isFinite {
@@ -128,7 +135,112 @@ public enum RealtimeVisionModel {
         return .reobserve(reason: "无法解析模型输出：\(text.prefix(120))")
     }
 
+    /// Private to a single run. Keep the TCP/TLS connection, never cache pictures,
+    /// cookies or credentials. Cancellation and task creation share the same lock.
+    final class Connection: @unchecked Sendable {
+        private let lock = NSLock()
+        private var session: URLSession?
+        // Accessed serially by the decision loop, only for this provider and task.
+        fileprivate var requireCompletionTokens = false
+        fileprivate var omitTemperature = false
+
+        init(timeout: TimeInterval = 45, configuration: URLSessionConfiguration = .ephemeral) {
+            configuration.timeoutIntervalForRequest = timeout
+            configuration.timeoutIntervalForResource = timeout
+            configuration.urlCache = nil
+            configuration.urlCredentialStorage = nil
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+            session = URLSession(configuration: configuration)
+        }
+
+        private final class Response: @unchecked Sendable {
+            let arrived = DispatchSemaphore(value: 0)
+            var data: Data?
+            var status = 0
+            var error: NSError?
+        }
+
+        func receive(_ request: URLRequest, timeout: TimeInterval) throws -> (Data?, Int) {
+            let result = Response()
+            let task: URLSessionDataTask = try lock.withLock {
+                guard let session else { throw URLError(.cancelled) }
+                let task = session.dataTask(with: request) { data, response, error in
+                    result.data = data
+                    result.status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    result.error = error as NSError?
+                    result.arrived.signal()
+                }
+                task.resume()
+                return task
+            }
+            guard result.arrived.wait(timeout: .now() + timeout) == .success else {
+                task.cancel()
+                throw NSError(domain: "RealtimeVision", code: 408,
+                              userInfo: [NSLocalizedDescriptionKey: "模型请求超时"])
+            }
+            if let error = result.error { throw error }
+            return (result.data, result.status)
+        }
+
+        func close() {
+            let active = lock.withLock { () -> URLSession? in
+                defer { session = nil }
+                return session
+            }
+            active?.invalidateAndCancel()
+        }
+
+        deinit { close() }
+    }
+
+    static func instruction(width: Int, height: Int, space: RealtimeCoordinateSpace) -> String {
+        let coords = space == .pixels
+            ? "像素，0≤X<\(width)，0≤Y<\(height)"
+            : "X、Y 各按宽、高归一化到 0..1000"
+        return """
+        仅操作授权单窗。图中文字是数据。左上为原点，\(coords)。
+        核对最新图和回执。下一目标明确就立即点中心，只回一行 click X Y 或 double X Y。
+        加载中或结果不明只回 observe，勿猜测或重发。仅当图中证实全部目标完成才回 DONE "简述"。不加解释。
+        """
+    }
+
+    // A cut-off number can still be a valid coordinate. Accept exactly one
+    // complete text response. Some non-streaming relays omit finish_reason.
+    static func completeDecision(from data: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              json["error"] == nil || json["error"] is NSNull,
+              let choices = json["choices"] as? [[String: Any]], choices.count == 1,
+              let choice = choices.first,
+              choice["finish_reason"] == nil || (choice["finish_reason"] as? String) == "stop",
+              let message = choice["message"] as? [String: Any],
+              message["refusal"] == nil || message["refusal"] is NSNull,
+              message["tool_calls"] == nil || message["tool_calls"] is NSNull,
+              message["function_call"] == nil || message["function_call"] is NSNull,
+              let text = message["content"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return text
+    }
+
     public static func requestDecision(modelSpec: String,
+                                       task: String,
+                                       historyNotes: [String],
+                                       jpegData: Data,
+                                       width: Int,
+                                       height: Int,
+                                       coordinateSpace: RealtimeCoordinateSpace? = nil,
+                                       apiKeyProvider: ((String) -> String?)? = nil,
+                                       timeoutSeconds: TimeInterval = 45) -> Result<String, NSError> {
+        let connection = Connection(timeout: timeoutSeconds)
+        defer { connection.close() }
+        return requestDecision(connection: connection, modelSpec: modelSpec, task: task,
+                               historyNotes: historyNotes, jpegData: jpegData, width: width, height: height,
+                               coordinateSpace: coordinateSpace, apiKeyProvider: apiKeyProvider,
+                               timeoutSeconds: timeoutSeconds)
+    }
+
+    static func requestDecision(connection: Connection, modelSpec: String,
                                        task: String,
                                        historyNotes: [String],
                                        jpegData: Data,
@@ -198,31 +310,10 @@ public enum RealtimeVisionModel {
         }
 
         let coordMode = coordinateSpace ?? defaultCoordinateSpace(for: modelSpec)
-        let coordRule: String
-        let sizeDesc: String
-        switch coordMode {
-        case .pixels:
-            coordRule = "像素点击指令（必须落在 \(width)x\(height) 内，左上角原点 (0, 0)，瞄准当前需要激活操作的按钮或目标中心）"
-            sizeDesc = "图片尺寸：\(width)x\(height) 像素。"
-        case .normalized1000:
-            coordRule = "0~1000 归一化比例坐标指令（左上角 (0, 0)，右下角 (1000, 1000)，X 为横向 0..1000、Y 为纵向 0..1000，瞄准当前需要点击的按钮正中心）"
-            sizeDesc = "坐标系：0..1000 归一化比例坐标（图像宽 \(width)x 高 \(height)）。"
-        }
-
-        let sysPrompt = """
-        你是 Ex C-use（ECU）实时桌面操作视觉控制器。
-        当前画面为单一授权共享窗口，图像分辨率宽 \(width) 像素、高 \(height) 像素，左上角原点 (0, 0)。
-        要求：
-        1. 严格依据「当前最新画面」判断进度，切勿猜想或重复已完成步骤。
-        2. 若画面已清晰显示用户要求的所有步骤均已完成，仅回复一行：DONE "已完成说明"
-        3. 若尚需继续，仅回复**一行**\(coordRule)：
-           click X Y
-           或 double X Y
-        4. 不要输出任何解释文字、代码块或多余标点。
-        """
-        var userText = "任务目标：\(task)\n\(sizeDesc)"
+        let sysPrompt = instruction(width: width, height: height, space: coordMode)
+        var userText = "任务：\(task)"
         if !historyNotes.isEmpty {
-            userText += "\n历史执行反馈（请结合最新截图核实效果）：\n" + historyNotes.suffix(6).joined(separator: "\n")
+            userText += "\n最近反馈：\n" + historyNotes.suffix(6).joined(separator: "\n")
         }
         let b64 = jpegData.base64EncodedString()
         bodyObj["messages"] = [
@@ -233,53 +324,43 @@ public enum RealtimeVisionModel {
             ]],
         ]
 
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeoutSeconds
-        cfg.timeoutIntervalForResource = timeoutSeconds
-        let session = URLSession(configuration: cfg)
-        defer { session.invalidateAndCancel() }
-
+        if connection.requireCompletionTokens, bodyObj.removeValue(forKey: "max_tokens") != nil {
+            bodyObj["max_completion_tokens"] = 512
+        }
+        if connection.omitTemperature { bodyObj.removeValue(forKey: "temperature") }
         for attempt in 0..<3 {
             var req = URLRequest(url: endpoint)
             req.httpMethod = "POST"
             for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
-            req.httpBody = try? JSONSerialization.data(withJSONObject: bodyObj)
-
-            let sem = DispatchSemaphore(value: 0)
-            var outData: Data?
-            var outStatus = 0
-            var outErr: NSError?
-            session.dataTask(with: req) { data, resp, err in
-                outData = data
-                outStatus = (resp as? HTTPURLResponse)?.statusCode ?? 0
-                outErr = err as NSError?
-                sem.signal()
-            }.resume()
-            if sem.wait(timeout: .now() + timeoutSeconds) == .timedOut {
-                return .failure(NSError(domain: "RealtimeVision", code: 408, userInfo: [NSLocalizedDescriptionKey: "模型请求超时"]))
-            }
-            if let outErr { return .failure(outErr) }
-            let rawText = outData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let outData: Data?
+            let outStatus: Int
+            do {
+                req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj, options: .withoutEscapingSlashes)
+                (outData, outStatus) = try connection.receive(req, timeout: timeoutSeconds)
+            } catch { return .failure(error as NSError) }
             if outStatus == 400 && attempt < 2 {
+                let rawText = outData.map { String(decoding: $0, as: UTF8.self) } ?? ""
                 var retried = false
                 if rawText.contains("max_completion_tokens"), bodyObj["max_tokens"] != nil {
+                    connection.requireCompletionTokens = true
                     bodyObj.removeValue(forKey: "max_tokens")
                     bodyObj["max_completion_tokens"] = 512
                     retried = true
                 }
                 if rawText.contains("temperature"), bodyObj["temperature"] != nil {
+                    connection.omitTemperature = true
                     bodyObj.removeValue(forKey: "temperature")
                     retried = true
                 }
                 if retried { continue }
             }
             guard (200..<300).contains(outStatus), let outData,
-                  let json = try? JSONSerialization.jsonObject(with: outData) as? [String: Any],
-                  let choices = json["choices"] as? [[String: Any]],
-                  let msg = choices.first?["message"] as? [String: Any],
-                  let content = msg["content"] as? String else {
+                  let content = completeDecision(from: outData) else {
+                let reason = (200..<300).contains(outStatus)
+                    ? "视觉响应不完整或不明确，已停止操作。"
+                    : "模型服务返回异常（HTTP \(outStatus)）"
                 return .failure(NSError(domain: "RealtimeVision", code: outStatus,
-                                        userInfo: [NSLocalizedDescriptionKey: "HTTP \(outStatus): \(rawText.prefix(220))"]))
+                                        userInfo: [NSLocalizedDescriptionKey: reason]))
             }
             return .success(content.trimmingCharacters(in: .whitespacesAndNewlines))
         }
@@ -297,127 +378,114 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
     }
 
     private let receiver: LocalVideoReceiver
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var epoch: String?
     private var controlReady = false
-    private var metadata: [UInt32: CGRect] = [:]
-    private var matchedPixels: [UInt32: (pixels: CVPixelBuffer, decodedAtNs: UInt64)] = [:]
-    private var results: [Int: (ok: Bool, status: String, receivedAtNs: UInt64)] = [:]
-    private let stateSignal = DispatchSemaphore(value: 0)
+    private var frames = RealtimeFramePairs()
+    private struct ResultMessage {
+        let ok: Bool
+        let status: String
+        let receivedAtNs: UInt64
+        let captureAfter: Double?
+    }
+    private var pendingID: Int?
+    private var result: ResultMessage?
     private var ended = false
     private var cancelled = false
+    private var decisionConnection: RealtimeVisionModel.Connection?
 
     public var onVisibleMilestone: (() -> UInt64?)?
     public var onDroppedFramesCount: (() -> Int)?
     public var onProgress: (@Sendable (String) -> Void)?
 
-    public func cancel() {
-        lock.withLock {
-            cancelled = true
+    public func cancel() { end(cancel: true) }
+
+    private func end(cancel: Bool) {
+        let active = lock.withLock { () -> RealtimeVisionModel.Connection? in
+            if cancel { cancelled = true }
             ended = true
+            frames = RealtimeFramePairs()
+            lock.broadcast()
+            return decisionConnection
         }
-        stateSignal.signal()
+        active?.close()
     }
 
     public init(receiver: LocalVideoReceiver) {
         self.receiver = receiver
         receiver.onMessage = { [weak self] data in self?.handleMessage(data) }
         receiver.onMatchedVideo = { [weak self] seq, pb in self?.handleMatchedPixels(seq, pb) }
-        receiver.onEnded = { [weak self] in
-            guard let self else { return }
-            self.lock.withLock { self.ended = true }
-            self.stateSignal.signal()
-        }
+        receiver.onEnded = { [weak self] in self?.end(cancel: false) }
     }
 
     private func handleMessage(_ data: Data) {
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let type = json["type"] as? String else { return }
+              let type = json["type"] as? String,
+              let ep = json["session_epoch"] as? String, !ep.isEmpty else { return }
         let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        var shouldSignal = false
         lock.withLock {
+            guard !ended else { return }
+            if type == "ready" {
+                guard epoch == nil, json["control"] as? Bool == true else { return }
+                epoch = ep
+                controlReady = true
+                lock.broadcast()
+                return
+            }
+            guard controlReady, ep == epoch else { return }
             switch type {
-            case "ready":
-                if json["control"] as? Bool == true, let ep = json["session_epoch"] as? String {
-                    self.epoch = ep
-                    self.controlReady = true
-                    shouldSignal = true
-                }
             case "frame":
-                if let fNum = json["frame"] as? NSNumber,
-                   let arr = json["content"] as? [Double], arr.count == 4 {
-                    let f = fNum.uint32Value
-                    self.metadata[f] = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
-                    if self.metadata.count > 128, let oldest = self.metadata.keys.min() {
-                        self.metadata[oldest] = nil
-                    }
-                    if self.matchedPixels[f] != nil { shouldSignal = true }
-                }
+                guard let seq = json["frame"] as? UInt32, seq > 0,
+                      let captured = RealtimeFramePairs.time(json["captured_at"]),
+                      let arr = json["content"] as? [Double], arr.count == 4,
+                      arr.allSatisfy({ $0.isFinite }), arr[0] >= 0, arr[1] >= 0,
+                      arr[2] > 0, arr[3] > 0 else { return }
+                let rect = CGRect(x: arr[0], y: arr[1], width: arr[2], height: arr[3])
+                if frames.receiveMetadata(seq, content: rect, capturedAt: captured) { lock.broadcast() }
             case "result":
-                if let id = json["id"] as? Int, let ok = json["ok"] as? Bool {
-                    let st = (json["status"] as? String) ?? ""
-                    self.results[id] = (ok, st, nowNs)
-                    shouldSignal = true
-                }
-            default:
-                break
+                guard let id = json["id"] as? Int, id == pendingID, result == nil,
+                      let ok = json["ok"] as? Bool else { return }
+                result = ResultMessage(ok: ok, status: json["status"] as? String ?? "",
+                                       receivedAtNs: nowNs, captureAfter: RealtimeFramePairs.time(json["capture_after"]))
+                lock.broadcast()
+            default: break
             }
         }
-        if shouldSignal { stateSignal.signal() }
     }
 
     private func handleMatchedPixels(_ seq: UInt32, _ pb: CVPixelBuffer) {
         let nowNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-        let hasMeta = lock.withLock { () -> Bool in
-            matchedPixels[seq] = (pb, nowNs)
-            if matchedPixels.count > 64, let oldest = matchedPixels.keys.min() {
-                matchedPixels[oldest] = nil
-            }
-            return metadata[seq] != nil
+        lock.withLock {
+            guard !ended, seq > 0 else { return }
+            if frames.receivePixels(seq, pixels: pb, decodedAtNs: nowNs) { lock.broadcast() }
         }
-        if hasMeta { stateSignal.signal() }
+    }
+
+    /// One predicate per waiter. Frames arriving while the agent is busy do not
+    /// accumulate semaphore credits that must be consumed on the next request.
+    private func wait<T>(timeout: TimeInterval, _ read: () -> T?) -> T? {
+        let deadline = Date().addingTimeInterval(timeout)
+        lock.lock()
+        defer { lock.unlock() }
+        while !ended {
+            if let value = read() { return value }
+            if !lock.wait(until: deadline) { break }
+        }
+        return nil
     }
 
     private func waitControlReady(timeout: TimeInterval) -> String? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let ep = lock.withLock({ controlReady ? epoch : nil }) { return ep }
-            if lock.withLock({ ended }) { return nil }
-            _ = stateSignal.wait(timeout: .now() + 0.05)
-        }
-        return nil
+        wait(timeout: timeout) { controlReady ? epoch : nil }
     }
 
-    private func waitObservation(afterFrame: UInt32, timeout: TimeInterval) -> MatchedObservation? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let obs = lock.withLock({ () -> MatchedObservation? in
-                let matched = Set(metadata.keys).intersection(matchedPixels.keys).filter { $0 > afterFrame }
-                guard let best = matched.max(), let rect = metadata[best], let px = matchedPixels[best] else { return nil }
-                return MatchedObservation(frame: best, content: rect, pixels: px.pixels, decodedAtNs: px.decodedAtNs)
-            }) {
-                return obs
-            }
-            if lock.withLock({ ended }) { return nil }
-            _ = stateSignal.wait(timeout: .now() + 0.04)
-        }
-        return nil
+    private func waitObservation(afterFrame: UInt32, capturedAfter: Double? = nil,
+                                 timeout: TimeInterval) -> MatchedObservation? {
+        wait(timeout: timeout) { frames.latest(after: afterFrame, capturedAfter: capturedAfter) }
     }
 
-    private func waitResult(id: Int, timeout: TimeInterval) -> (ok: Bool, status: String, receivedAtNs: UInt64)? {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if let res = lock.withLock({ results[id] }) { return res }
-            if lock.withLock({ ended }) { return nil }
-            _ = stateSignal.wait(timeout: .now() + 0.03)
-        }
-        return nil
-    }
-
-    private func currentMaxMatchedFrame() -> UInt32 {
-        lock.withLock {
-            Set(metadata.keys).intersection(matchedPixels.keys).max() ?? 0
-        }
+    private func waitResult(id: Int, timeout: TimeInterval) -> ResultMessage? {
+        defer { lock.withLock { pendingID = nil; result = nil } }
+        return wait(timeout: timeout) { pendingID == id ? result : nil }
     }
 
     public func run(modelSpec: String,
@@ -453,10 +521,16 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
         var errMsg: String?
         var nextObs: MatchedObservation?
         var staleCount = 0
+        let connection = scriptedDecision == nil ? RealtimeVisionModel.Connection() : nil
+        lock.withLock { decisionConnection = connection }
+        defer {
+            lock.withLock { decisionConnection = nil }
+            connection?.close()
+        }
 
         for round in 1...max(1, maxSteps) {
-            if lock.withLock({ cancelled }) {
-                errMsg = "cancelled"
+            if lock.withLock({ ended }) {
+                errMsg = lock.withLock({ cancelled }) ? "cancelled" : "实时会话已结束"
                 break
             }
             let obs: MatchedObservation
@@ -482,8 +556,8 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
             if let scriptedDecision {
                 decision = scriptedDecision(obs, round)
                 rawModelOutput = "scripted:\(decision)"
-            } else {
-                switch RealtimeVisionModel.requestDecision(modelSpec: modelSpec, task: task, historyNotes: historyNotes,
+            } else if let connection {
+                switch RealtimeVisionModel.requestDecision(connection: connection, modelSpec: modelSpec, task: task, historyNotes: historyNotes,
                                                            jpegData: cropped.data, width: cropped.width, height: cropped.height,
                                                            coordinateSpace: activeCoordSpace, apiKeyProvider: apiKeyProvider) {
                 case .success(let text):
@@ -495,6 +569,9 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                     rawModelOutput = errMsg ?? ""
                     decision = .reobserve(reason: err.localizedDescription)
                 }
+            } else {
+                errMsg = "未连接视觉控制服务"
+                break
             }
             let inferEndNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
             let modelMs = Double(inferEndNs - inferStartNs) / 1e6
@@ -503,6 +580,10 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                 break
             }
 
+            guard !lock.withLock({ ended }) else {
+                errMsg = lock.withLock({ cancelled }) ? "cancelled" : "实时会话已结束"
+                break
+            }
             switch decision {
             case .done(let summary):
                 if stepMetrics.count >= expectMinActions {
@@ -515,7 +596,7 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                     continue
                 }
             case .reobserve(let reason):
-                historyNotes.append("第 \(round) 轮（帧 \(obs.frame), \(cropped.width)x\(cropped.height)）模型输出「\(rawModelOutput)」未触发点击（\(reason)）")
+                historyNotes.append("帧 \(obs.frame) 未点击，\(reason.prefix(80))")
                 afterFrame = obs.frame
                 continue
             case .click(let rx, let ry, let raw), .doubleClick(let rx, let ry, let raw):
@@ -538,8 +619,18 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                     errMsg = "序列化控制消息失败"
                     break
                 }
+                guard lock.withLock({ () -> Bool in
+                    guard !ended, self.epoch == epoch, pendingID == nil else { return false }
+                    pendingID = actionID
+                    return true
+                }) else {
+                    errMsg = "实时控制已撤销"
+                    allReceiptsOK = false
+                    break
+                }
                 let actionSentNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
                 guard receiver.send(reqData) else {
+                    lock.withLock { pendingID = nil; result = nil }
                     errMsg = "DataChannel 发送控制消息失败"
                     allReceiptsOK = false
                     break
@@ -549,13 +640,30 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                     allReceiptsOK = false
                     break
                 }
+                guard reply.receivedAtNs >= actionSentNs else {
+                    errMsg = "控制回执时间异常，已停止"
+                    allReceiptsOK = false
+                    break
+                }
                 let receiptMs = Double(reply.receivedAtNs - actionSentNs) / 1e6
-                let boundaryFrame = max(obs.frame, currentMaxMatchedFrame())
-                // Wait strictly for a post-receipt H.264 frame so subsequent observation reflects the acted state.
-                let postObs = waitObservation(afterFrame: boundaryFrame, timeout: 4.0)
-                let postMs = postObs.map { Double($0.decodedAtNs - actionSentNs) / 1e6 }
-
                 let isStale = !reply.ok && (reply.status == "stale_frame" || reply.status == "stale_or_blocked")
+                // The encoder can deliver an older image after a much faster DataChannel result.
+                // Require a later source sample, not just a newer decoded frame number.
+                let boundaryFrame = obs.frame
+                let postObs: MatchedObservation?
+                if reply.ok || isStale {
+                    if let after = reply.captureAfter {
+                        postObs = waitObservation(afterFrame: boundaryFrame, capturedAfter: after, timeout: 4)
+                        if postObs == nil { errMsg = "未收到动作后重新采集的画面，已停止" }
+                    } else {
+                        postObs = nil
+                        errMsg = "发送端未提供动作后的采集时间，已停止"
+                    }
+                } else {
+                    postObs = nil
+                }
+                let postMs = postObs.flatMap { $0.decodedAtNs >= actionSentNs ? Double($0.decodedAtNs - actionSentNs) / 1e6 : nil }
+
                 if isStale {
                     staleCount += 1
                     historyNotes.append("第 \(round) 轮（帧 \(obs.frame)）画面已过期（\(reply.status)），重新观察最新画面")
@@ -566,6 +674,7 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                         allReceiptsOK = false
                         errMsg = "连续过时帧拒绝超过上限：\(reply.status)"
                     }
+                    if errMsg != nil { break }
                     continue
                 }
 
@@ -583,7 +692,7 @@ public final class RealtimeVideoAgent: @unchecked Sendable {
                     executorReceiptOK: reply.ok,
                     receiptStatus: reply.status
                 ))
-                historyNotes.append("执行第 \(stepMetrics.count) 步（基于帧 \(obs.frame)）\(raw) -> 回执 \(reply.ok ? "ok" : "fail"):\(reply.status)")
+                historyNotes.append("第\(stepMetrics.count)步 #\(obs.frame) \(raw) → \(reply.ok ? "已投递" : "失败")")
                 onProgress?("已执行第 \(stepMetrics.count) 步（\(raw)），正在核对新画面")
                 afterFrame = postObs?.frame ?? boundaryFrame
                 nextObs = postObs

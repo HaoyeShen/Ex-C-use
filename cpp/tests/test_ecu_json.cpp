@@ -21,6 +21,40 @@ int main() {
     auto emoji = ecu::json::parse(R"("\uD83D\uDE00")");
     assert(emoji.has_value() && emoji->as_string() == "\xF0\x9F\x98\x80");
 
+    // Exercise every lane in the bulk scanner, with and without a full
+    // final word. Check escaping independently of the round trip.
+    for (size_t prefix = 0; prefix < 24; ++prefix) {
+        const std::string left(prefix, 'A');
+        for (int i = 0; i < 128; ++i) {
+            const std::string raw = left + static_cast<char>(i) + "中文/+Q=";
+            const std::string wrapped = "\"" + raw + "\"";
+            const auto encoded = ecu::json::dump(raw);
+            const auto decoded = ecu::json::parse(encoded);
+            assert(decoded && decoded->as_string() == raw);
+            if (i < 32 || i == '"' || i == '\\') {
+                assert(encoded != wrapped);
+                assert(!ecu::json::parse(wrapped));
+            } else {
+                assert(encoded == wrapped);
+            }
+        }
+        const std::string escaped = "\"" + left + R"(\u0041\\\"\n\t\b\f\r\/\uD83D\uDE00")";
+        auto parsed = ecu::json::parse(escaped);
+        assert(parsed && parsed->as_string() == left + "A\\\"\n\t\b\f\r/😀");
+        assert(!ecu::json::parse("\"" + left + "\\"));
+        assert(!ecu::json::parse("\"" + left + "\\uDD"));
+    }
+    const std::string large = std::string(4 * 1024 * 1024 + 7, 'B') + "/+==";
+    const auto wire = "{\"jpeg\":\"" + large + "\",\"seq\":12}";
+    ecu::json::MemberSpans offsets;
+    const auto full = ecu::json::parse_settings(wire, offsets);
+    assert(full && full->get("jpeg")->as_string() == large);
+    assert(ecu::json::dump(*full) == wire);
+    assert(offsets.at("jpeg").end - offsets.at("jpeg").value_start == large.size() + 2);
+    assert(!ecu::json::parse("\"" + large));
+    assert(!ecu::json::parse("\"" + large + "\x01\""));
+    assert(!ecu::json::parse_settings("{\"a\":1,\"\\u0061\":2}", offsets));
+
     // Reject malformed inputs
     assert(!ecu::json::parse("{bad}").has_value());
     assert(!ecu::json::parse("[1,2,]").has_value());

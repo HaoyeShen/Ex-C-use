@@ -4,12 +4,35 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 
 namespace ecu::json {
 namespace {
 
 constexpr int kMaxDepth = 64;
+
+// Find the first byte requiring JSON string handling. The same scan is used
+// for decoding and encoding, including control bytes in untrusted input.
+size_t literal_end(std::string_view input, size_t pos) {
+    constexpr uint64_t ones = 0x0101010101010101ULL;
+    constexpr uint64_t high = ones * 0x80;
+    const auto has_zero = [](uint64_t v) { return (v - ones) & ~v & high; };
+    while (input.size() - pos >= sizeof(uint64_t)) {
+        uint64_t word;
+        // Unaligned and endian-independent, with no read past the input.
+        std::memcpy(&word, input.data() + pos, sizeof(word));
+        const auto controls = (word - ones * 0x20) & ~word & high;
+        if (controls | has_zero(word ^ (ones * '"')) | has_zero(word ^ (ones * '\\'))) break;
+        pos += sizeof(word);
+    }
+    while (pos < input.size()) {
+        auto byte = static_cast<unsigned char>(input[pos]);
+        if (byte == '"' || byte == '\\' || byte < 0x20) break;
+        ++pos;
+    }
+    return pos;
+}
 
 void append_utf8(std::string& out, uint32_t cp) {
     if (cp <= 0x7F) {
@@ -110,15 +133,15 @@ private:
         }
         std::string out;
         while (pos_ < s_.size()) {
+            const size_t start = pos_;
+            pos_ = literal_end(s_, start);
+            if (pos_ == s_.size()) break;
+            if (pos_ != start) out.append(s_.data() + start, pos_ - start);
             const unsigned char ch = static_cast<unsigned char>(s_[pos_++]);
             if (ch == '"') return out;
             if (ch < 0x20) {
                 fail("unescaped control character in string");
                 return std::nullopt;
-            }
-            if (ch != '\\') {
-                out.push_back(static_cast<char>(ch));
-                continue;
             }
             if (pos_ >= s_.size()) {
                 fail("unterminated escape sequence");
@@ -358,7 +381,16 @@ void dump_value(std::string& out, const Value& v) {
 }  // namespace
 
 void append_escaped_string(std::string& out, std::string_view s) {
-    for (unsigned char ch : s) {
+    // Leave room for the JSON envelope after a large, usually Base64, payload.
+    if (s.size() >= 4096 && s.size() > out.capacity() - out.size())
+        out.reserve(out.size() + s.size() + 256);
+    size_t pos = 0;
+    while (pos < s.size()) {
+        const size_t end = literal_end(s, pos);
+        if (end != pos) out.append(s.data() + pos, end - pos);
+        if (end == s.size()) break;
+        const auto ch = static_cast<unsigned char>(s[end]);
+        pos = end + 1;
         switch (ch) {
             case '"': out.append("\\\""); break;
             case '\\': out.append("\\\\"); break;

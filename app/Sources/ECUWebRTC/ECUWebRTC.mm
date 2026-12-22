@@ -1,8 +1,42 @@
 #import "ECUWebRTC.h"
 #import <WebRTC/WebRTC.h>
 #include <atomic>
+#include <optional>
 
 namespace {
+// The 32-bit watermark is confined to one luma row. VideoToolbox already
+// supplies NV12, so avoid allocating and converting an entire I420 image.
+uint32_t readSequence(const uint8_t *row) {
+    if (row[32] < 180 || row[56] > 65) return 0;
+    uint32_t sequence = 0;
+    for (int bit = 0; bit < 32; ++bit) {
+        const uint8_t luma = row[80 + bit * 24];
+        if (luma > 180) sequence |= uint32_t{1} << bit;
+        else if (luma > 65) return 0;
+    }
+    return sequence;
+}
+
+std::optional<uint32_t> nv12Sequence(CVPixelBufferRef buffer, size_t width, size_t height) {
+    if (!buffer) return std::nullopt;
+    const auto format = CVPixelBufferGetPixelFormatType(buffer);
+    if (format != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+        format != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) return std::nullopt;
+    // A cropped RTCCVPixelBuffer can reference a larger backing surface. Only
+    // read directly when the plane is exactly the displayed frame.
+    if (CVPixelBufferGetPlaneCount(buffer) != 2 ||
+        CVPixelBufferGetWidthOfPlane(buffer, 0) != width ||
+        CVPixelBufferGetHeightOfPlane(buffer, 0) != height ||
+        CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) < width) return std::nullopt;
+    if (CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess)
+        return std::nullopt;
+    const auto *base = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0));
+    const auto stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+    const uint32_t sequence = base ? readSequence(base + (height - 8) * stride) : 0;
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    return sequence;
+}
+
 constexpr NSUInteger maxMessage = 16384;
 constexpr uint64_t maxQueue = 65536;
 NSError *failed() {
@@ -313,15 +347,17 @@ NSString *localCandidates(NSString *sdp) {
     if (pixels && render) render(pixels.pixelBuffer, frame.timeStampNs);
     void (^decoded)(uint32_t, int64_t) = self.onFrameSequence;
     if (!decoded || frame.width != 1024 || frame.height != 664) return;
-    id<RTCI420Buffer> planar = [frame.buffer toI420];
-    if (!planar || !planar.dataY || planar.strideY < 1024) return;
-    const uint8_t *row = planar.dataY + (frame.height - 8) * planar.strideY;
-    if (row[32] < 180 || row[56] > 65) return;
+    auto fromPlane = pixels && ![pixels requiresCropping] &&
+                     ![pixels requiresScalingToWidth:frame.width height:frame.height]
+        ? nv12Sequence(pixels.pixelBuffer, frame.width, frame.height) : std::nullopt;
     uint32_t sequence = 0;
-    for (int bit = 0; bit < 32; ++bit) {
-        const uint8_t luma = row[80 + bit * 24];
-        if (luma > 180) sequence |= uint32_t{1} << bit;
-        else if (luma > 65) return;
+    if (fromPlane.has_value()) {
+        sequence = *fromPlane;
+    } else {
+        id<RTCI420Buffer> planar = [frame.buffer toI420];
+        if (!planar || !planar.dataY || planar.strideY < 1024 ||
+            planar.width != frame.width || planar.height != frame.height) return;
+        sequence = readSequence(planar.dataY + (frame.height - 8) * planar.strideY);
     }
     if (sequence > 0 && !_closed && !_revoked) decoded(sequence, frame.timeStampNs);
 }

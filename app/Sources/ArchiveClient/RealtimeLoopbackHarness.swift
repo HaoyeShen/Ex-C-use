@@ -189,6 +189,7 @@ private final class HubLoopbackBridge: @unchecked Sendable {
     private var beginOK = false
     private var stopFlag = false
     private var onVideoResult: ((Int, Bool, String) -> Void)?
+    private var onCommandExecuted: ((String) -> Void)?
     private var onStateChangedFrameNeeded: (() -> Void)?
 
     init(hubPath: String, canvas: MultistepVirtualCanvas, clock: SessionClock) throws {
@@ -261,8 +262,9 @@ private final class HubLoopbackBridge: @unchecked Sendable {
         try handshake()
     }
 
-    func setCallbacks(onResult: @escaping (Int, Bool, String) -> Void, onCanvasAdvance: @escaping () -> Void) {
+    func setCallbacks(onExecuted: @escaping (String) -> Void, onResult: @escaping (Int, Bool, String) -> Void, onCanvasAdvance: @escaping () -> Void) {
         lock.withLock {
+            self.onCommandExecuted = onExecuted
             self.onVideoResult = onResult
             self.onStateChangedFrameNeeded = onCanvasAdvance
         }
@@ -393,6 +395,10 @@ private final class HubLoopbackBridge: @unchecked Sendable {
             for cmd in cmds {
                 guard let cid = cmd["cmd_id"] as? String, let line = cmd["line"] as? String else { continue }
                 let applied = canvas.apply(line: line)
+                if applied.ok, let ep = cmd["video_epoch"] as? String {
+                    let callback = lock.withLock { onCommandExecuted }
+                    callback?(ep)
+                }
                 if applied.advanced { anyAdvanced = true }
                 let obs: JSONValue = .object([
                     "via": .string("loopback-fixture"),
@@ -520,6 +526,7 @@ public enum RealtimeLoopbackHarness {
                         for l in lines {
                             let applied = canvas.apply(line: l)
                             if !applied.ok { allOK = false }
+                            if applied.ok { sessionRef.value?.noteExecutedCommand(epoch: epoch) }
                             if applied.advanced { anyAdv = true }
                         }
                         if anyAdv { pushFrameClosure?(true) }
@@ -533,6 +540,7 @@ public enum RealtimeLoopbackHarness {
         sessionRef.value = session
 
         hubBridge?.setCallbacks(
+            onExecuted: { session.noteExecutedCommand(epoch: $0) },
             onResult: { id, ok, status in
                 session.complete(id, ok: ok, status: status)
             },
@@ -543,6 +551,9 @@ public enum RealtimeLoopbackHarness {
 
         let pushFrame: (Bool) -> Void = { force in
             seqLock.lock()
+            // Use the same capture boundary as the client. A snapshot may be in
+            // flight when the execution receipt is delivered.
+            let sampledAt = clock.now()
             let curStage = canvas.stage
             let changed = force || curStage != lastRenderedStage || cachedRendered == nil
             if changed {
@@ -573,7 +584,7 @@ public enum RealtimeLoopbackHarness {
             seqLock.unlock()
 
             if let frame = renderer.render(snap.ciImage, mapping: curMapping, sequence: vSeq,
-                                           capturedAt: now, context: ciContext, markSequence: true,
+                                           capturedAt: sampledAt, context: ciContext, markSequence: true,
                                            jpegSequence: jSeq) {
                 session.feed.submit(frame)
             }

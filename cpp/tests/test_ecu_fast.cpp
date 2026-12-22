@@ -49,6 +49,14 @@ int main() {
 
     const std::string b64 = ecu::fast::base64_encode(reinterpret_cast<const uint8_t*>("abc"), 3);
     assert(b64 == "YWJj");
+    assert(ecu::fast::base64_encode(nullptr, 0).empty());
+    const auto* text = reinterpret_cast<const uint8_t*>("foobar");
+    const char* prefixes[] = {"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"};
+    for (size_t n = 0; n <= 6; ++n) assert(ecu::fast::base64_encode(text, n) == prefixes[n]);
+    const uint8_t binary[] = {0xfb, 0xff, 0xff, 0, 0};
+    assert(ecu::fast::base64_encode(binary, 5) == "+///AAA=");
+    const std::vector<uint8_t> large(3 * 1024 * 1024 + 1, 0xff);
+    assert(ecu::fast::base64_encode(large.data(), large.size()) == std::string(4 * 1024 * 1024, '/') + "/w==");
 
     const auto j1 = make_test_jpeg(160, 120, 20, 40, 80, 20, 20);
     const auto j2 = make_test_jpeg(160, 120, 20, 40, 80, 100, 80);

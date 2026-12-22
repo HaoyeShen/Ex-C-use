@@ -5,6 +5,14 @@ import Testing
 @testable import ArchiveClient
 @testable import ArchiveCore
 
+@MainActor
+@Test func consoleGlassRespectsAccessibility() {
+    #expect(!ConsoleGlass.usesOpaqueSurface(reduceTransparency: false, contrast: .standard))
+    #expect(ConsoleGlass.usesOpaqueSurface(reduceTransparency: true, contrast: .standard))
+    #expect(ConsoleGlass.usesOpaqueSurface(reduceTransparency: false, contrast: .increased))
+    #expect(ConsoleGlass.usesOpaqueSurface(reduceTransparency: true, contrast: .increased))
+}
+
 /// Public #854, #1007: the real SwiftUI command box, laid out off screen with
 /// the height limit of a 1920x1080 display (CommandBox.maxHeight). It has its
 /// width before AppKit places it, grows to fit, then scrolls a long task
@@ -108,22 +116,47 @@ import Testing
         }
         let bitmap = try #require(host.view.bitmapImageRepForCachingDisplay(in: host.view.bounds))
         host.view.cacheDisplay(in: host.view.bounds, to: bitmap)
-        if host.view.frame.height == 116 {
-            let background = try #require(bitmap.colorAt(x: 6, y: 6)).alphaComponent
-            let input = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 2 / 3,
-                                                    y: bitmap.pixelsHigh * 2 / 3)).alphaComponent
-            if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
-                NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast {
-                #expect(background > 0.99 && input > 0.99)
+        // WindowServer composites Liquid Glass after SwiftUI caches its layer.
+        // Inspect the actual AppKit material, then sample the reading surface
+        // away from the transparent rounded corners.
+        func findView<T: NSView>(_ type: T.Type, in parent: NSView) -> T? {
+            if let node = parent as? T { return node }
+            for child in parent.subviews {
+                if let node = findView(type, in: child) { return node }
+            }
+            return nil
+        }
+        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency ||
+            NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let material = findView(NSGlassEffectView.self, in: host.view)
+            if solid {
+                #expect(material == nil)
             } else {
-                #expect((0.42...0.48).contains(background))
-                #expect((0.65...0.72).contains(input))
+                let glass = try #require(material)
+                #expect(glass.style == .regular && glass.cornerRadius == ConsoleGlass.radius)
+                #expect(glass.bounds.size == host.view.bounds.size)
+                #expect(glass.alphaValue == 1 && !glass.isHidden)
             }
         }
+        #endif
+        let edge = Int(6 * CGFloat(bitmap.pixelsWide) / host.view.frame.width)
+        let mid = bitmap.pixelsHigh / 2
+        let side = try #require(bitmap.colorAt(x: edge, y: mid))
+        let corner = try #require(bitmap.colorAt(x: 0, y: 0))
+        #expect(corner.alphaComponent < 0.05)
+        if solid { #expect(side.alphaComponent > 0.99) }
+        if host.view.frame.height == 116 {
+            let input = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 2 / 3,
+                                                    y: bitmap.pixelsHigh * 2 / 3)).alphaComponent
+            #expect(input >= 0.48)
+            if solid { #expect(input > 0.99) }
+        }
         if host.view.frame.height > 120 {
-            // Both the fixed header and the scrolling area must remain readable.
-            for y in [6, bitmap.pixelsHigh / 2, bitmap.pixelsHigh - 8] {
-                let bg = try #require(bitmap.colorAt(x: 6, y: y))
+            let pad = Int(27 * CGFloat(bitmap.pixelsHigh) / host.view.frame.height)
+            for y in [pad, mid, bitmap.pixelsHigh - pad] {
+                let bg = try #require(bitmap.colorAt(x: edge, y: y))
                 #expect(bg.alphaComponent >= 0.93)
             }
             let inset = try #require(bitmap.colorAt(x: bitmap.pixelsWide * 2 / 3,

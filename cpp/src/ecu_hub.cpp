@@ -48,28 +48,6 @@ std::string default_socket_path(int port) {
     return dir + "/control-" + std::to_string(port) + ".sock";
 }
 
-bool read_line(int fd, std::string& carry, std::string& out_line, int timeout_ms) {
-    while (true) {
-        size_t nl = carry.find('\n');
-        if (nl != std::string::npos) {
-            out_line = carry.substr(0, nl);
-            carry.erase(0, nl + 1);
-            return true;
-        }
-        struct pollfd pfd{};
-        pfd.fd = fd;
-        pfd.events = POLLIN;
-        int rc = ::poll(&pfd, 1, timeout_ms);
-        if (rc <= 0) return false;
-        char buf[8192];
-        ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) return false;
-        carry.append(buf, static_cast<size_t>(n));
-        if (carry.size() > 16 * 1024 * 1024) return false;
-    }
-}
-
 double steady_now_s() {
     using clock = std::chrono::steady_clock;
     return std::chrono::duration<double>(clock::now().time_since_epoch()).count();
@@ -1238,7 +1216,7 @@ void Hub::handle_unix_client(int fd) {
     bool bound = false;
 
     while (running_.load()) {
-        if (!read_line(fd, carry, line, bound ? -1 : 5000)) break;
+        if (!ecu::ws::receive_line(fd, carry, line, bound ? -1 : 5000, 16 * 1024 * 1024)) break;
         if (line.empty()) continue;
 
         auto req = ecu::json::parse(line);
@@ -1287,18 +1265,42 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
     if (op == "task_status") {
         const auto* id_v = req.get("id");
         if (!id_v || !id_v->is_int()) return make_err("task id 必须是整数");
+        const auto* wait = req.get("wait_ms");
+        const auto* turn = req.get("after_turn");
+        if (wait && (!wait->is_int() || wait->as_int() < 0 || wait->as_int() > 10000))
+            return make_err("wait_ms 须在 0 到 10000 毫秒之间");
+        if (turn && (!turn->is_int() || turn->as_int() < 0))
+            return make_err("after_turn 须为非负整数");
         std::shared_ptr<Session> s;
         {
             std::lock_guard<std::mutex> lock(mu_);
             s = active_session_;
         }
         if (s) {
-            std::lock_guard<std::mutex> lock(s->state_mu);
-            for (const auto& t : s->tasks) {
-                if (t.get("id") && t.get("id")->is_int() && t.get("id")->as_int() == id_v->as_int()) {
-                    return make_val(t);
+            std::unique_lock lock(s->state_mu);
+            // Never retain a vector reference across a wait. A replacement
+            // task can grow the vector while this request is asleep.
+            auto lookup = [&]() -> const ecu::json::Value* {
+                for (const auto& t : s->tasks) {
+                    const auto* id = t.get("id");
+                    if (id && id->is_int() && id->as_int() == id_v->as_int()) return &t;
                 }
+                return nullptr;
+            };
+            if (wait && wait->as_int() > 0) {
+                const auto stop = s->stop_generation;
+                const auto hold = s->hold_generation;
+                s->state_cv.wait_for(lock, std::chrono::milliseconds(wait->as_int()), [&] {
+                    if (!s->alive.load() || s->stop_generation != stop || s->hold_generation != hold ||
+                        s->privacy_blocked_locked()) return true;
+                    const auto* t = lookup();
+                    if (!t || !t->get("state") || t->get("state")->as_string_or("") != "active") return true;
+                    const auto* count = t->get("turns");
+                    return turn && count && count->is_int() && count->as_int() > turn->as_int();
+                });
             }
+            if (!s->alive.load()) return make_err("共享连接已断开");
+            if (const auto* t = lookup()) return make_val(*t);
         }
         return make_err("未知任务：当前会话未启动该任务 ID");
     }
@@ -1594,8 +1596,14 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         if (op == "step" && req.contains("after_ms")) {
             const auto* am = req.get("after_ms");
             if (!am || !am->is_int()) return make_err("invalid after_ms");
+            if (am->as_int() < 0 || am->as_int() > 1500) return make_err("after_ms 须在 0 到 1500 毫秒之间");
             after_ms = static_cast<int>(am->as_int());
-            if (after_ms < 0 || after_ms > 1500) return make_err("invalid after_ms");
+        }
+        bool wait_for_change = false;
+        if (const auto* flag = req.get("wait_for_change")) {
+            if (op != "step" || !flag->is_bool()) return make_err("wait_for_change 仅适用于 step，须为布尔值");
+            wait_for_change = flag->as_bool();
+            if (wait_for_change && after_ms == 0) return make_err("等待画面变化时 after_ms 须大于 0");
         }
 
         std::string expected_table;
@@ -1672,7 +1680,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         std::string derr;
         auto res = dispatch_lines(s, line_vec, expected_seq, expected_table, timeline_ptr, fps, after_ms, drag_hz,
                                   intent, client_label, channel_id, continuous, keep_open, (op == "step"), derr,
-                                  nullptr, std::nullopt, requested_mode);
+                                  nullptr, std::nullopt, requested_mode, false, {}, wait_for_change);
         if (!derr.empty()) return make_err(derr);
         return res;
     }
@@ -1756,6 +1764,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
 
 void Hub::emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task) {
     if (!s || !s->alive.load()) return;
+    s->state_cv.notify_all();
     ecu::json::Value tu = ecu::json::Value::object();
     if (const auto* tid = task.get("task_id")) tu["task_id"] = *tid;
     else if (const auto* idv = task.get("id"); idv && idv->is_int()) tu["task_id"] = std::to_string(idv->as_int());
@@ -1915,18 +1924,19 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
             bool k_open = false;
             std::string e_out;
             std::vector<std::string> one = {line};
-            const bool feedback = automatic && !line.starts_with("hold ") && !line.starts_with("release ") &&
-                                  !line.starts_with("wait ");
+            // Both automatic and fixed input need a post-action capture.
+            // A timed hold/release sequence must not stall in the middle.
+            const bool feedback = !line.starts_with("hold ") && !line.starts_with("release ") &&
+                                  !line.starts_with("wait ") && route != "dry-run" && route != "guide";
             auto res = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, feedback ? 140 : 0, 0, line, "builtin",
-                                      "", false, k_open, automatic, e_out, token.get(), planned_generation, route);
+                                      "", false, k_open, true, e_out, token.get(), planned_generation, route);
             if (!e_out.empty()) return {State::interrupted, e_out};
             const auto* value = res.get("value");
-            const auto* arr = automatic && value ? value->get("results") : value;
+            const auto* arr = value ? value->get("results") : nullptr;
             if (!arr || !arr->is_array() || arr->as_array().empty())
                 return {State::interrupted, "未收到操作结果"};
             auto reply = arr->as_array().front().as_string_or("");
-            if (!automatic) return {State::executed, reply};
-            if (value->get("route_refused") && value->get("route_refused")->as_bool())
+            if (automatic && value->get("route_refused") && value->get("route_refused")->as_bool())
                 return {State::refused, "后台不支持此系统快捷键，确认没有发送。请判断是否确实需要前台。"};
             if (!value->get("executed") || !value->get("executed")->as_bool())
                 return {State::interrupted, reply};
@@ -2027,7 +2037,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                                      std::optional<int64_t> planned_generation,
                                      const std::string& requested_mode,
                                      bool require_confirmations,
-                                     const std::string& video_epoch) {
+                                     const std::string& video_epoch,
+                                     bool wait_for_change) {
     error_out.clear();
     auto fail = [&](const std::string& msg) -> ecu::json::Value {
         error_out = msg;
@@ -2505,15 +2516,19 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             // A post-input frame can still show an unchanged UI. Give a change
             // a short chance to arrive, without withholding identical fresh feedback.
             if (!invalidated() && ready() && s->ring.back().raw_jpeg == before_jpeg) {
-                const auto slack_end = std::min(deadline, std::chrono::steady_clock::now() +
-                                                std::chrono::milliseconds(38));
+                // Navigation can outlast the usual compositor grace period.
+                // Use the existing deadline, never a second wait after it.
+                const auto slack_end = wait_for_change ? deadline :
+                    std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(38));
                 s->state_cv.wait_until(lock, slack_end, [&] {
                     return invalidated() || (ready() && s->ring.back().raw_jpeg != before_jpeg);
                 });
             }
             if (!invalidated() && ready()) {
                 const auto& f = s->ring.back();
-                out["jpeg"] = f.jpeg_b64;
+                // Internal planning only needs the fence and change flag here.
+                // observe_snapshot reads the current picture once at the next turn.
+                if (!cancelled || client_label != "builtin") out["jpeg"] = f.jpeg_b64;
                 out["seq"] = static_cast<int64_t>(f.seq);
                 out["width"] = f.width;
                 out["height"] = f.height;

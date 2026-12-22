@@ -1802,6 +1802,11 @@ public final class ClientSession {
             // main run loop processes any presentation work.
             controlTiming.acknowledge(cue,at:out.submittedAt ?? out.postedAt)
         }
+        #if canImport(ECUWebRTC)
+        if out.ok, let epoch = cmd.video_epoch {
+            realtimeVideo?.noteExecutedCommand(epoch: epoch)
+        }
+        #endif
         var result = commandResult(cmd, out)
         if cmd.feedback_frame == true, out.ok {
             // A click may span multiple frames. Require pixels captured
@@ -1998,7 +2003,10 @@ extension ClientSession {
             capturer.setVideoFeed(video.feed)
             events.log("realtime video and background control ready")
         } else {
-            video.complete(id, ok: ok, status: status)
+            if let boundary = video.complete(id, ok: ok, status: status),
+               ok || status == "stale_frame" || status == "stale_or_blocked" {
+                capturer?.requestVideoFeedback(after: boundary, for: video.feed)
+            }
         }
     }
 

@@ -110,13 +110,24 @@ private:
                 }
                 int turn = ++calls_;
                 std::string sse;
-                if (req.find("/v1/messages") != std::string::npos) {
+                if (req.find("\"model\":\"incomplete-test\"") != std::string::npos) {
+                    sse = R"(data: {"choices":[{"delta":{"content":"click 42 8"}}]})" "\n\n";
+                } else if (req.find("\"model\":\"refused-test\"") != std::string::npos) {
+                    sse = R"(data: {"choices":[{"delta":{"content":"click 42 8"},"finish_reason":"length"}]})" "\n\n";
+                } else if (req.find("\"model\":\"invalid-test\"") != std::string::npos) {
+                    sse = R"(data: {"choices":[{"delta":{"content":"click 42 8"}}]})" "\n\n"
+                          "data: {broken\n\ndata: [DONE]\n\n";
+                } else if (req.find("/v1/messages") != std::string::npos) {
                     // Anthropic SSE format
                     sse = "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"done \\\"anthropic ok\\\"\\n\"}}\n\n"
                           "data: {\"type\":\"message_stop\"}\n\n";
                 } else if (req.find("streamGenerateContent") != std::string::npos) {
                     // Gemini SSE format
                     sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done \\\"gemini ok\\\"\\n\"}]}}]}\n\n";
+                } else if (req.find("\"model\":\"route-test\"") != std::string::npos &&
+                           req.find("已操作，请根据更新后的画面核对") != std::string::npos) {
+                    assert(req.find("drive click 8 9") == std::string::npos);
+                    sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"ok\\\"\"},\"finish_reason\":\"stop\"}]}\n\n";
                 } else if (req.find("\"model\":\"route-test\"") != std::string::npos) {
                     assert(req.find("background click") != std::string::npos);
                     // A prefix split over events, a literal token inside a string, an
@@ -262,6 +273,10 @@ void test_planner_sse_backends() {
     assert(res.status == "done");
     assert(res.summary == "mock completed");
     assert(res.turns == 2);
+    const auto prompt = ecu::planner::build_system_prompt(1280, 800, req.mode, {});
+    assert(prompt.find("不追加 observe") != std::string::npos);
+    assert(prompt.find("最新图证实全部目标") != std::string::npos);
+    assert(prompt.find("不代替用户确认") != std::string::npos);
     assert(executed.size() == 2 && executed[0] == "click 42 84" && executed[1] == "wait 10");
 
     {
@@ -277,7 +292,8 @@ void test_planner_sse_backends() {
             return Reply{outcome, "反馈", false};
         };
         assert(ecu::planner::build_system_prompt(200, 120, "background", {}).find("drive press") == std::string::npos);
-        assert(ecu::planner::run_task_loop(auto_req, auto_host, cancel).status == "done");
+        const auto verified = ecu::planner::run_task_loop(auto_req, auto_host, cancel);
+        assert(verified.status == "done" && verified.turns == 2);
         assert((routed == std::vector<std::string>{"drive:press cmd+space", "background:type \"drive field\"", "background:move 5 8"}));
         outcome = Reply::State::interrupted;
         routed.clear();
@@ -325,6 +341,15 @@ void test_planner_sse_backends() {
         cancel, nullptr);
     assert(err.empty());
     assert(!gem_lines.empty() && gem_lines[0] == "done \"gemini ok\"");
+
+    // Never interpret a valid-looking coordinate prefix as a complete action.
+    for (const auto* name : {"incomplete-test", "refused-test", "invalid-test"}) {
+        auto spec = ecu::planner::resolve_provider(std::string("openai:") + name);
+        size_t dispatched = 0;
+        err = ecu::planner::stream_model_turn(spec, "sys", msgs, snap,
+            [&](const std::string&) { ++dispatched; return true; }, cancel, nullptr);
+        assert(!err.empty() && dispatched == 0);
+    }
 
     // Proactive max_completion_tokens for openai:gpt-5
     {

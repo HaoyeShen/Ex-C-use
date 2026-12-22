@@ -108,7 +108,6 @@ didCompleteWithError:(NSError*)error {
 @property (nonatomic, assign) const std::atomic<bool>* cancelled;
 @property (nonatomic, assign) long statusCode;
 @property (nonatomic, assign) BOOL done;
-@property (nonatomic, assign) BOOL aborted;
 @property (nonatomic, copy) NSString* errorText;
 @property (nonatomic, copy) NSString* errorBody;
 - (instancetype)initWithCallback:(const std::function<bool(const std::string&)>&)cb
@@ -122,6 +121,8 @@ didCompleteWithError:(NSError*)error {
     std::string _carry;
     std::string _errBuf;
     BOOL _isStream;
+    std::atomic_bool _aborted;
+    std::atomic_bool _timedOut;
 }
 
 - (instancetype)initWithCallback:(const std::function<bool(const std::string&)>&)cb
@@ -132,6 +133,7 @@ didCompleteWithError:(NSError*)error {
         _statusCode = 0;
         _done = NO;
         _aborted = NO;
+        _timedOut = NO;
         _isStream = YES;
     }
     return self;
@@ -147,7 +149,7 @@ didReceiveResponse:(NSURLResponse*)response
         _statusCode = static_cast<long>([(NSHTTPURLResponse*)response statusCode]);
         _isStream = (_statusCode >= 200 && _statusCode < 300);
     }
-    if (_cancelled && _cancelled->load()) {
+    if (_aborted.load() || (_cancelled && _cancelled->load())) {
         _aborted = YES;
         completionHandler(NSURLSessionResponseCancel);
         return;
@@ -159,7 +161,7 @@ didReceiveResponse:(NSURLResponse*)response
           dataTask:(NSURLSessionDataTask*)dataTask
     didReceiveData:(NSData*)data {
     (void)session;
-    if (_cancelled && _cancelled->load()) {
+    if (_aborted.load() || (_cancelled && _cancelled->load())) {
         _aborted = YES;
         [dataTask cancel];
         return;
@@ -182,8 +184,11 @@ didReceiveResponse:(NSURLResponse*)response
         std::string line = _carry.substr(pos, end - pos);
         pos = nl + 1;
         if (_onLine && !_onLine(line)) {
-            _aborted = YES;
-            [dataTask cancel];
+            _aborted = true;
+            // A complete protocol stop is enough. Let a fully received
+            // response finish normally so its TCP connection stays reusable.
+            const int64_t length = dataTask.countOfBytesExpectedToReceive;
+            if (length < 0 || dataTask.countOfBytesReceived < length) [dataTask cancel];
             return;
         }
     }
@@ -195,7 +200,7 @@ didReceiveResponse:(NSURLResponse*)response
 didCompleteWithError:(NSError*)error {
     (void)session;
     (void)task;
-    if (_isStream && !_aborted && !_carry.empty() && _onLine) {
+    if (!error && _isStream && !_aborted && !_carry.empty() && _onLine) {
         std::string line = _carry;
         if (!line.empty() && line.back() == '\r') line.pop_back();
         _carry.clear();
@@ -204,11 +209,11 @@ didCompleteWithError:(NSError*)error {
     if (!_errBuf.empty()) {
         _errorBody = [NSString stringWithUTF8String:_errBuf.c_str()];
     }
-    if (error && !_aborted) {
-        _errorText = error.localizedDescription;
-    }
     {
         std::lock_guard<std::mutex> lock(_mu);
+        if (_timedOut) _errorText = @"请求超时";
+        else if (error && !_aborted) _errorText = error.localizedDescription;
+        _onLine = {};
         _done = YES;
     }
     _cv.notify_all();
@@ -219,17 +224,14 @@ didCompleteWithError:(NSError*)error {
                           std::chrono::milliseconds(static_cast<int64_t>(timeoutSeconds * 1000.0));
     std::unique_lock<std::mutex> lock(_mu);
     while (!_done) {
-        if (_cancelled && _cancelled->load()) {
-            _aborted = YES;
+        const bool expired = std::chrono::steady_clock::now() >= deadline;
+        if ((expired || (_cancelled && _cancelled->load())) && !_aborted.exchange(true)) {
+            _timedOut = expired;
             [task cancel];
         }
-        if (std::chrono::steady_clock::now() >= deadline) {
-            _aborted = YES;
-            _errorText = @"请求超时";
-            [task cancel];
-            break;
-        }
-        _cv.wait_for(lock, std::chrono::milliseconds(50));
+        // onLine captures the caller's stack. Even on timeout, wait for the
+        // serial delegate to drain before the caller releases those objects.
+        _cv.wait_for(lock, std::chrono::milliseconds(25));
     }
 }
 
@@ -361,7 +363,36 @@ Response run_sync(const std::string& url,
 
 }  // namespace
 
+struct SSESession::Impl {
+    NSURLSession* session;
+    Impl() {
+        @autoreleasepool {
+            auto* cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+            cfg.URLCache = nil;
+            cfg.HTTPCookieStorage = nil;
+            cfg.HTTPShouldSetCookies = NO;
+            cfg.URLCredentialStorage = nil;
+            cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+            NSOperationQueue* q = [NSOperationQueue new];
+            q.maxConcurrentOperationCount = 1;
+            session = [NSURLSession sessionWithConfiguration:cfg delegate:nil delegateQueue:q];
+        }
+    }
+    ~Impl() { @autoreleasepool { [session invalidateAndCancel]; } }
+};
+
+SSESession::SSESession() = default;
+SSESession::~SSESession() = default;
+
 long post_sse_stream(const std::string& url,
+                     const std::map<std::string, std::string>& headers,
+                     const std::string& body, double timeout_seconds,
+                     const std::function<bool(const std::string&)>& on_line,
+                     const std::atomic<bool>* cancelled, std::string* error_out) {
+    return SSESession().post(url, headers, body, timeout_seconds, on_line, cancelled, error_out);
+}
+
+long SSESession::post(const std::string& url,
                      const std::map<std::string, std::string>& headers,
                      const std::string& body,
                      double timeout_seconds,
@@ -374,17 +405,12 @@ long post_sse_stream(const std::string& url,
             if (error_out) *error_out = "无效的 URL";
             return 0;
         }
-        NSURLSessionConfiguration* cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-        cfg.timeoutIntervalForRequest = timeout_seconds;
-        cfg.timeoutIntervalForResource = timeout_seconds;
+        if (!impl_) impl_ = std::make_unique<Impl>();
         EcuSSEDelegate* delegate = [[EcuSSEDelegate alloc] initWithCallback:on_line cancelled:cancelled];
-        NSOperationQueue* q = [[NSOperationQueue alloc] init];
-        q.maxConcurrentOperationCount = 1;
-        NSURLSession* session = [NSURLSession sessionWithConfiguration:cfg delegate:delegate delegateQueue:q];
-        NSURLSessionDataTask* task = [session dataTaskWithRequest:req];
+        NSURLSessionDataTask* task = [impl_->session dataTaskWithRequest:req];
+        task.delegate = delegate;
         [task resume];
         [delegate waitUntilDoneWithTimeout:timeout_seconds task:task];
-        [session invalidateAndCancel];
         if (error_out) {
             if (delegate.errorText && delegate.errorText.UTF8String) {
                 *error_out = delegate.errorText.UTF8String;

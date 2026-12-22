@@ -205,7 +205,8 @@ private:
                                     std::optional<int64_t> planned_generation = std::nullopt,
                                     const std::string& requested_mode = {},
                                     bool require_confirmations = false,
-                                    const std::string& video_epoch = {});
+                                    const std::string& video_epoch = {},
+                                    bool wait_for_change = false);
 
     std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
                                                                 bool wait_for_frame,

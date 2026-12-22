@@ -2,19 +2,36 @@ import ArchiveClient
 import ArchiveCore
 import SwiftUI
 
-/// Only the background blends with the desktop. Labels and controls render
-/// at full opacity, in both the menu popover and the floating panel.
-private struct ConsoleGlass: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let glass = NSVisualEffectView()
-        glass.blendingMode = .behindWindow
-        glass.material = .popover
-        glass.state = .active
-        glass.alphaValue = 0.24
-        return glass
+/// One system material for the whole command box. The host, text field and
+/// title-bar controls stay in place when details or accessibility settings change.
+struct ConsoleGlass: NSViewRepresentable {
+    static let radius: CGFloat = 23
+
+    static func usesOpaqueSurface(reduceTransparency: Bool, contrast: ColorSchemeContrast) -> Bool {
+        reduceTransparency || contrast == .increased
     }
 
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+    func makeNSView(context: Context) -> NSView {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            let glass = NSGlassEffectView()
+            glass.style = .regular
+            glass.cornerRadius = Self.radius
+            return glass
+        }
+        #endif
+        let blur = NSVisualEffectView()
+        blur.blendingMode = .behindWindow
+        blur.material = .popover
+        blur.state = .active
+        blur.wantsLayer = true
+        blur.layer?.cornerRadius = Self.radius
+        blur.layer?.cornerCurve = .continuous
+        blur.layer?.masksToBounds = true
+        return blur
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 /// Menu-bar popover: ask, pick a mode, watch the steps. Width 360.
@@ -76,10 +93,27 @@ struct PopoverView: View {
         }
     }
 
-    private var solid: Bool { reduceTransparency || contrast == .increased }
+    private var solid: Bool {
+        ConsoleGlass.usesOpaqueSurface(reduceTransparency: reduceTransparency, contrast: contrast)
+    }
 
     private var insetColor: Color {
-        P.surfaceSunken.opacity(solid || showDetails ? 1 : 0.42)
+        P.surfaceSunken.opacity(solid || showDetails ? 1 : 0.48)
+    }
+
+    private var backdrop: some View {
+        let outline = RoundedRectangle(cornerRadius: ConsoleGlass.radius, style: .continuous)
+        return ZStack {
+            if solid {
+                outline.fill(P.surface)
+            } else {
+                ConsoleGlass()
+                // Preserve the native refractive edge around the opaque reading area.
+                outline.inset(by: 1.25).fill(P.surface.opacity(showDetails ? 0.94 : 0.10))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     var body: some View {
@@ -124,18 +158,7 @@ struct PopoverView: View {
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
-        .background {
-            if solid {
-                P.surface
-            } else {
-                ConsoleGlass()
-                    // The desktop can show through a short prompt. Task text
-                    // needs a steady background even over another document.
-                    .overlay(P.surface.opacity(showDetails ? 0.94 : 0.28))
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
+        .background { backdrop }
         .onExitCommand { state.hideCommandBox() }
     }
 
@@ -230,7 +253,9 @@ struct PopoverView: View {
                             .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(statusText.1).padding(.horizontal, 8).frame(height: 23)
-                    .background(P.canopySoft, in: Capsule()).contentShape(Capsule())
+                    .background(P.canopySoft, in: Capsule())
+                    .background(P.surface.opacity(solid || showDetails ? 0 : 0.72), in: Capsule())
+                    .contentShape(Capsule())
                 }
                 .help(showDetails ? "收起详情" : "展开详情")
                 .accessibilityLabel(showDetails ? "收起详情" : "展开详情")
@@ -295,8 +320,13 @@ struct PopoverView: View {
                 .disabled(empty).animation(Theme.Motion.snappy,value:empty)
         }
         .padding(.horizontal,7).frame(height:47)
-        .background(insetColor,in:RoundedRectangle(cornerRadius:12))
-        .overlay(RoundedRectangle(cornerRadius:12).stroke(askFocused ? P.canopy.opacity(0.76):P.hairline,lineWidth:askFocused ? 1.4:0.7))
+        .background(insetColor, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                .strokeBorder(askFocused ? P.canopy.opacity(0.85) : P.hairlineStrong,
+                              lineWidth: askFocused ? 1.4 : 0.7)
+                .allowsHitTesting(false)
+        }
         .animation(Theme.Motion.snappy,value:askFocused)
     }
 
