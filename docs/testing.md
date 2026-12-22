@@ -26,6 +26,25 @@ swift build --package-path app -c release --product ArchiveApp
 
 `BrainProcessTests` 在独立临时目录中启动原生服务。它检查端口冲突、所有者凭据、模型切换、语音参数和父进程退出。它也使用设置页的实际参数验证备注的增删、去重和两种存储格式的兼容性，遇到损坏文件或未知版本时保留原件。控制地址由子进程发布到本次测试的临时 HOME。退出后校验标记和套接字已清理。模拟模式使用灰色画面和本地脚本模型。自动模式测试用事件记录器核对前后台投递，不移动系统指针。
 
+## 启用 WebRTC
+
+公开下载的构建 23 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
+
+```sh
+(
+  set -eu
+  mkdir -p app/.tools
+  archive=app/.tools/WebRTC-M159.xcframework.zip
+  curl -fLsS --proto '=https' --proto-redir '=https' --retry 2 -o "$archive" \
+    https://github.com/stasel/WebRTC/releases/download/159.0.0/WebRTC-M159.xcframework.zip
+  echo "34c3be7fbb40818e1f56215d58998811771692c8324d4583a1237ecc6fbaffa7  $archive" | shasum -a 256 -c -
+  ditto -x -k "$archive" app/.tools
+  EX_C_USE_WEBRTC=1 ./app/scripts/build-native.sh "$PWD/dist/webrtc"
+)
+```
+
+输出为 `dist/webrtc/Ex C-use.app`。构建脚本分别编译 `ArchiveApp` 和 `ecu-client`，将框架嵌入应用，最后校验签名与启动参数。复用已校验的框架时，可只执行最后一条构建命令并指定新的输出目录。不要将本地依赖与签名材料提交到仓库。
+
 ## 隔离的应用自测
 
 ```sh

@@ -2,21 +2,34 @@
 
 Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以输入任务、按住快捷键说话，或通过 MCP 客户端控制选定的窗口。在「自动」模式下，模型会逐步选择后台操作或前台输入。
 
-**1.3.19 · 原生服务版**　[构建 23 的实时反馈与操作间隔](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md)
+**[下载 Ex C-use 1.3.19 · 构建 23（DMG，20.8 MB）](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg.sha256)
 
-适用于 **Apple Silicon · macOS 14 及以上**。使用 SwiftUI、AppKit 和 C++20 开发，按 [MIT](LICENSE) 许可开源。
-
-[安装](#安装) · [从源码构建](#从源码构建) · [使用指南](docs/guide.md) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
+适用于 **Apple Silicon · macOS 14 及以上**。内置 C++20 服务和 WebRTC 实时视觉控制。按 [MIT](LICENSE) 许可开源。
 
 <p align="center">
-  <img src="docs/images/automatic.png" width="43%" alt="深色控制台展开后的自动模式与示例任务进度">
-  &nbsp;
-  <img src="docs/images/settings.png" width="43%" alt="浅色接入与设置窗口">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/glass-light.png">
+    <img src="docs/images/glass-dark.png" width="540" alt="Ex C-use 液态玻璃浮窗，含任务输入框、语音和发送按钮">
+  </picture>
 </p>
+
+构建 23 在 macOS 26 及以上使用系统液态玻璃。连续操作时，Agent 可直接核对上一步返回的新画面并继续。遇到页面跳转可以等到画面发生变化再返回。单窗口共享、密码框保护、风险确认和人工接管仍然生效。
+
+[安装](#安装) · [使用指南](docs/guide.md) · [延迟实测与样本](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
+
+<details>
+<summary>查看展开的浮窗和接入设置</summary>
+
+<p align="center">
+  <img src="docs/images/glass-expanded.png" width="49%" alt="展开后的任务进度与操作模式，使用示例数据">
+  <img src="docs/images/settings.png" width="38%" alt="接入与设置窗口">
+</p>
+
+</details>
 
 ## 安装
 
-打开 DMG，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。从 1.3.19 起，应用只运行内置 C++20 服务，无需安装 Python。升级后 macOS 可能要求重新授予屏幕录制和辅助功能权限。
+打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg)，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。从 1.3.19 起，应用只运行内置 C++20 服务，无需安装 Python。升级后 macOS 可能要求重新授予屏幕录制和辅助功能权限。已连接的外部 Agent 请重新连接 MCP，以载入新版工具说明。
 
 此版本为本机临时签名，未经 Apple 公证。macOS 可能会阻止首次启动。请先核对来源和校验值，再按系统提示操作。
 
@@ -28,6 +41,8 @@ Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以�
 ```sh
 shasum -a 256 -c Ex-C-use-1.3.19-macOS-arm64.dmg.sha256
 ```
+
+镜像的 SHA-256 为 `21e6029444fc1b646430113047ff321c863040a5f561ac69eea94a47357f7369`。
 
 </details>
 
@@ -42,6 +57,8 @@ shasum -a 256 -c Ex-C-use-1.3.19-macOS-arm64.dmg.sha256
 使用云模型时，任务文字、共享画面和启用的语音数据可能会发给所选服务。请核对数据接收方，优先只共享必要的窗口。避免在公开问题或提交里粘贴密钥、完整日志或真实任务截图。
 
 ## 从源码构建
+
+下面的基础构建默认不包含 WebRTC。要构建与下载版相同的实时视觉功能，请在完成 ONNX Runtime 构建后改用 [WebRTC 构建步骤](docs/testing.md#启用-webrtc)。液态玻璃需要 Swift 6.2 和 macOS 26 或更新的 SDK。
 
 准备一台 Apple Silicon Mac，安装含 Swift 6 和 Clang 的 Xcode 或 Command Line Tools，以及 Python 3.13。首次构建需要联网下载依赖。可在 GitHub Desktop 中克隆本仓库，再从仓库根目录执行下面的命令。
 
@@ -80,7 +97,7 @@ python -I -B app/scripts/test-archive-native.py
 | [protocol](protocol) | 客户端与本地服务之间的消息格式 |
 | [benchmarks](benchmarks) | 合成测试的历史数据、测量方法及复算脚本 |
 
-应用标识为 `local.ex-c-use`，当前候选构建号为 `23`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.19-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
+应用标识为 `local.ex-c-use`，当前构建号为 `23`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.19-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
 
 ## 项目来源与许可
 
@@ -91,3 +108,4 @@ Ex C-use 基于 [Freefall v0.3.0](https://github.com/walidboulanouar/freefall/tr
 - Microsoft ONNX Runtime 1.23.2 的[许可](cpp/vendor/onnxruntime/LICENSE)与[第三方声明](cpp/vendor/onnxruntime/ThirdPartyNotices.txt)
 - [toml++ 许可](cpp/vendor/tomlplusplus/LICENSE)
 - [onnx-asr 0.13.0 声学预处理器许可](app/Resources/Speech/onnx-asr-LICENSE.txt)
+- [WebRTC M159 版权声明与许可](docs/licenses/WebRTC-LICENSE.txt)

@@ -38,6 +38,31 @@ def verify(app):
     return version
 
 
+def bundle_manifest(app):
+    """比较内容及可执行位，按链接本身核对 framework 的多个入口。"""
+    root = app.resolve(strict=True)
+    entries = {}
+
+    def collect(directory):
+        for item in directory.iterdir():
+            name = item.relative_to(root)
+            if item.is_symlink():
+                target = os.readlink(item)
+                if os.path.isabs(target) or not item.resolve(strict=True).is_relative_to(root):
+                    raise SystemExit(f"应用内的链接指向包外或使用了绝对路径，已停止打包。{name}")
+                entries[name] = ("link", target)
+            elif item.is_dir():
+                entries[name] = ("directory",)
+                collect(item)
+            elif item.is_file():
+                entries[name] = ("file", item.stat().st_mode & 0o111, digest(item))
+            else:
+                raise SystemExit(f"无法核对应用内的特殊文件，已停止打包。{name}")
+
+    collect(root)
+    return entries
+
+
 def check_image(image, source, work):
     run("/usr/bin/hdiutil", "verify", "-quiet", image)
     run("/usr/bin/codesign", "--verify", "--strict", image)
@@ -50,7 +75,8 @@ def check_image(image, source, work):
         verify(copy)
         if os.readlink(mount / "Applications") != "/Applications":
             raise SystemExit("应用程序文件夹链接无效。")
-        run("/usr/bin/diff", "-qr", source, copy)
+        if bundle_manifest(source) != bundle_manifest(copy):
+            raise SystemExit("镜像中应用的文件、链接或执行权限与原件不一致。")
     finally:
         run("/usr/bin/hdiutil", "detach", "-quiet", mount)
 

@@ -25,10 +25,13 @@ if [[ "$WEBRTC_ON" == "1" ]]; then
   ./app/scripts/test.sh --scratch-path .build/webrtc -j "${JOBS:-6}"
   (
     cd app
-    EX_C_USE_WEBRTC=1 swift build -c release --scratch-path .build/webrtc-release -j "${JOBS:-6}" \
-      --product ArchiveApp --product ecu-client \
-      -Xswiftc -file-prefix-map -Xswiftc "$PWD=Archive" \
-      -Xswiftc -debug-prefix-map -Xswiftc "$PWD=Archive"
+    # SwiftPM 在一次调用中只构建最后一个 --product。两个目标共用编译缓存。
+    for product in ArchiveApp ecu-client; do
+      EX_C_USE_WEBRTC=1 swift build -c release --scratch-path .build/webrtc-release -j "${JOBS:-6}" \
+        --product "$product" \
+        -Xswiftc -file-prefix-map -Xswiftc "$PWD=Archive" \
+        -Xswiftc -debug-prefix-map -Xswiftc "$PWD=Archive"
+    done
   )
   SWIFT_BIN="app/.build/webrtc-release/release"
 else
@@ -57,7 +60,7 @@ if [[ "$WEBRTC_ON" == "1" ]]; then
   mkdir -p "$APP/Contents/Frameworks"
   /usr/bin/ditto "app/.tools/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework" "$APP/Contents/Frameworks/WebRTC.framework"
   for target in "$BIN/Ex C-use" "$BIN/ecu-client"; do
-    /usr/bin/otool -l "$target" | grep -q '@executable_path/../Frameworks' || \
+    /usr/bin/otool -l "$target" | grep -F '@executable_path/../Frameworks' >/dev/null || \
       /usr/bin/install_name_tool -add_rpath '@executable_path/../Frameworks' "$target"
   done
 fi
