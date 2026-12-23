@@ -472,7 +472,7 @@ def automatic_planner_cases(binary):
                 finish("done")
                 assert "drive press" not in prompts[-1]["messages"][0]["content"]
 
-                answers[:] = ['move 17 19\ndone "流式首动作"\n']
+                answers[:] = ['move 17 19\ndone "提前完成"\n', 'done "流式首动作"\n']
                 send(ws, "input.text.append", text="模型仍在输出时发起第一步")
                 action("background", "move 17 19", 16)
                 first_action_received.set()
@@ -751,7 +751,7 @@ def mcp_presence(binary):
             marker = root / f".ex-c-use/clients/codex.{proc.pid}.ready"
             try:
                 assert not marker.exists()
-                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.19-cpp20"}
+                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.20-cpp20"}
                 tools = call(2, "tools/list")["tools"]
                 assert len({tool["name"] for tool in tools if tool["name"].startswith("ex_c_use_")}) == 14
                 by_name = {tool["name"]: tool["inputSchema"] for tool in tools}

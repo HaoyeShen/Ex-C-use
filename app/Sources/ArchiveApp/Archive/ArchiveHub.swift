@@ -145,10 +145,13 @@ struct ArchiveHub: View {
     @ViewState private var modelDraft = ""
     @ViewState private var keyDraft = KeychainDraft()
     @ViewState private var liveKeyDraft = KeychainDraft()
+    @ViewState private var personalModelDraft = ""
+    @ViewState private var personalKeyDraft = KeychainDraft()
     @ViewState private var historyAnchor:String?
     @ViewState private var promptDrive = false
     @ViewState private var showNotice = false
     @ViewState private var historySearch=""
+    @ViewState private var onboardingPage = 0
     @StateObject private var perms = PermissionsModel()
     private let ticker = Timer.publish(every:3,on:.main,in:.common).autoconnect()
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -158,7 +161,7 @@ struct ArchiveHub: View {
         let matched = links.rows.filter(\.supportsModel).map(\.planner)
         let available=Self.manualProviders+BrainLaunch.providers.filter { $0.keyAccount == nil }
         let names = available.map(\.name).filter {
-            !["Codex API Key","Claude Code","DeepSeek Harness"].contains($0) || matched.contains($0) || state.provider == $0
+            !["Codex API Key","Claude Code","DeepSeek Harness","Gemini CLI"].contains($0) || matched.contains($0) || state.provider == $0
         }
         return ["MCP"] + names.filter { $0 != "MCP" }
     }
@@ -207,6 +210,7 @@ struct ArchiveHub: View {
         .animation(reduced ? nil : .easeOut(duration:0.12),value:links.note)
         .onAppear {
             modelDraft = state.model
+            personalModelDraft = state.personalModel
             if navigation.section == .connections || navigation.section == .model {
                 links.refresh(quiet: navigation.section != .connections || !links.rows.isEmpty)
             }
@@ -454,11 +458,23 @@ struct ArchiveHub: View {
             HubRow(name:"渐变屏幕边缘",symbol:"rectangle.inset.filled") {
                 Toggle("渐变屏幕边缘",isOn:$state.edgeGlow).labelsHidden()
             }
+            HubRow(name:"传输画质",symbol:"sparkles.tv") {
+                Picker("传输画质",selection:$state.captureQuality) {
+                    ForEach(CaptureQuality.allCases,id:\.self) { Text($0.titleCN).tag($0) }
+                }.labelsHidden().frame(width:140)
+                    .help("流畅/标准适合日常点击，延迟最低；高清/原画 4K 适合密集小字与精细排版，编码耗时更高。")
+            }
         }
         HubBlock(title:"操控") {
             HubRow(name:"游戏模式",symbol:"gamecontroller.fill") {
                 Toggle("游戏模式",isOn:$state.gameMode).labelsHidden()
                     .help("立即投递拖动，操作时加快画面刷新")
+            }
+            if state.supportsRealtimeVisual {
+                HubRow(name:"显示实时视觉控制",symbol:"video.badge.checkmark") {
+                    Toggle("显示实时视觉控制",isOn:$state.showRealtimeVisualOption).labelsHidden()
+                        .help("在控制台展示实时视觉控制开关与单应用提示，可随时关闭以免打扰")
+                }
             }
             HubRow(name:"允许前台控制",symbol:"keyboard") {
                 Toggle("允许前台控制",isOn:Binding(get:{ state.driveConsent },set:{ on in
@@ -471,6 +487,14 @@ struct ArchiveHub: View {
             }
             HubRow(name:"停止操作",symbol:"stop.circle") {
                 Text("Esc × 2").font(.system(size:14,weight:.semibold,design:.rounded)).foregroundStyle(accent)
+            }
+            if !preview && !needsStart {
+                HubRow(name:"新手引导",symbol:"sparkles.rectangle.stack") {
+                    Button("打开引导") {
+                        done()
+                        state.runOnboarding()
+                    }.buttonStyle(SkyButton())
+                }
             }
         }
         HubBlock(title:"快捷键") {
@@ -521,6 +545,40 @@ struct ArchiveHub: View {
             HubBlock(title:"客户端") {
                 HubRow(name:"从客户端发起桌面操作") {
                     Button("接入中心") { navigation.show(.connections) }.buttonStyle(SkyButton())
+                }
+            }
+            let personalOptions = [""] + choices.filter { $0 != "MCP" && $0 != "Demo" }
+            HubBlock(title:"并行自备 API（MCP 运行时仍可发任务）") {
+                HubRow(name:"自备来源",symbol:"sparkles") {
+                    Picker("自备来源",selection:Binding(get:{ state.personalProvider },set:{ next in
+                        state.personalProvider = next
+                        state.personalModel = next.isEmpty ? "" : ModelChoice.preselectedModel(provider: next)
+                        personalModelDraft = state.personalModel
+                        personalKeyDraft = KeychainDraft()
+                        if !preview { state.brainSettingsChanged() }
+                    })) {
+                        ForEach(personalOptions,id:\.self) { opt in
+                            Text(opt.isEmpty ? "不启用" : providerTitle(opt)).tag(opt)
+                        }
+                    }.labelsHidden().frame(width:168)
+                }
+                if !state.personalProvider.isEmpty {
+                    HubRow(name:"自备模型") {
+                        TextField("模型名称",text:$personalModelDraft).textFieldStyle(.roundedBorder)
+                            .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
+                        Button("保存") {
+                            state.personalModel = personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
+                            if !preview { state.brainSettingsChanged() }
+                            links.message("已保存自备模型")
+                        }.buttonStyle(SkyButton()).disabled(preview || personalModelDraft == state.personalModel || personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                    if let pAccount = BrainLaunch.provider(named: state.personalProvider).keyAccount {
+                        HubRow(name:"自备密钥",symbol:"key") {
+                            keyEditor(pAccount, draft: $personalKeyDraft) {
+                                state.keySaved(account: pAccount)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -602,54 +660,212 @@ struct ArchiveHub: View {
         }
     }
 
+    private let guideTitles = ["共享权限", "模式画质", "接入模型", "急停启航"]
+
     private var access:some View {
-        VStack(alignment:.leading,spacing:13) {
+        VStack(alignment:.leading,spacing:12) {
+            if kind == "onboarding" {
+                onboardingStepper
+            }
             scroll {
-                HubBlock(title:"共享范围") {
-                    HubRow(name:"画面",symbol:"rectangle.on.rectangle") {
-                        Picker("共享范围",selection:$state.captureMode) {
-                            Text("一个应用").tag(CaptureMode.app)
-                            Text("整个屏幕").tag(CaptureMode.screen)
-                        }.pickerStyle(.segmented).frame(width:166).labelsHidden()
-                    }
-                    if state.captureMode == .app {
-                        HubRow(name:"指定应用",symbol:"app") {
-                            Picker("指定应用", selection:$state.privateApp) {
-                                Text("选择正在运行的应用").tag("")
-                                if let selected=state.sharedApp,!applications.contains(selected) {
-                                    Text(selected).tag(selected)
-                                }
-                                ForEach(applications,id:\.self) {Text($0).tag($0)}
-                            }.labelsHidden().frame(width:166)
-                        }
-                    }
-                    HubRow(name:"操作来源",symbol:"cpu") {
-                        Button(providerTitle(state.provider)) { navigation.show(.model) }.buttonStyle(SkyButton())
-                    }
-                }.disabled(preview)
-                HubBlock(title:"系统权限") {
-                    grant("屏幕录制",icon:"rectangle.dashed",pane:"Privacy_ScreenCapture",ok:perms.screen)
-                    grant("辅助功能",icon:"cursorarrow.click",pane:"Privacy_Accessibility",ok:perms.accessibility)
-                    if !needsStart {
-                        grant("输入监控",icon:"keyboard",pane:"Privacy_ListenEvent",ok:CGPreflightListenEventAccess())
-                        grant("麦克风",icon:"mic",pane:"Privacy_Microphone",ok:AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)
-                    }
+                if kind == "onboarding" {
+                    onboardingStepContent
+                } else {
+                    accessContent
                 }
             }
             if needsStart {
-                HStack {
-                    Text("连按两次 Esc 可停止").font(.system(size:13,weight:.medium))
-                    Spacer()
-                    Button("同意并连接") {
-                        if kind == "onboarding" {
-                            state.onboarded=true
-                            state.onboardingResumeStep=nil
+                if kind == "onboarding" {
+                    onboardingFooter
+                } else {
+                    HStack {
+                        Text("连按两次 Esc 可停止").font(.system(size:13,weight:.medium))
+                        Spacer()
+                        Button("同意并连接") {
+                            finishOnboarding()
+                        }.buttonStyle(SkyButton(main:true,width:122))
+                            .disabled(preview || (state.captureMode == .app && state.sharedApp == nil))
+                    }.padding(.top,2)
+                }
+            }
+        }
+    }
+
+    private func finishOnboarding() {
+        if kind == "onboarding" {
+            state.onboarded = true
+            state.onboardingResumeStep = nil
+        }
+        state.acceptDisclosure()
+        done()
+    }
+
+    private var onboardingStepper: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<guideTitles.count, id: \.self) { idx in
+                let active = onboardingPage == idx
+                let passed = onboardingPage > idx
+                Button {
+                    onboardingPage = idx
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("\(idx + 1)")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .frame(width: 16, height: 16)
+                            .background(active ? .white.opacity(0.25) : (passed ? accent : paint(0xD8E7F5)), in: Circle())
+                            .foregroundStyle(active || passed ? .white : accent)
+                        Text(guideTitles[idx])
+                            .font(.system(size: 11.5, weight: active ? .bold : .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(active ? .white : ink)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                    .background(active ? accent : paint(0xEFF6FC), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var onboardingStepContent: some View {
+        switch onboardingPage {
+        case 0:
+            VStack(alignment: .leading, spacing: 12) {
+                HubBlock(title: "第一步：设定共享边界与权限") {
+                    Text("建议先选择「一个应用」，系统只采集该应用画面并对密码框自动打码，其余窗口完全隔离。")
+                        .font(.system(size: 13)).foregroundStyle(secondary).padding(.vertical, 4)
+                }
+                accessContent
+            }
+        case 1:
+            VStack(alignment: .leading, spacing: 12) {
+                HubBlock(title: "第二步：了解操控模式") {
+                    guideRow(icon: "cursorarrow.and.square.on.square.dashed", title: "后台（默认）",
+                             detail: "使用独立虚拟指针，不抢夺你的真实鼠标，可边看边做别的事。")
+                    guideRow(icon: "arrow.triangle.2.circlepath", title: "自动 / 前台",
+                             detail: "游戏输入、全局快捷键等场景可切入前台，操作完成即自动回后台。")
+                    guideRow(icon: "hand.tap", title: "多键按住与并发点击",
+                             detail: "支持同批多点点击、并发点击多个控件，及 W+Shift 等多键同时按住。")
+                }
+                HubBlock(title: "画面与安全确认") {
+                    HubRow(name: "传输画质", symbol: "sparkles.tv") {
+                        Picker("传输画质", selection: $state.captureQuality) {
+                            ForEach(CaptureQuality.allCases, id: \.self) { Text($0.titleCN).tag($0) }
+                        }.labelsHidden().frame(width: 140)
+                    }
+                    HubRow(name: "操作前确认", symbol: "checkmark.shield") {
+                        Toggle("操作前确认", isOn: $state.confirmRisky).labelsHidden()
+                    }
+                }
+            }
+        case 2:
+            VStack(alignment: .leading, spacing: 12) {
+                HubBlock(title: "第三步：接入客户端或使用自备 API") {
+                    guideRow(icon: "point.3.connected.trianglepath.dotted", title: "MCP 客户端接入",
+                             detail: "自动识别 Codex、Claude Code、Gemini CLI、Antigravity、VS Code 等并一键写入配置。")
+                    guideRow(icon: "sparkles", title: "自备 API 并行使用",
+                             detail: "即使正在通过 MCP 协同操作，也能随时用个人 API 在控制台直接下达任务。")
+                }
+                HubBlock(title: "快捷前往") {
+                    HubRow(name: "客户端一键接入", symbol: "link") {
+                        Button("去接入中心") { navigation.show(.connections) }.buttonStyle(SkyButton())
+                    }
+                    HubRow(name: "配置个人 API 与模型", symbol: "cpu") {
+                        Button("去任务模型") { navigation.show(.model) }.buttonStyle(SkyButton())
+                    }
+                }
+            }
+        default:
+            VStack(alignment: .leading, spacing: 12) {
+                HubBlock(title: "第四步：随时接管与安全急停") {
+                    guideRow(icon: "stop.circle", title: "连按两次 Esc 立即急停",
+                             detail: "任何模式下双击 Esc 均会立刻中断所有输入并松开全部按键。")
+                    guideRow(icon: "cursorarrow.motionlines", title: "人类接管优先",
+                             detail: "在前台模式或演示时移动鼠标，控制权会立即交还给你。")
+                    guideRow(icon: "questionmark.circle", title: "随时重看引导",
+                             detail: "日后可在菜单栏右键或「操作体验 → 新手引导」再次打开本向导。")
+                }
+                HubBlock(title: "当前准备状态") {
+                    HubRow(name: "共享方式", symbol: "rectangle.on.rectangle") {
+                        Text(state.captureMode == .app ? (state.sharedApp ?? "待指定应用") : "整个屏幕")
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+                    }
+                    HubRow(name: "主控模式", symbol: "slider.horizontal.3") {
+                        Text(providerTitle(state.provider))
+                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(accent)
+                    }
+                }
+            }
+        }
+    }
+
+    private func guideRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(accent).frame(width: 20).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(ink)
+                Text(detail).font(.system(size: 12)).foregroundStyle(secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.vertical, 4)
+    }
+
+    private var onboardingFooter: some View {
+        let missingApp = state.captureMode == .app && state.sharedApp == nil
+        return HStack(spacing: 8) {
+            if onboardingPage > 0 {
+                Button("上一步") { onboardingPage -= 1 }.buttonStyle(SkyButton())
+            } else {
+                Text("Esc × 2 急停").font(.system(size: 12.5, weight: .medium)).foregroundStyle(secondary)
+            }
+            Spacer()
+            if onboardingPage < guideTitles.count - 1 {
+                Button("直接完成") { finishOnboarding() }
+                    .buttonStyle(SkyButton())
+                    .disabled(preview || missingApp)
+                Button("下一步") { onboardingPage += 1 }
+                    .buttonStyle(SkyButton(main: true, width: 78))
+            } else {
+                Button("同意并开始使用") { finishOnboarding() }
+                    .buttonStyle(SkyButton(main: true, width: 132))
+                    .disabled(preview || missingApp)
+            }
+        }.padding(.top, 2)
+    }
+
+    @ViewBuilder
+    private var accessContent: some View {
+        HubBlock(title:"共享范围") {
+            HubRow(name:"画面",symbol:"rectangle.on.rectangle") {
+                Picker("共享范围",selection:$state.captureMode) {
+                    Text("一个应用").tag(CaptureMode.app)
+                    Text("整个屏幕").tag(CaptureMode.screen)
+                }.pickerStyle(.segmented).frame(width:166).labelsHidden()
+            }
+            if state.captureMode == .app {
+                HubRow(name:"指定应用",symbol:"app") {
+                    Picker("指定应用", selection:$state.privateApp) {
+                        Text("选择正在运行的应用").tag("")
+                        if let selected=state.sharedApp,!applications.contains(selected) {
+                            Text(selected).tag(selected)
                         }
-                        state.acceptDisclosure()
-                        done()
-                    }.buttonStyle(SkyButton(main:true,width:122))
-                        .disabled(preview || (state.captureMode == .app && state.sharedApp == nil))
-                }.padding(.top,2)
+                        ForEach(applications,id:\.self) {Text($0).tag($0)}
+                    }.labelsHidden().frame(width:166)
+                }
+            }
+            HubRow(name:"操作来源",symbol:"cpu") {
+                Button(providerTitle(state.provider)) { navigation.show(.model) }.buttonStyle(SkyButton())
+            }
+        }.disabled(preview)
+        HubBlock(title:"系统权限") {
+            grant("屏幕录制",icon:"rectangle.dashed",pane:"Privacy_ScreenCapture",ok:perms.screen)
+            grant("辅助功能",icon:"cursorarrow.click",pane:"Privacy_Accessibility",ok:perms.accessibility)
+            if !needsStart {
+                grant("输入监控",icon:"keyboard",pane:"Privacy_ListenEvent",ok:CGPreflightListenEventAccess())
+                grant("麦克风",icon:"mic",pane:"Privacy_Microphone",ok:AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)
             }
         }
     }

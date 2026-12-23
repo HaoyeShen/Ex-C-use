@@ -82,16 +82,22 @@ final class ScreenVideoRenderer {
     static let height = 664
     static let sequenceBandHeight = 16
 
+    let width: Int
+    let height: Int
     private let pool: CVPixelBufferPool
     private let limit = [kCVPixelBufferPoolAllocationThresholdKey: 4] as CFDictionary
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-    private let canvas = CGRect(x: 0, y: 0, width: width, height: height)
+    private let canvas: CGRect
 
-    init?() {
+    init?(width: Int = ScreenVideoRenderer.width, height: Int = ScreenVideoRenderer.height) {
+        guard width >= 1024, height >= 664, width % 2 == 0, height % 2 == 0 else { return nil }
+        self.width = width
+        self.height = height
+        self.canvas = CGRect(x: 0, y: 0, width: width, height: height)
         var pool: CVPixelBufferPool?
         let attributes: [CFString: Any] = [
-            kCVPixelBufferWidthKey: Self.width,
-            kCVPixelBufferHeightKey: Self.height,
+            kCVPixelBufferWidthKey: width,
+            kCVPixelBufferHeightKey: height,
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
         ]
@@ -125,12 +131,12 @@ final class ScreenVideoRenderer {
         context.render(canvasImage, to: output, bounds: canvas, colorSpace: colorSpace)
         // Paint the sequence outside the window image. It travels through H.264,
         // so metadata for a frame the decoder dropped cannot identify new pixels.
-        if markSequence && !Self.writeSequence(UInt32(sequence), to: output) { return nil }
+        if markSequence && !Self.writeSequence(UInt32(sequence), to: output, height: height) { return nil }
         return ScreenVideoFrame(pixels: output, sequence: sequence, jpegSequence: jpegSequence, capturedAt: capturedAt,
                                 content: CGRect(x: padX, y: padY, width: bounds.width, height: bounds.height), mapping: mapping)
     }
 
-    private static func writeSequence(_ sequence: UInt32, to output: CVPixelBuffer) -> Bool {
+    private static func writeSequence(_ sequence: UInt32, to output: CVPixelBuffer, height: Int) -> Bool {
         guard CVPixelBufferLockBaseAddress(output, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(output, []) }
         guard let base = CVPixelBufferGetBaseAddress(output) else { return false }

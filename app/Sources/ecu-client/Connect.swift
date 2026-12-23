@@ -27,6 +27,12 @@ enum Connect {
         if capture == .app && args.app == nil { fail("--capture app needs --target-app NAME") }
         cfg.captureMode = capture
         if let c = args.options["confirmations"] { cfg.confirmations = (c != "off") }
+        if let q = args.options["quality"] {
+            guard let quality = CaptureQuality(rawValue: q) else {
+                fail("--quality takes smooth, balanced, hd or ultra")
+            }
+            cfg.capture.apply(quality)
+        }
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.capture.gameMode = (args.options["game-mode"] ?? args.options["quick-response"]) != "off"

@@ -3,6 +3,7 @@
 #include "ecu_http.hpp"
 #include "ecu_notes.hpp"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
@@ -12,7 +13,10 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <mutex>
 #include <sstream>
+#include <unordered_map>
 
 namespace ecu::planner {
 namespace {
@@ -73,19 +77,51 @@ std::string extract_http_error(long status, const std::string& body) {
 
 std::string find_cli_binary(const std::string& vendor) {
     const std::string home = getenv_str("HOME");
+    const std::string cache_key = home + "|" + vendor;
+    static std::mutex cache_mu;
+    static std::unordered_map<std::string, std::string> cache;
+    {
+        std::lock_guard<std::mutex> lock(cache_mu);
+        if (auto it = cache.find(cache_key); it != cache.end()) {
+            if (!it->second.empty() && ::access(it->second.c_str(), X_OK) == 0) {
+                return it->second;
+            }
+        }
+    }
+
     std::vector<std::string> candidates;
+    auto push_bin_dirs = [&](const std::string& name) {
+        candidates.push_back(home + "/.local/bin/" + name);
+        candidates.push_back("/opt/homebrew/bin/" + name);
+        candidates.push_back("/usr/local/bin/" + name);
+        candidates.push_back(home + "/.npm-global/bin/" + name);
+        candidates.push_back(home + "/.bun/bin/" + name);
+        candidates.push_back(home + "/.volta/bin/" + name);
+        std::error_code ec;
+        for (const auto& node : std::filesystem::directory_iterator(home + "/.nvm/versions/node", ec)) {
+            candidates.push_back((node.path() / "bin" / name).string());
+        }
+    };
+
     if (vendor == "claude-code") {
-        candidates = {home + "/.local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude"};
+        candidates.push_back(home + "/.claude/local/claude");
+        push_bin_dirs("claude");
     } else if (vendor == "dsh") {
-        candidates = {"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh",
-                      home + "/.local/bin/dsh", "/opt/homebrew/bin/dsh"};
+        candidates.push_back("/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh");
+        push_bin_dirs("dsh");
+    } else if (vendor == "gemini-cli") {
+        push_bin_dirs("gemini");
     } else {
-        candidates = {"/Applications/Codex.app/Contents/Resources/codex",
-                      "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-                      home + "/.local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex"};
+        candidates.push_back("/Applications/Codex.app/Contents/Resources/codex");
+        candidates.push_back("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex");
+        push_bin_dirs("codex");
     }
     for (const auto& c : candidates) {
-        if (::access(c.c_str(), X_OK) == 0) return c;
+        if (::access(c.c_str(), X_OK) == 0) {
+            std::lock_guard<std::mutex> lock(cache_mu);
+            cache[cache_key] = c;
+            return c;
+        }
     }
     return {};
 }
@@ -109,13 +145,32 @@ std::string run_cli_harness(const ProviderSpec& provider,
         return "启动 CLI 子进程失败";
     }
     if (pid == 0) {
+        int devnull = ::open("/dev/null", O_RDONLY);
+        if (devnull >= 0) {
+            ::dup2(devnull, STDIN_FILENO);
+            ::close(devnull);
+        }
         ::close(pipefd[0]);
         ::dup2(pipefd[1], STDOUT_FILENO);
         ::dup2(pipefd[1], STDERR_FILENO);
         ::close(pipefd[1]);
         if (provider.vendor == "claude-code") {
-            const char* argv[] = {bin.c_str(), "-p", prompt_text.c_str(), "--output-format", "text", nullptr};
+            const char* argv[] = {
+                bin.c_str(), "-p", prompt_text.c_str(), "--output-format", "text",
+                "--no-session-persistence", "--tools", "", nullptr
+            };
             ::execv(bin.c_str(), const_cast<char* const*>(argv));
+        } else if (provider.vendor == "gemini-cli") {
+            if (!provider.model.empty() && provider.model != "default") {
+                const char* argv[] = {
+                    bin.c_str(), "-m", provider.model.c_str(), "-p", prompt_text.c_str(),
+                    "--output-format", "text", nullptr
+                };
+                ::execv(bin.c_str(), const_cast<char* const*>(argv));
+            } else {
+                const char* argv[] = {bin.c_str(), "-p", prompt_text.c_str(), "--output-format", "text", nullptr};
+                ::execv(bin.c_str(), const_cast<char* const*>(argv));
+            }
         } else {
             const char* argv[] = {bin.c_str(), "exec", prompt_text.c_str(), nullptr};
             ::execv(bin.c_str(), const_cast<char* const*>(argv));
@@ -306,10 +361,26 @@ std::string stream_turn(TaskStream& stream, const ProviderSpec& provider,
         return {};
     }
 
-    // 2. CLI harness providers (Codex / Codex API Key / Claude Code / DeepSeek Harness)
+    // 2. CLI harness providers (Codex / Codex API Key / Claude Code / DeepSeek Harness / Gemini CLI)
     if (provider.is_cli_harness()) {
         std::ostringstream p;
-        p << system_prompt << "\n历史上下文：" << ecu::json::dump(messages) << "\n请输出下一步单行指令：";
+        p << system_prompt << "\n当前画面：" << frame.width << "x" << frame.height
+          << " seq=" << frame.seq << "\n近期轮次：\n";
+        if (messages.is_array()) {
+            const auto& arr = messages.as_array();
+            // Always preserve initial user task plus the latest 6 compact turns to minimize subprocess token/serialization overhead.
+            size_t start_idx = arr.size() > 7 ? (arr.size() - 6) : 0;
+            if (start_idx > 0 && !arr.empty() && arr[0].is_object()) {
+                p << "[目标] " << (arr[0].get("content") ? arr[0].get("content")->as_string_or("") : "") << "\n";
+            }
+            for (size_t i = start_idx; i < arr.size(); ++i) {
+                if (!arr[i].is_object()) continue;
+                const std::string role = arr[i].get("role") ? arr[i].get("role")->as_string_or("user") : "user";
+                const std::string content = arr[i].get("content") ? arr[i].get("content")->as_string_or("") : "";
+                p << "[" << role << "] " << content << "\n";
+            }
+        }
+        p << "请只输出下一步单行指令：";
         return run_cli_harness(provider, p.str(), on_line, cancelled, full_text_out);
     }
 
@@ -716,6 +787,7 @@ TaskResult run_task_loop(const TaskRequest& req,
         bool interrupted = false;
         std::string considered;
         std::string finish_text;
+        std::string failure_detail;
         std::vector<std::string> turn_feedback;
         const auto stale = [&] { return host.frame_current && !host.frame_current(); };
 
@@ -779,23 +851,26 @@ TaskResult run_task_loop(const TaskRequest& req,
                 }
                 if (host.execute_line) {
                     auto result = host.execute_line(line, route);
-                    if (result.state == ActionReply::State::interrupted ||
-                        (!automatic && result.state != ActionReply::State::executed)) {
+                    if (result.state == ActionReply::State::interrupted) {
                         interrupted = true;
+                        failure_detail = result.feedback;
+                        return false;
+                    }
+                    if (result.state == ActionReply::State::refused) {
+                        reconsider = true;
+                        failure_detail = result.feedback;
+                        turn_feedback.push_back((automatic ? (route == "drive" ? "前台 · " : "后台 · ") : "") + result.feedback);
                         return false;
                     }
                     if (result.state == ActionReply::State::executed && req.mode != "guide" &&
                         req.mode != "dry-run" && pcmd.verb != "wait") sent_input = true;
                     if (automatic) {
                         result.feedback = (route == "drive" ? "前台 · " : "后台 · ") + result.feedback;
-                        if (result.state == ActionReply::State::refused) {
-                            reconsider = true;
-                            turn_feedback.push_back(result.feedback);
-                            return false;
-                        }
                         consecutive_refusals = 0;
                         if (!result.changed) result.feedback += " [尚无新画面]";
                         else if (*result.changed) result.feedback += " [画面已变化]";
+                    } else {
+                        consecutive_refusals = 0;
                     }
                     if (result.changed && !*result.changed) result.feedback += " [画面未变化]";
                     turn_feedback.push_back(result.feedback);
@@ -822,9 +897,15 @@ TaskResult run_task_loop(const TaskRequest& req,
         }
         if (interrupted || (reconsider && ++consecutive_refusals >= 2)) {
             res.status = "stopped";
-            res.summary = interrupted
-                ? "操作被中断或未确认执行结果，已暂停。请核对当前画面后再继续。"
-                : "连续两次未能执行操作，已暂停。请检查输入模式和共享范围。";
+            if (interrupted) {
+                res.summary = failure_detail.empty() || failure_detail == "unknown" || failure_detail == "failed"
+                    ? "操作被中断或未确认执行结果，已暂停。请核对当前画面后再继续。"
+                    : "操作被中断或未确认执行结果（" + failure_detail + "），已暂停。请核对当前画面后再继续。";
+            } else {
+                res.summary = failure_detail.empty()
+                    ? "连续两次未能执行操作，已暂停。请检查输入模式和共享范围。"
+                    : "连续两次未能执行操作（" + failure_detail + "），已暂停。请检查输入模式和共享范围。";
+            }
             return res;
         }
         if (!stream_err.empty()) {

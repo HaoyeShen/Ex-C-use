@@ -418,13 +418,16 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
     public var replay: Bool?
     public var routine_only: Bool? = nil
+    /// Explicit built-in provider spec used when executing concurrently alongside MCP.
+    public var provider: String? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil, provider: String? = nil) {
         self.text = text
         self.replay = replay
         self.spoken = spoken
+        self.provider = provider
     }
 }
 
@@ -796,7 +799,7 @@ public enum ArchiveProfile {
 }
 
 public enum ExCUse {
-    public static let version = "1.3.19"
+    public static let version = "1.3.20"
     public static let clientName = "Ex C-use.app/\(version)"
     /// Value put in kCGEventSourceUserData on every event Ex C-use posts, so the
     /// listen-only tap can tell agent input from user input.

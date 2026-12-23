@@ -1006,27 +1006,42 @@ public final class Executor {
     /// typed keys at the element's centre when AX focus or press fails;
     /// refuse with `ax_focus_failed` instead, so the brain checks the line
     /// the normal way before it is sent again.
-    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
-                               axOnly: Bool = false, nativeScope: NativeWindowScope? = nil,
-                               nativeAllowed: (() -> Bool)? = nil) -> ExecOutcome {
-        injected.begin()
-        defer { injected.end() }
-        let selection = selectedAll
-        selectedAll = nil
-        func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
-            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
+    private struct ValidatedElement {
+        let pid: pid_t
+        let now: ElementSnapshot
+        let center: CGPoint?
+    }
+
+    private enum ValidationResult {
+        case success(ValidatedElement)
+        case failure(ExecOutcome)
+    }
+
+    private func validateElement(_ node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
+                                 nativeScope: NativeWindowScope? = nil,
+                                 nativeAllowed: (() -> Bool)? = nil,
+                                 revalidatedWindows: inout [UInt32: NativeWindowScope]) -> ValidationResult {
+        func fail(_ why: String, _ detail: String? = nil) -> ValidationResult {
+            .failure(ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:]))
         }
-        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
         let pid: pid_t
         if let scope = nativeScope {
             guard mapping == scope.mapping else { return fail("stale_target", "display changed") }
             if scope.privateMode {
                 guard boundTarget() == scope.identity else { return fail("off_target_element") }
             }
-            guard let current = NativeWindows.revalidate(scope, privateMode: scope.privateMode,
-                                                          bound: scope.privateMode ? boundTarget() : nil),
-                  let center = expected.center,
-                  current.visible.contains(where: { $0.contains(CGPoint(x:center.x,y:center.y)) }),
+            let current: NativeWindowScope?
+            if let cached = revalidatedWindows[scope.info.id] {
+                current = cached
+            } else if let revalidated = NativeWindows.revalidate(scope, privateMode: scope.privateMode,
+                                                                 bound: scope.privateMode ? boundTarget() : nil) {
+                revalidatedWindows[scope.info.id] = revalidated
+                current = revalidated
+            } else {
+                current = nil
+            }
+            guard let current, let center = expected.center,
+                  current.visible.contains(where: { $0.contains(CGPoint(x: center.x, y: center.y)) }),
                   AXSearch.belongs(node, to: current.frame) else {
                 return fail("stale_target", "window changed or is no longer visible")
             }
@@ -1046,7 +1061,86 @@ public final class Executor {
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         guard nativeAllowed?() != false else { return fail("stale_target", "capture changed") }
-        let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
+        return .success(ValidatedElement(pid: pid, now: now, center: now.center.map { CGPoint(x: $0.x, y: $0.y) }))
+    }
+
+    /// Execute multiple independent `press #N` actions concurrently via Accessibility (`AXPress`)
+    /// after validating window scope, element state, and capture safety once per unique window.
+    public func executeConcurrentPress(_ items: [(node: AXNode, expected: ElementSnapshot, nativeScope: NativeWindowScope?)],
+                                       mapping: Mapping?, nativeAllowed: @escaping () -> Bool) -> [ExecOutcome] {
+        guard !items.isEmpty else { return [] }
+        selectedAll = nil
+        if mode == .guide { return items.map { _ in ExecOutcome(ok: false, error: Self.guideRefusal, via: "none") } }
+        injected.begin()
+        defer { injected.end() }
+
+        var windowCache: [UInt32: NativeWindowScope] = [:]
+        var outcomes: [ExecOutcome?] = Array(repeating: nil, count: items.count)
+        var ready: [(index: Int, node: AXNode, center: CGPoint?, pid: pid_t)] = []
+
+        for (idx, item) in items.enumerated() {
+            switch validateElement(item.node, expected: item.expected, mapping: mapping,
+                                   nativeScope: item.nativeScope, nativeAllowed: nativeAllowed,
+                                   revalidatedWindows: &windowCache) {
+            case .failure(let err):
+                outcomes[idx] = err
+            case .success(let valid):
+                if !valid.now.enabled {
+                    outcomes[idx] = ExecOutcome(ok: false, error: "element_disabled", via: "none")
+                } else if item.node.isSecure || item.node.isText || !item.node.actions.contains(kAXPressAction) {
+                    outcomes[idx] = Self.axFocusFailed
+                } else if !held.isEmpty && lastPID != valid.pid {
+                    releaseAll()
+                    outcomes[idx] = ExecOutcome(ok: false, error: "target_changed", via: "none")
+                } else if mode == .dryRun {
+                    outcomes[idx] = ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(),
+                                                observed: item.node.summary, cursor: valid.center)
+                } else {
+                    lastPID = valid.pid
+                    ready.append((idx, item.node, valid.center, valid.pid))
+                }
+            }
+        }
+
+        if !ready.isEmpty {
+            let slotLock = NSLock()
+            DispatchQueue.concurrentPerform(iterations: ready.count) { pos in
+                let target = ready[pos]
+                guard nativeAllowed() else {
+                    let aborted = ExecOutcome(ok: false, error: "stale_target", via: "none",
+                                              observed: ["detail": "capture changed"])
+                    slotLock.withLock { outcomes[target.index] = aborted }
+                    return
+                }
+                let result = self.pressOnce(target.node, cursor: target.center, planned: [])
+                    ?? Self.axFocusFailed
+                slotLock.withLock { outcomes[target.index] = result }
+            }
+        }
+        return outcomes.map { $0 ?? ExecOutcome(ok: false, error: "concurrent_press_incomplete", via: "none") }
+    }
+
+    public func executeElement(_ cmd: Command, node: AXNode, expected: ElementSnapshot, mapping: Mapping?,
+                               axOnly: Bool = false, nativeScope: NativeWindowScope? = nil,
+                               nativeAllowed: (() -> Bool)? = nil) -> ExecOutcome {
+        injected.begin()
+        defer { injected.end() }
+        let selection = selectedAll
+        selectedAll = nil
+        func fail(_ why: String, _ detail: String? = nil) -> ExecOutcome {
+            ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
+        }
+        if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
+        var windowCache: [UInt32: NativeWindowScope] = [:]
+        let valid: ValidatedElement
+        switch validateElement(node, expected: expected, mapping: mapping, nativeScope: nativeScope,
+                               nativeAllowed: nativeAllowed, revalidatedWindows: &windowCache) {
+        case .failure(let err): return err
+        case .success(let v): valid = v
+        }
+        let pid = valid.pid
+        let now = valid.now
+        let center = valid.center
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
             var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: node.summary, cursor: center)

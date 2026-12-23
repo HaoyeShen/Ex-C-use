@@ -358,6 +358,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let preview = NSMenuItem(title:"预览点击特效…",action:#selector(previewCursor),keyEquivalent:"")
         preview.target = self
         m.addItem(preview)
+        let onboarding = NSMenuItem(title: "新手上手引导…", action: #selector(openOnboardingWindow), keyEquivalent: "")
+        onboarding.target = self
+        m.addItem(onboarding)
         m.addItem(.separator())
         let settings = NSMenuItem(title: "接入与设置…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
@@ -367,6 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc func openSettingsWindow() { show("settings") }
+    @objc func openOnboardingWindow() { rerunOnboarding() }
 
     @objc func previewCursor() {
         if let preview = windows["archive-preview"] { preview.makeKeyAndOrderFront(nil) }

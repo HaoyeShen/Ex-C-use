@@ -297,12 +297,29 @@ void test_planner_sse_backends() {
         assert((routed == std::vector<std::string>{"drive:press cmd+space", "background:type \"drive field\"", "background:move 5 8"}));
         outcome = Reply::State::interrupted;
         routed.clear();
-        assert(ecu::planner::run_task_loop(auto_req, auto_host, cancel).status == "stopped");
+        const auto halted = ecu::planner::run_task_loop(auto_req, auto_host, cancel);
+        assert(halted.status == "stopped" && halted.summary.find("反馈") != std::string::npos);
         assert(routed.size() == 1);
         outcome = Reply::State::refused;
         routed.clear();
         const auto rejected = ecu::planner::run_task_loop(auto_req, auto_host, cancel);
         assert(rejected.status == "stopped" && rejected.turns == 2 && routed.size() == 2);
+        assert(rejected.summary.find("反馈") != std::string::npos);
+
+        // Single safe pre-delivery refusal followed by recovery succeeds without halting.
+        routed.clear();
+        int recover_calls = 0;
+        auto recover_host = auto_host;
+        recover_host.execute_line = [&](const std::string& line, const std::string& mode) {
+            routed.push_back(mode + ":" + line);
+            if (++recover_calls == 1) {
+                return Reply{Reply::State::refused, "stale_target: expected frame 1", false};
+            }
+            return Reply{Reply::State::executed, "已执行", true};
+        };
+        const auto recovered = ecu::planner::run_task_loop(auto_req, recover_host, cancel);
+        assert(recovered.status == "done" && recovered.turns == 3);
+        assert(routed.size() == 4);
     }
 
     // Anthropic SSE single turn
@@ -375,6 +392,38 @@ void test_planner_sse_backends() {
             cancel, nullptr);
         assert(err.empty());
         assert(!lines_strict.empty() && lines_strict[0] == "done \"strict ok\"");
+    }
+
+    // Gemini CLI harness resolution and offline mock execution
+    {
+        auto gem_cli = ecu::planner::resolve_provider("gemini-cli:gemini-2.5-pro");
+        assert(gem_cli.is_cli_harness());
+        assert(gem_cli.vendor == "gemini-cli" && gem_cli.model == "gemini-2.5-pro");
+
+        namespace fs = std::filesystem;
+        const std::string prev_home = std::getenv("HOME") ? std::getenv("HOME") : "";
+        char thome[] = "/private/tmp/ecu-gem-cli.XXXXXX";
+        assert(::mkdtemp(thome) != nullptr);
+        fs::create_directories(fs::path(thome) / ".local/bin");
+        const fs::path fake_gem = fs::path(thome) / ".local/bin/gemini";
+        {
+            FILE* f = std::fopen(fake_gem.c_str(), "w");
+            assert(f != nullptr);
+            std::fputs("#!/bin/sh\necho 'done \"gemini-cli ok\"'\n", f);
+            std::fclose(f);
+            fs::permissions(fake_gem, fs::perms::owner_all);
+        }
+        ::setenv("HOME", thome, 1);
+        std::vector<std::string> cli_lines;
+        std::string cli_err = ecu::planner::stream_model_turn(
+            gem_cli, "sys", msgs, snap,
+            [&](const std::string& l) { cli_lines.push_back(l); return true; },
+            cancel, nullptr);
+        if (!prev_home.empty()) ::setenv("HOME", prev_home.c_str(), 1);
+        std::error_code ec;
+        fs::remove_all(thome, ec);
+        assert(cli_err.empty());
+        assert(!cli_lines.empty() && cli_lines[0] == "done \"gemini-cli ok\"");
     }
 }
 

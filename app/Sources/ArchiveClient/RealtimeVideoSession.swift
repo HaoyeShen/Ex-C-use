@@ -97,7 +97,8 @@ final class RealtimeVideoSession: @unchecked Sendable {
     private var channelReady = false
     private static let defaultRate = 2_719_000
     private static let minRate = 900_000
-    private var rate = defaultRate
+    private let maxRate: Int
+    private var rate: Int
     private var measuredBandwidth: Double?
     private var lastStats = -Double.infinity
     private var toldProviderVideoIsLive = false
@@ -119,6 +120,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
     }
 
     init?(epoch: String, receiver: RealtimeVideoReceiver, clock: SessionClock, allowControl: Bool,
+          maxBitrate: Int = RealtimeVideoSession.defaultRate,
           referenceMaxAge: Double = 15.0, protocols: [AnyClass]? = nil,
           onDiagnostic: ((String) -> Void)? = nil, onEvent: @escaping (Event) -> Void) {
         let config = URLSessionConfiguration.ephemeral
@@ -139,6 +141,8 @@ final class RealtimeVideoSession: @unchecked Sendable {
                                    label: local ? "ecu-control" : "oai-events") else { return nil }
         self.epoch = epoch
         self.receiver = receiver
+        self.maxRate = max(Self.minRate, maxBitrate)
+        self.rate = self.maxRate
         self.referenceMaxAge = max(0.05, referenceMaxAge)
         self.peer = peer
         self.clock = clock
@@ -242,7 +246,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
     }
 
     private func readyEvent() {
-        peer.setBitrateLimit(Int32(Self.defaultRate))
+        peer.setBitrateLimit(Int32(maxRate))
         if local && !allowControl && !send(["type": "ready", "session_epoch": epoch, "control": false]) {
             stop(.transport)
             return
@@ -266,7 +270,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
             }
         }
         if now - lastRateChange >= 0.5 {
-            let next = Self.bitrateCap(buffered: buffered, estimate: estimate, current: rate)
+            let next = Self.bitrateCeiling(buffered: buffered, estimate: estimate, current: rate, maxRate: maxRate)
             if next != rate { rate = next; lastRateChange = now; peer.setBitrateLimit(Int32(next)) }
         }
         // Rendering a filtered frame can take longer than a frame interval.
@@ -305,10 +309,15 @@ final class RealtimeVideoSession: @unchecked Sendable {
     }
 
     static func bitrateCap(buffered: UInt64, estimate: Double?, current: Int) -> Int {
+        bitrateCeiling(buffered: buffered, estimate: estimate, current: current, maxRate: defaultRate)
+    }
+
+    static func bitrateCeiling(buffered: UInt64, estimate: Double?, current: Int, maxRate: Int) -> Int {
         if buffered > 24_000 { return minRate }
         guard buffered < 4_000 else { return current }
-        guard let estimate, estimate.isFinite, estimate > 0 else { return defaultRate }
-        let ceiling = max(Double(minRate), min(Double(defaultRate), estimate * 0.8))
+        let cap = max(minRate, maxRate)
+        guard let estimate, estimate.isFinite, estimate > 0 else { return cap }
+        let ceiling = max(Double(minRate), min(Double(cap), estimate * 0.8))
         // WebRTC's own congestion controller governs pacing below this cap.
         // Apply hysteresis so a single statistics sample cannot cause oscillation.
         if ceiling < Double(current) * 0.85 || ceiling > Double(current) * 1.15 {

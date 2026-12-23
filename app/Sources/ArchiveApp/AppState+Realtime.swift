@@ -59,7 +59,9 @@ extension AppState {
         }
         if let problem = realtimeVisualGateProblem() {
             realtimeVisual = false
-            showProblem(problem)
+            answer = problem
+            answerIsProblem = true
+            realtimeVisualDetail = problem
             return
         }
         if let perm = checkReadiness(for: .typed) {
@@ -89,6 +91,21 @@ extension AppState {
             HistoryStore.save(tasks, session: brainSession)
         }
         session?.stopRealtimeVideo()
+    }
+
+    func dismissRealtimeVisualNotice() {
+        realtimeVisualDetail = nil
+        if answerIsProblem, let answer, answer.contains("实时视觉控制") {
+            self.answer = nil
+            answerIsProblem = false
+        }
+        if overlay.model.state == .error { overlay.model.set(state: .idle) }
+    }
+
+    func disableRealtimeVisualOption() {
+        stopRealtimeVisual(reason: nil)
+        dismissRealtimeVisualNotice()
+        showRealtimeVisualOption = false
     }
 
     func runRealtimeVisualTask(_ text: String) {

@@ -35,11 +35,11 @@ const std::map<string, fs::path> configs = {
     {"codex", ".codex/config.toml"}, {"codex-key", codex_api / "config.toml"},
     {"claude-code", ".claude.json"}, {"claude", claude / "claude_desktop_config.json"},
     {"deepseek", profiles / "desktop/cordis.patch.yml"}, {"antigravity", gemini / "mcp_config.json"},
-    {"vscode", support / "Code/User/mcp.json"}
+    {"gemini", ".gemini/settings.json"}, {"vscode", support / "Code/User/mcp.json"}
 };
 const std::map<string, fs::path> skills = {
     {"codex", ".codex/skills"}, {"codex-key", codex_api / "skills"}, {"claude-code", ".claude/skills"},
-    {"deepseek", ".dsh/skills"}, {"antigravity", gemini / "skills"}
+    {"deepseek", ".dsh/skills"}, {"antigravity", gemini / "skills"}, {"gemini", ".gemini/skills"}
 };
 
 void require(bool ok) {
@@ -53,7 +53,8 @@ bool stock_skill(const string& data) {
         "b54bace0a60193fa6854505d526e9f60845b98c486bfa9ddb41da727a6e7c131",
         "ff59cc5c1becb35c050b21602359929eae9fff2e6343b3c7accd7ee002dd66b3",
         "518a06a22ed7a6a632b5fe3bb3fe7ddc72f50bc88531d8e2d56063a930af2844", // 1.3.17
-        "ee4de2a61ac80ff179fbb82165ed8a7d45291ff5f3ac6bf9a84c46f0a7850b61"  // 1.3.19 (22)
+        "ee4de2a61ac80ff179fbb82165ed8a7d45291ff5f3ac6bf9a84c46f0a7850b61", // 1.3.19 (22)
+        "9535b3cc19f0c16b85cc42dd8baba267e9d766d5be1a49743b98cc1538865a05"  // 1.3.19 (23)
     };
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     CC_SHA256(data.data(), static_cast<CC_LONG>(data.size()), hash);
@@ -128,6 +129,9 @@ vector<Client> candidates(const fs::path& home) {
     if (!toge.empty()) rows.push_back({"togedoc", "Togedoc Harness", toge, "", ""});
     if (!google.empty() || regular(home / configs.at("antigravity")))
         rows.push_back({"antigravity", "Antigravity", google, "", ""});
+    const bool has_gemini = executable(home, "gemini");
+    if (has_gemini || regular(home / configs.at("gemini")))
+        rows.push_back({"gemini", "Gemini CLI", "", has_gemini ? "Gemini CLI" : "", has_gemini ? "CLI" : "配置"});
     if (!code.empty()) rows.push_back({"vscode", "VS Code", code, "", ""});
     if (!ollama.empty() || executable(home, "ollama")) rows.push_back({"ollama", "Ollama", ollama, "Local", "本机"});
     return rows;
@@ -340,7 +344,7 @@ int run(const fs::path& executable, int argc, char** argv) {
     const auto resources = app / (source_tree ? "app/Resources" : "Contents/Resources");
     if (argc == 1 && string_view(argv[0]) == "--rehearse" && app != target) {
         rehearse(app, resources);
-        std::cout << "通过：七种客户端接入、重复运行、迁移、断开、冲突和回滚演练。\n";
+        std::cout << "通过：八种客户端接入、重复运行、迁移、断开、冲突和回滚演练。\n";
         return 0;
     }
     const char* home = std::getenv("HOME");

@@ -190,7 +190,8 @@ struct NativeHubFixture {
         try """
         #!/bin/sh
         case "$*" in
-          *"drive press"*) printf '%s\\n' 'background press a' 'drive move 20 30' 'press b' 'done "已核对"' ;;
+          *"drive move 20 30"*) printf '%s\\n' 'done "已核对"' ;;
+          *"drive press"*) printf '%s\\n' 'background press a' 'drive move 20 30' 'press b' ;;
           *) printf '%s\\n' 'note "自动协商失败"' ;;
         esac
         """.write(to: fixture, atomically: true, encoding: .utf8)

@@ -379,4 +379,16 @@ func onboardingState() -> AppState {
         #expect(!unsupported.canRegister && !unsupported.supportsModel && unsupported.toolLabel=="未开放接口")
         #expect(!row("codex","conflict").canRegister)
     }
+
+    @MainActor @Test func onboardingWalkthroughRendersWithinHubBounds() throws {
+        _ = NSApplication.shared
+        let state = onboardingState()
+        let window = AppWindows.make("onboarding", state: state, links: HarnessInventory(snapshot: []))
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        defer { window.close() }
+        let view = try #require(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.frame.size == ArchiveHub.size)
+    }
 }

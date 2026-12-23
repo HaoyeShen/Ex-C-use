@@ -63,6 +63,8 @@ public enum BrainLaunch {
                  defaultModel: "default", keyHint: "使用本机 Claude Code 命令行"),
         Provider(name: "DeepSeek Harness", vendor: "dsh", keyAccount: nil,
                  defaultModel: "deepseek-flash", keyHint: "通过 DeepSeek Harness SDK 规划任务"),
+        Provider(name: "Gemini CLI", vendor: "gemini-cli", keyAccount: nil,
+                 defaultModel: "default", keyHint: "使用本机 Gemini CLI 命令行"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
                  defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
     ]

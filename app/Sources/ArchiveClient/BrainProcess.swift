@@ -59,7 +59,7 @@ public final class BrainProcess {
         let vendor = providerSpec.split(separator: ":", maxSplits: 1).first.map(String.init) ?? providerSpec
         switch vendor {
         case "archive-external", "fake", "openrouter", "openai", "openai-responses",
-             "anthropic", "gemini", "gemini-computer-use", "deepseek", "qwen", "xai",
+             "anthropic", "gemini", "gemini-computer-use", "gemini-cli", "deepseek", "qwen", "xai",
              "groq", "vercel", "ollama", "openai-compatible", "chatgpt", "codex",
              "codex-key", "claude-code", "dsh":
             return true

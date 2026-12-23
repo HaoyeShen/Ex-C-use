@@ -1252,4 +1252,40 @@ import Testing
         let out = ex.axType("hello", field: okField, planned: [])
         #expect(out?.ok == true && out?.via == "ax-value")
     }
+
+    @MainActor @Test func fastCoordinateBatchAndSimultaneousKeysRunInDryRun() async throws {
+        var cfg = SessionConfig()
+        cfg.mode = .dryRun
+        cfg.captureEnabled = false
+        cfg.inputTap = false
+        let session = ClientSession(config: cfg)
+        defer { session.close() }
+        session.recordMapping(Mapping(shotW: 1000, shotH: 800, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 1)), seq: 1)
+
+        var doneCount = 0
+        session.events.commandDone = { _, out in
+            if out.ok { doneCount += 1 }
+        }
+        var batch = CommandsEvent(cmds: [
+            WireCommand(cmdID: "b1", line: "hold w", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "b2", line: "hold shift", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "b3", line: "click 100 120", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "b4", line: "click 340 480", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "b5", line: "release shift", frameSeq: 1, mode: "dry-run"),
+            WireCommand(cmdID: "b6", line: "release w", frameSeq: 1, mode: "dry-run"),
+        ], frameSeq: 1)
+        batch.control_active = true
+        session.handle(Envelope(type: EventType.commands, ts: 0, data: try JSONValue.from(batch)))
+        for _ in 0..<200 where doneCount < 6 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(doneCount == 6)
+        #expect(session.simulation.held.isEmpty)
+        let simLog = (session.simulation.poster as? RecordingPoster)?.log ?? []
+        let keyDowns = simLog.filter { $0.0.kind == .keyDown }.compactMap(\.0.key)
+        let firstKeyUpIndex = simLog.firstIndex { $0.0.kind == .keyUp } ?? simLog.count
+        let lastKeyDownIndex = simLog.lastIndex { $0.0.kind == .keyDown } ?? -1
+        #expect(keyDowns == ["w", "shift"])
+        #expect(lastKeyDownIndex < firstKeyUpIndex)
+        let mouseDowns = simLog.filter { $0.0.kind == .mouseDown }
+        #expect(mouseDowns.count == 2 && mouseDowns[0].0.x == 100.5 && mouseDowns[1].0.x == 340.5)
+    }
 }

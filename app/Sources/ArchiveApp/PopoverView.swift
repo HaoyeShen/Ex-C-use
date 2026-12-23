@@ -130,7 +130,7 @@ struct PopoverView: View {
                     }.foregroundStyle(P.canopy).padding(.horizontal,12).frame(height:40)
                         .background(P.canopySoft,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
                 }.buttonStyle(PressStyle()).padding(.horizontal,14)
-            } else if sample == nil && state.provider=="MCP" {
+            } else if sample == nil && state.provider == "MCP" && state.activePersonalTaskSpec == nil {
                 Button(action:openModels) {
                     HStack(spacing:9) {
                         Image(systemName:"point.3.connected.trianglepath.dotted")
@@ -304,7 +304,7 @@ struct PopoverView: View {
             .buttonStyle(PressStyle())
             .accessibilityLabel(state.listening ? "停止聆听":"语音输入")
             .help("按住 \(state.companion.talk.display) 说话")
-            TextField(state.listening ? "正在聆听…":"输入任务…",text:$state.draft)
+            TextField(state.listening ? "正在聆听…" : (sample == nil && state.provider == "MCP" ? "输入任务（自备模型，与 MCP 并行）…" : "输入任务…"), text: $state.draft)
                 .textFieldStyle(.plain)
                 .font(.system(size:14,weight:.medium))
                 .foregroundStyle(P.ink)
@@ -402,7 +402,7 @@ struct PopoverView: View {
             if let liveDetail = state.liveDetail {
                 Text(liveDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
             }
-            if sample == nil && state.supportsRealtimeVisual {
+            if sample == nil && state.supportsRealtimeVisual && state.showRealtimeVisualOption {
                 HStack(spacing:7) {
                     Image(systemName:"video.badge.checkmark").font(.system(size:12,weight:.medium)).foregroundStyle(P.canopy)
                     Text("实时视觉控制").font(.system(size:12.5,weight:.medium)).foregroundStyle(P.ink)
@@ -410,9 +410,21 @@ struct PopoverView: View {
                     Toggle("",isOn:Binding(get:{state.realtimeVisual},set:{state.setRealtimeVisual($0)}))
                         .toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel("实时视觉控制")
                         .help("仅针对单个共享应用开启 30 fps 实时画面闭环操作（连按两次 Esc 可随时急停）")
+                    Button {
+                        state.disableRealtimeVisualOption()
+                    } label: {
+                        Image(systemName:"xmark.circle.fill").font(.system(size:12)).foregroundStyle(P.ink3)
+                    }.buttonStyle(.plain).help("关闭并隐藏实时视觉控制开关与提示（可在 操作体验 中重新开启）").accessibilityLabel("关闭实时视觉控制")
                 }.padding(.horizontal,2)
                 if let rvDetail = state.realtimeVisualDetail {
-                    Text(rvDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
+                    HStack(alignment:.top,spacing:6) {
+                        Text(rvDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
+                        Spacer(minLength:4)
+                        if rvDetail.contains("单个共享应用") {
+                            Button("去选应用") { demo ? openSettings() : openAccess() }.buttonStyle(LinkButton())
+                        }
+                        Button("关闭") { state.dismissRealtimeVisualNotice() }.buttonStyle(LinkButton())
+                    }
                 }
             }
             if !demo && BrainLaunch.provider(named:state.provider).scripted && state.mode != .guide && state.mode != .drive {
@@ -436,6 +448,10 @@ struct PopoverView: View {
                 } else {
                     Button("复制报告") { state.copyReport() }.buttonStyle(SecondaryButton())
                         .help(DiagnosticReport.contents)
+                    if text.contains("实时视觉控制") {
+                        Button("去选应用") { sample != nil ? openSettings() : openAccess() }.buttonStyle(SecondaryButton())
+                        Button("不再显示") { state.disableRealtimeVisualOption() }.buttonStyle(SecondaryButton())
+                    }
                 }
                 Spacer()
             }

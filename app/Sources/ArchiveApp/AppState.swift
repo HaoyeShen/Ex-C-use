@@ -42,9 +42,11 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
     var replay = false
-    init(text: String, replay: Bool = false) {
+    var provider: String? = nil
+    init(text: String, replay: Bool = false, provider: String? = nil) {
         self.text = text
         self.replay = replay
+        self.provider = provider
     }
     init(stringLiteral value: String) { self.init(text: value) }
 }
@@ -219,14 +221,35 @@ final class AppState: ObservableObject {
     @Published var provider: String {
         didSet {
             defaults.set(provider, forKey: "provider")
+            if provider != "MCP", provider != "Demo" { personalProvider = provider }
             if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
         }
     }
     @Published var model: String {
         didSet {
             defaults.set(model, forKey: "model")
+            if provider != "MCP", provider != "Demo" { personalModel = model }
             if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
         }
+    }
+    /// Secondary built-in model kept available even while primary mode is `"MCP"`.
+    @Published var personalProvider: String {
+        didSet { defaults.set(personalProvider, forKey: "personalProvider") }
+    }
+    @Published var personalModel: String {
+        didSet { defaults.set(personalModel, forKey: "personalModel") }
+    }
+    /// Built-in model spec usable even while `"MCP"` handles external clients.
+    var activePersonalTaskSpec: String? {
+        guard !personalProvider.isEmpty, personalProvider != "MCP", personalProvider != "Demo" else { return nil }
+        let p = BrainLaunch.provider(named: personalProvider)
+        if p.vendor == "chatgpt" {
+            return chatgptSignIn.usable ? BrainLaunch.spec(provider: personalProvider, model: personalModel) : nil
+        }
+        if let account = p.keyAccount, !keyIsSaved(account) {
+            return nil
+        }
+        return BrainLaunch.spec(provider: personalProvider, model: personalModel)
     }
     /// The provider came from `ModelChoice.firstWorking`, not from the user,
     /// so a better one found later (a Codex sign-in, a pulled Ollama model)
@@ -308,6 +331,13 @@ final class AppState: ObservableObject {
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
+    @Published var captureQuality: CaptureQuality { didSet { defaults.set(captureQuality.rawValue, forKey: "captureQuality"); captureChanged(oldValue != captureQuality) } }
+    @Published var showRealtimeVisualOption: Bool {
+        didSet {
+            defaults.set(showRealtimeVisualOption, forKey: "showRealtimeVisualOption")
+            if !showRealtimeVisualOption { stopRealtimeVisual(reason: nil) }
+        }
+    }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
     /// The companies the user accepted in the disclosure (what Ex C-use
     /// sends, and to whom). Stored as a set, so turning Live on or switching
@@ -319,8 +349,21 @@ final class AppState: ObservableObject {
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
     @Published var wantsLive = false
+    @Published var wantsPersonalDisclosure = false
     /// Who receives data right now (with the Live model while Live is on or asked for).
-    var shownRecipients: [String] { recipients(includeLive: live || wantsLive) }
+    var shownRecipients: [String] {
+        var list = recipients(includeLive: live || wantsLive)
+        if wantsPersonalDisclosure, provider == "MCP", !personalProvider.isEmpty {
+            let config = brainConfigText
+            let env = ProcessInfo.processInfo.environment
+            let extra = Disclosure.recipients(provider: personalProvider, model: personalModel, liveProvider: nil,
+                                              openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true,
+                                              decider: nil, brainSpecs: [],
+                                              baseURL: { Disclosure.baseURL(vendor: $0, env: env, configText: config) })
+            for r in extra where !list.contains(r) { list.append(r) }
+        }
+        return list
+    }
     /// Accepted, and the acceptance covers everyone who would receive data now.
     /// No frame is sent before this (connect() waits for it).
     var disclosureAccepted: Bool { consent.covers(shownRecipients) }
@@ -507,12 +550,7 @@ final class AppState: ObservableObject {
     /// Where `codex` is and what it runs with; nil when it is not installed. Replaced in tests.
     lazy var findCodex: () -> CodexLaunch? = { AppState.codexLaunch() }
     /// Restart our brain so its Codex app-server reads a new sign-in; replaced in tests.
-    lazy var restartBrainForNewSignIn: () -> Void = { [unowned self] in
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }  // connect() still waits for the disclosure
-        }
-    }
+    lazy var restartBrainForNewSignIn: () -> Void = { [unowned self] in self.restartOwnedBrain() }
     /// Writes what the app found for `ecu-client doctor`; replaced in tests so no file is written.
     var recordReadiness: (InputReadiness.Status) -> Void = { InputReadiness.write($0) }
     /// `--self-test` sessions: no screen capture (plain gray frames instead),
@@ -584,19 +622,21 @@ final class AppState: ObservableObject {
         }
         modeChoice = ControlChoice.load(from: d)
         brainURL = d.string(forKey:"brainURL") ?? ArchiveProfile.brainURL
+        let initialProvider: String
+        let initialModel: String
         if rehearsal {
-            provider="Demo"
-            model="demo"
+            initialProvider = "Demo"
+            initialModel = "demo"
         } else if let saved = d.string(forKey: "provider") {
-            provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
+            initialProvider = saved
+            initialModel = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
         } else if Self.existingInstall(d) {
             // An install from before the first-model pick saved the provider
             // only when it changed: its implicit choice was OpenAI. Keep it
             // (and save it), so the consent it gave names the same company.
             let kept = d.string(forKey: "model") ?? "gpt-6-luna"
-            provider = "OpenAI"
-            model = kept
+            initialProvider = "OpenAI"
+            initialModel = kept
             d.set("OpenAI", forKey: "provider")
             d.set(kept, forKey: "model")
         } else {
@@ -606,14 +646,28 @@ final class AppState: ObservableObject {
             // this provider's company.
             let first = ModelChoice.firstWorking(keySaved: { AppState.keyPresence.has($0) }, chatgpt: .unchecked,
                                                  ollamaModels: [])
-            provider = first.provider
-            model = first.model
+            initialProvider = first.provider
+            initialModel = first.model
             // didSet does not run in init: save the pick, or the next launch
             // would see an existing install and fall back to OpenAI.
             d.set(first.provider, forKey: "provider")
             d.set(first.model, forKey: "model")
             d.set(true, forKey: "providerPickedForMe")
         }
+        provider = initialProvider
+        model = initialModel
+        let savedPersonal = d.string(forKey: "personalProvider") ?? ""
+        if !savedPersonal.isEmpty, savedPersonal != "MCP", savedPersonal != "Demo" {
+            personalProvider = savedPersonal
+            personalModel = d.string(forKey: "personalModel") ?? BrainLaunch.provider(named: savedPersonal).defaultModel
+        } else if initialProvider != "MCP", initialProvider != "Demo" {
+            personalProvider = initialProvider
+            personalModel = initialModel
+        } else {
+            personalProvider = ""
+            personalModel = ""
+        }
+        showRealtimeVisualOption = d.object(forKey: "showRealtimeVisualOption") as? Bool ?? true
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
@@ -633,6 +687,7 @@ final class AppState: ObservableObject {
         cursorSpeed = Theme.Buddy.Speed(rawValue: d.string(forKey: "cursorSpeed") ?? "") ?? .normal
         onboarded = d.bool(forKey: "onboarded")
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
+        captureQuality = CaptureQuality(rawValue: d.string(forKey: "captureQuality") ?? "") ?? .defaultQuality
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
@@ -800,6 +855,7 @@ final class AppState: ObservableObject {
         consent.accept(shownRecipients)
         needsDisclosure = false
         wantsLive = false
+        wantsPersonalDisclosure = false
         if liveWanted {
             setLive(true)  // connects too when needed
         } else if wanted || !pendingText.isEmpty || demo == .running {
@@ -827,7 +883,12 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        var list = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        if provider == "MCP", !personalProvider.isEmpty, personalProvider != "MCP", personalProvider != "Demo",
+           let personalKey = BrainLaunch.provider(named: personalProvider).keyAccount, !list.contains(personalKey) {
+            list.append(personalKey)
+        }
+        return list
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -969,6 +1030,25 @@ final class AppState: ObservableObject {
         overlay.model.showError("实时语音未开启，暂无可对话服务")
     }
 
+    private func restartOwnedBrain() {
+        reconnectWork?.cancel()
+        reconnectWork = nil
+        reconnectAttempt = 0
+        let attempt = UUID()
+        connectionAttempt = attempt
+        session?.close()
+        session = nil
+        status = .connecting
+        brainNote = "正在重启本机服务"
+        DispatchQueue.global().async { [self] in
+            brain.stop()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connectionAttempt == attempt else { return }
+                self.connect()
+            }
+        }
+    }
+
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         if realtimeVisual && !Self.supportsRealtimeVisionSpec(providerSpec) {
@@ -988,10 +1068,7 @@ final class AppState: ObservableObject {
         case .reconnect:
             connect()  // re-apply the effective mode (Demo = dry run)
         case .restart:
-            DispatchQueue.global().async { [self] in
-                brain.stop()
-                DispatchQueue.main.async { self.connect() }
-            }
+            restartOwnedBrain()
         }
     }
 
@@ -1067,6 +1144,7 @@ final class AppState: ObservableObject {
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
+        cfg.capture.apply(captureQuality)
         cfg.capture.gameMode = gameMode
         cfg.capture.includeOwnWindows = letModelSeeArchive
         overlay.setVisibleToCapture(letModelSeeArchive)
@@ -1104,6 +1182,14 @@ final class AppState: ObservableObject {
         s.events.connected = { [weak self, weak s] created in
             guard let self, let s, self.session === s else { return }
             self.status = .connected
+            if !self.realtimeVisual && self.pendingRealtimeTask == nil {
+                if self.realtimeVisualDetail?.hasPrefix("连接已断开：") == true ||
+                    self.realtimeVisualDetail == "正在连接本机服务…" ||
+                    self.realtimeVisualDetail == "连接未就绪" ||
+                    self.realtimeVisualDetail == "已停止" {
+                    self.realtimeVisualDetail = nil
+                }
+            }
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
             self.brainReportsDecider = created.decider
@@ -1131,7 +1217,7 @@ final class AppState: ObservableObject {
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            queued.forEach { self.session?.sendText($0.text, replay: $0.replay, provider: $0.provider) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -1147,7 +1233,9 @@ final class AppState: ObservableObject {
         s.events.disconnected = { [weak self, weak s] why in
             // A session we closed on purpose (reconnect, demo) reports late; ignore it.
             guard let self, let s, self.session === s else { return }
-            self.stopRealtimeVisual(reason: "连接已断开：\(why)")
+            let hadRealtime = self.realtimeVisual || self.realtimeVisualTaskID != nil ||
+                self.pendingRealtimeTask != nil || self.realtimeBridgeBox != nil
+            self.stopRealtimeVisual(reason: hadRealtime ? "连接已断开：\(why)" : nil)
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1216,15 +1304,36 @@ final class AppState: ObservableObject {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return  // the draft stays, so the request can be sent again once it is fixed
         }
+        let personalSpec = provider == "MCP" ? activePersonalTaskSpec : nil
+        if provider == "MCP" {
+            guard personalSpec != nil else {
+                notify(CompanionNotice(short: "未配置自备模型", full: "当前为外部 MCP 模式，请先在 设置 → 任务模型 配置个人 API 或自备模型。"),
+                       state: .error)
+                return
+            }
+            let config = brainConfigText
+            let env = ProcessInfo.processInfo.environment
+            let personalRecipients = Disclosure.recipients(provider: personalProvider, model: personalModel, liveProvider: nil,
+                                                           openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true,
+                                                           decider: nil, brainSpecs: [],
+                                                           baseURL: { Disclosure.baseURL(vendor: $0, env: env, configText: config) })
+            if !consent.covers(personalRecipients) {
+                wantsPersonalDisclosure = true
+                needsDisclosure = true
+                pendingText.append(PendingText(text: t, replay: replay, provider: personalSpec))
+                showDisclosure()
+                return
+            }
+        }
         if realtimeVisual && !replay {
             runRealtimeVisualTask(t)
             return
         }
         if let session, status == .connected, disclosureAccepted {
-            session.sendText(t, replay: replay)  // also resumes input after a stop
+            session.sendText(t, replay: replay, provider: personalSpec)  // also resumes input after a stop
         } else {
             // Sent once the session is up (the brain may take a few seconds to start).
-            pendingText.append(PendingText(text: t, replay: replay))
+            pendingText.append(PendingText(text: t, replay: replay, provider: personalSpec))
             if status != .connecting { connect() }
         }
         draft = ""
@@ -1366,7 +1475,8 @@ final class AppState: ObservableObject {
     }
 
     func stop() {
-        stopRealtimeVisual(reason: "已停止")
+        let hadRealtime = realtimeVisual || realtimeVisualTaskID != nil || pendingRealtimeTask != nil || realtimeBridgeBox != nil
+        stopRealtimeVisual(reason: hadRealtime ? "已停止" : nil)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")

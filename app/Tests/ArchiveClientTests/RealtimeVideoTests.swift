@@ -493,6 +493,20 @@ extension RealtimeVideoTests {
         session.heldFrames(nil, since: 0)
         #expect(session.startRealtimeVideo(receiver: .local(try #require(url)), allowControl: true))
     }
+
+    @Test func testCaptureQualityPresetsAndScaledVideoRendererWatermark() throws {
+        var opts = CaptureOptions()
+        opts.apply(.ultra)
+        #expect(opts.maxEdge == 3840 && opts.videoWidth == 1920 && opts.videoHeight == 1248 && opts.videoBitrate == 8_000_000)
+        let renderer = try #require(ScreenVideoRenderer(width: opts.videoWidth, height: opts.videoHeight))
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1024, height: 648))
+        let frame = try #require(renderer.render(image, mapping: mapping, sequence: 7, capturedAt: 0,
+                                                  context: context, markSequence: true))
+        #expect(frame.sequence == 7)
+        #expect(CVPixelBufferGetWidth(frame.pixels) == 1920 && CVPixelBufferGetHeight(frame.pixels) == 1248)
+        #expect(try pixel(frame, x: 32, y: 1248 - 8) == 255)
+        #expect(try pixel(frame, x: 56, y: 1248 - 8) == 0)
+    }
 }
 private final class VideoFixtureState: @unchecked Sendable {
     let lock = NSLock()

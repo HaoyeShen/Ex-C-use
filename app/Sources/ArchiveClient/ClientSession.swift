@@ -33,7 +33,7 @@ public struct SessionConfig {
     public var captureEnabled = true
     /// Without an overlay (ecu-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
-    public var staleMs: Double = 1500
+    public var staleMs: Double = 4000
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
@@ -239,6 +239,21 @@ public final class ClientSession {
     private var _generation = UUID()
     private let generationLock = NSLock()
 
+    private func canRoute(_ command: WireCommand) -> Bool {
+        guard !stopped, !takeoverPending else { return false }
+        if command.mode == InputMode.dryRun.rawValue { return true }
+        if automaticInputEnabled {
+            guard config.canOfferAutomaticInput, framesHeld == nil,
+                  let raw = command.mode, let route = InputMode(rawValue: raw),
+                  route == .background || (route == .drive && takeoverAvailable()) else { return false }
+            if executor.mode != route && !executor.held.isEmpty { return false }
+            return true
+        }
+        guard command.mode == config.mode.rawValue,
+              config.mode != .drive || config.driveConsent else { return false }
+        return true
+    }
+
     func backend(for command: WireCommand) -> Executor? {
         guard !stopped, !takeoverPending else { return nil }
         if command.mode == InputMode.dryRun.rawValue { return simulation }
@@ -275,9 +290,10 @@ public final class ClientSession {
     private var controlTiming = ControlTiming()
     var queue: [WireCommand] = []
     var inFlight: WireCommand?
+    var inFlightBatch: [WireCommand] = []
     /// Input this session started and has not finished: a command queued or
     /// running, or a key or mouse button still held. Stop clears all of it.
-    public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
+    public var inputUnfinished: Bool { inFlight != nil || !inFlightBatch.isEmpty || !queue.isEmpty || !executor.held.isEmpty }
     let work = DispatchQueue(label: "ex_c_use.exec",qos:.userInteractive)
     let axWork = DispatchQueue(label: "ex_c_use.ax")
     public private(set) var live: LiveState?
@@ -498,6 +514,8 @@ public final class ClientSession {
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
+        captureRetryTimer?.invalidate()
+        captureRetryTimer = nil
         connection.close()
     }
 
@@ -636,25 +654,35 @@ public final class ClientSession {
     /// bound process exited.
     var capturing = false
     var appObservers: [NSObjectProtocol] = []
+    private var captureRetryTimer: Timer?
 
-    /// Private mode: when the target app launches (or relaunches) after the
-    /// session started, or the user switches Space, try capture again. Each
-    /// start() binds to the new process instance (pid + start time) from scratch.
+    /// Private mode: when the target app launches, activates, or opens a window
+    /// after the session started, try capture again. Each start() binds to the
+    /// exact process instance (pid + start time) from scratch.
     func watchTargetApp() {
-        guard config.isPrivate, appObservers.isEmpty else { return }
-        let ws = NSWorkspace.shared.notificationCenter
-        let retry: (Notification) -> Void = { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                guard let self, self.connection.isOpen, !self.capturing else { return }
-                self.capturer?.stop()
-                self.events.log("capture: retrying target app")
-                self.startCapture()
+        guard config.isPrivate else { return }
+        let attemptRetry: () -> Void = { [weak self] in
+            guard let self, self.connection.isOpen, !self.capturing, !self.stopped else { return }
+            self.capturer?.stop()
+            self.events.log("capture: retrying target app")
+            self.startCapture()
+        }
+        if appObservers.isEmpty {
+            let ws = NSWorkspace.shared.notificationCenter
+            let retry: (Notification) -> Void = { _ in
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { attemptRetry() }
+            }
+            appObservers = [
+                ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
+                ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main, using: retry),
+                ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
+            ]
+        }
+        if captureRetryTimer == nil {
+            captureRetryTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+                attemptRetry()
             }
         }
-        appObservers = [
-            ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
-            ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
-        ]
     }
 
     func configCapture() -> CaptureOptions {
@@ -682,10 +710,10 @@ public final class ClientSession {
 
     /// `replay: true` (History's replay) asks the brain to start it as a
     /// model task: the title may be model text, so it is never remembered.
-    public func sendText(_ text: String, replay: Bool = false) {
+    public func sendText(_ text: String, replay: Bool = false, provider: String? = nil) {
         cancelSpeech()
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil, provider: provider))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -978,6 +1006,8 @@ public final class ClientSession {
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
+        captureRetryTimer?.invalidate()
+        captureRetryTimer = nil
         lastFrameSeq = max(lastFrameSeq, f.seq)
         // A frame goes out: whatever held frames before (even a capture that
         // was restarted while holding) is over.
@@ -1544,16 +1574,31 @@ public final class ClientSession {
 
     // MARK: - Commands
 
-    /// Run queued commands one at a time; acknowledge each.
+    /// Run queued commands one at a time (or as a concurrent AXPress / fast batch); acknowledge each.
     func pump() {
-        guard inFlight == nil, !queue.isEmpty else { return }
-        let cmd = queue.removeFirst()
-        inFlight = cmd
-        busy = true
+        guard inFlight == nil, inFlightBatch.isEmpty, !queue.isEmpty else { return }
         if stopped {
+            let cmd = queue.removeFirst()
+            inFlight = cmd
+            busy = true
             finish(cmd, ExecOutcome(ok: false, error: "local_pause: 已手动停止。请在菜单栏的 Ex C-use 控制台点「允许新操作」。", via: "none"))
             return
         }
+        if !takeoverPending, let batch = takeConcurrentPressBatch() {
+            inFlightBatch = batch.map(\.cmd)
+            busy = true
+            runConcurrentPressBatch(batch)
+            return
+        }
+        if !takeoverPending, let batch = takeFastCoordinateBatch() {
+            inFlightBatch = batch
+            busy = true
+            runFastCoordinateBatch(batch)
+            return
+        }
+        let cmd = queue.removeFirst()
+        inFlight = cmd
+        busy = true
         if let cue = cmd.cue {
             let now = clock.now()
             guard config.isPrivate, let delay = controlTiming.delay(for: cue, now: now) else {
@@ -1824,6 +1869,7 @@ public final class ClientSession {
             capturer?.requestFeedbackFrame(after:earliest)
         }
         // Store the command before the hub can acknowledge its receipt.
+        if !out.ok { events.log("cmd \(cmd.cmd_id) (\(out.via)): \(out.error ?? "failed")") }
         events.commandDone(cmd, out)
         send(EventType.commandResults, CommandResults(results: [result]))
         // The local note may name another app: log and show it, never send it.
@@ -1835,6 +1881,218 @@ public final class ClientSession {
         }
         if cmd.activity != nil, overlay?.controlNotice.display != nil {
             overlay?.controlNotice.setPhase(out.ok ? "已发送" : "未执行")
+        }
+        if !queue.isEmpty {
+            DispatchQueue.main.async { [weak self] in self?.pump() }
+        }
+    }
+
+    private typealias ScopedElementTarget = (cmd: WireCommand, entry: ElementEntry<AXNode>, scope: (window: NativeWindowScope, privacy: UInt64)?)
+
+    private func takeConcurrentPressBatch() -> [ScopedElementTarget]? {
+        guard queue.count >= 2 else { return nil }
+        guard canRoute(queue[0]) else { return nil }
+        let firstMode = queue[0].mode
+        guard firstMode != InputMode.guide.rawValue else { return nil }
+        var seen: Set<String> = []
+        var picked: [ScopedElementTarget] = []
+        for cmd in queue {
+            guard cmd.cue == nil, cmd.video_epoch == nil, cmd.mode == firstMode,
+                  canRoute(cmd),
+                  let ref = cmd.element,
+                  let parsed = CommandParser.parse(cmd.line)?.command,
+                  case .pressElement(let n) = parsed, ref.n == n,
+                  let entry = tables.lookup(table: ref.table, n: ref.n),
+                  !entry.ref.isText, !entry.ref.isSecure, entry.ref.actions.contains(kAXPressAction) else { break }
+            let scoped = nativeScopes[ref.table]
+            if let scoped, (scoped.privacy != nativePrivacyEpoch || framesHeld != nil) { break }
+            let dedupe = "\(ref.table)#\(ref.n)"
+            guard seen.insert(dedupe).inserted else { break }
+            picked.append((cmd, entry, scoped))
+            if cmd.feedback_frame == true { break }
+        }
+        guard picked.count >= 2 else { return nil }
+        queue.removeFirst(picked.count)
+        return picked
+    }
+
+    private func runConcurrentPressBatch(_ items: [ScopedElementTarget]) {
+        guard let first = items.first, let backend = backend(for: first.cmd) else {
+            finishBatch(items.map { ($0.cmd, Command?.none, ExecOutcome(ok: false, error: "mode_unavailable", via: "none")) })
+            return
+        }
+        let ticket = generation
+        let mapping = latest
+        if let o = overlay, let lastCenter = items.last?.entry.snapshot.center, config.flyToTargets {
+            o.model.fly(to: CGPoint(x: lastCenter.x, y: lastCenter.y), rippleOnLanding: false, action: true)
+        }
+        if let notice = items.last?.cmd.activity ?? first.cmd.activity, backend === executor {
+            overlay?.controlNotice.begin(on: mapping?.display.id ?? CGMainDisplayID(),
+                                          activity: visiblePlan(notice), target: activeTarget())
+            capturer?.prepareFeedback()
+        }
+        let axItems = items.map { (node: $0.entry.ref, expected: $0.entry.snapshot, nativeScope: $0.scope?.window) }
+        let scopes = items.map(\.scope)
+        axWork.async { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            let outcomes = backend.executeConcurrentPress(axItems, mapping: mapping) { [weak self] in
+                guard let self, self.generation == ticket else { return false }
+                return scopes.allSatisfy { $0 == nil || $0?.privacy == self.nativePrivacyEpoch }
+            }
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                let done = zip(items, outcomes).map { ($0.0.cmd, Command.pressElement(n: $0.0.cmd.element?.n ?? 0) as Command?, $0.1) }
+                self.finishBatch(done)
+            }
+        }
+    }
+
+    private func takeFastCoordinateBatch() -> [WireCommand]? {
+        guard queue.count >= 2 else { return nil }
+        guard canRoute(queue[0]) else { return nil }
+        let firstMode = queue[0].mode
+        guard firstMode != InputMode.guide.rawValue else { return nil }
+        var picked: [WireCommand] = []
+        for cmd in queue {
+            guard cmd.cue == nil, cmd.element == nil, cmd.video_epoch == nil,
+                  cmd.mode == firstMode, canRoute(cmd) else { break }
+            let frameMapping = cmd.frame_seq.flatMap { frames[$0] }
+            let parseMapping = cmd.frame_seq == nil ? latest : frameMapping
+            guard let command = CommandParser.parse(cmd.line, width: parseMapping?.shotW, height: parseMapping?.shotH)?.command else { break }
+            let isFast: Bool
+            switch command {
+            case .click, .double, .press, .hold, .release, .scroll: isFast = true
+            default: isFast = false
+            }
+            guard isFast else { break }
+            picked.append(cmd)
+            if cmd.feedback_frame == true { break }
+        }
+        guard picked.count >= 2 else { return nil }
+        queue.removeFirst(picked.count)
+        return picked
+    }
+
+    private func runFastCoordinateBatch(_ batch: [WireCommand]) {
+        guard let first = batch.first, let backend = backend(for: first) else {
+            finishBatch(batch.map { ($0, nil, ExecOutcome(ok: false, error: "mode_unavailable", via: "none")) })
+            return
+        }
+        let ticket = generation
+        let mappingEpoch = mappingLock.withLock { mappingSince }
+        let now = clock.now()
+        let historySnapshot = history
+        let framesSnapshot = frames
+        let latestSnapshot = latest
+
+        var prepared: [(cmd: WireCommand, command: Command?, mapping: Mapping?, staleError: String?)] = []
+        var firstPoint: CGPoint?
+        for cmd in batch {
+            let fm = cmd.frame_seq.flatMap { framesSnapshot[$0] }
+            let m = fm ?? latestSnapshot
+            let pm = cmd.frame_seq == nil ? latestSnapshot : fm
+            let parsedCmd = CommandParser.parse(cmd.line, width: pm?.shotW, height: pm?.shotH)?.command
+            var err: String?
+            if let parsedCmd {
+                let abs = parsedCmd.point != nil && !parsedCmd.isShow
+                if abs, let seq = cmd.frame_seq, fm == nil || seq < mappingEpoch {
+                    err = "stale_target"
+                } else if let pt = parsedCmd.point, historySnapshot.isStale(seq: cmd.frame_seq, now: now, point: pt) {
+                    err = "stale_target"
+                }
+                if err == nil, firstPoint == nil, let pt = parsedCmd.point, let m {
+                    let g = m.toGlobal(Double(pt.x), Double(pt.y))
+                    firstPoint = CGPoint(x: g.x, y: g.y)
+                }
+            } else {
+                err = "bad_command: unparsed"
+            }
+            prepared.append((cmd, parsedCmd, m, err))
+        }
+        if let g = firstPoint, let o = overlay, config.flyToTargets {
+            o.model.fly(to: g, rippleOnLanding: false, action: true)
+        }
+        if let notice = batch.last?.activity ?? first.activity, backend === executor {
+            overlay?.controlNotice.begin(on: latestSnapshot?.display.id ?? CGMainDisplayID(),
+                                          activity: visiblePlan(notice), target: activeTarget())
+            capturer?.prepareFeedback()
+        }
+        work.async { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            let cancelled: () -> Bool = { [weak self] in
+                guard let self else { return true }
+                return self.generation != ticket || self.stopped || self.takeoverPending
+            }
+            backend.cancelled = cancelled
+            defer { backend.cancelled = nil }
+            var results: [(WireCommand, Command?, ExecOutcome)] = []
+            results.reserveCapacity(prepared.count)
+            for item in prepared {
+                if cancelled() {
+                    results.append((item.cmd, item.command, ExecOutcome(ok: false, error: "cancelled", via: "none")))
+                    continue
+                }
+                if let err = item.staleError {
+                    results.append((item.cmd, item.command, ExecOutcome(ok: false, error: err, via: "none")))
+                    continue
+                }
+                guard let command = item.command else {
+                    results.append((item.cmd, nil, ExecOutcome(ok: false, error: "bad_command", via: "none")))
+                    continue
+                }
+                if command.point != nil, self.mappingLock.withLock({ self.mappingSince != mappingEpoch }) {
+                    results.append((item.cmd, command, ExecOutcome(ok: false, error: "stale_target", via: "none")))
+                    continue
+                }
+                let out = backend.execute(command, mapping: item.mapping, dragHz: item.cmd.drag_hz ?? 0)
+                results.append((item.cmd, command, out))
+            }
+            DispatchQueue.main.async {
+                guard self.generation == ticket else { return }
+                self.finishBatch(results)
+            }
+        }
+    }
+
+    private func finishBatch(_ items: [(cmd: WireCommand, command: Command?, out: ExecOutcome)]) {
+        guard !inFlightBatch.isEmpty,
+              inFlightBatch.map(\.cmd_id) == items.map(\.cmd.cmd_id) else { return }
+        inFlightBatch.removeAll()
+        busy = !queue.isEmpty
+        if let last = items.last { lastRanCmd = last.cmd.cmd_id }
+
+        var wireResults: [CommandResult] = []
+        wireResults.reserveCapacity(items.count)
+        let lastFeedbackIndex = items.lastIndex { $0.cmd.feedback_frame == true && $0.out.ok }
+        var lastOKCursorOut: (Command, ExecOutcome)?
+        var lastLocalNote: (String, String)?
+
+        for (index, item) in items.enumerated() {
+            var result = commandResult(item.cmd, item.out)
+            if let cmd = item.command, item.out.ok { lastOKCursorOut = (cmd, item.out) }
+            if index == lastFeedbackIndex {
+                let finished = clock.now()
+                let advance = (item.out.via == "ax-press" && finished - (item.out.postedAt ?? finished) < 0.015) ? 0.010 : 0.006
+                let earliest = finished + (gameMode ? advance : 0)
+                result.feedback_after = earliest
+                capturer?.requestFeedbackFrame(after: earliest)
+            }
+            if let note = item.out.localNote { lastLocalNote = (item.cmd.cmd_id, note) }
+            if !item.out.ok { events.log("cmd \(item.cmd.cmd_id) (\(item.out.via)): \(item.out.error ?? "failed")") }
+            events.commandDone(item.cmd, item.out)
+            wireResults.append(result)
+        }
+        if let (cmd, out) = lastOKCursorOut, config.flyToTargets {
+            overlay?.model.didExecute(cmd, result: out)
+        }
+        send(EventType.commandResults, CommandResults(results: wireResults))
+        if let (cid, note) = lastLocalNote {
+            events.log("cmd \(cid): \(note)")
+            if let o = overlay { o.model.showError(o.visibleToCapture ? "已被其他应用遮挡" : note) }
+        }
+        if items.contains(where: { $0.cmd.activity != nil }), overlay?.controlNotice.display != nil {
+            let allOK = items.allSatisfy { $0.out.ok }
+            overlay?.controlNotice.setPhase(allOK ? "已发送" : "部分未执行")
         }
         if !queue.isEmpty {
             DispatchQueue.main.async { [weak self] in self?.pump() }
@@ -1874,7 +2132,7 @@ public final class ClientSession {
         }
         planning = false
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
-        let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
+        let ids = ([inFlight].compactMap { $0 } + inFlightBatch + queue).map(\.cmd_id)
         queue.removeAll()
         insertPending = false
         if scope == .escape {
@@ -1882,6 +2140,7 @@ public final class ClientSession {
             escapePressed()
         }
         inFlight = nil
+        inFlightBatch.removeAll()
         busy = false
         generation = UUID()
         let released = work.sync {
@@ -1944,7 +2203,9 @@ extension ClientSession {
         }
         let epoch = UUID().uuidString
         guard let video = RealtimeVideoSession(epoch: epoch, receiver: receiver, clock: clock,
-                                               allowControl: allowControl, onEvent: { [weak self] event in
+                                               allowControl: allowControl,
+                                               maxBitrate: configCapture().videoBitrate,
+                                               onEvent: { [weak self] event in
             DispatchQueue.main.async { self?.handleRealtime(event, epoch: epoch) }
         }) else { return false }
         realtimeVideo = video

@@ -106,6 +106,7 @@ private:
         int64_t hold_generation = 0;
         int64_t stop_generation = 0;
         bool action_busy = false;
+        std::string input_owner;
         std::set<std::string> reported_held;
         std::string ax_focus_title;
         // 引导只能引用当前画面的标注表。它不能授权点击或替代 MCP 查询结果。

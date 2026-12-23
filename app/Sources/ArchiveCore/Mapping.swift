@@ -73,3 +73,66 @@ public struct Mapping: Equatable, Sendable {
         return (d.width, d.height)
     }
 }
+
+/// User-selectable screen transmission quality preset balancing pixel clarity
+/// (for dense UI / tiny text) against encoding and upload latency.
+public enum CaptureQuality: String, CaseIterable, Codable, Sendable {
+    case smooth = "smooth"
+    case balanced = "balanced"
+    case hd = "hd"
+    case ultra = "ultra"
+
+    public static let defaultQuality: Self = .balanced
+
+    public var titleCN: String {
+        switch self {
+        case .smooth: return "流畅 960p"
+        case .balanced: return "标准 720p"
+        case .hd: return "高清 1080p"
+        case .ultra: return "原画 4K"
+        }
+    }
+
+    public var maxEdge: Int {
+        switch self {
+        case .smooth: return 960
+        case .balanced: return 1280
+        case .hd: return 1920
+        case .ultra: return 3840
+        }
+    }
+
+    public var jpegQuality: Double {
+        switch self {
+        case .smooth: return 0.58
+        case .balanced: return 0.70
+        case .hd: return 0.78
+        case .ultra: return 0.85
+        }
+    }
+
+    public var videoWidth: Int {
+        switch self {
+        case .smooth, .balanced: return 1024
+        case .hd: return 1440
+        case .ultra: return 1920
+        }
+    }
+
+    public var videoHeight: Int {
+        switch self {
+        case .smooth, .balanced: return 664
+        case .hd: return 936
+        case .ultra: return 1248
+        }
+    }
+
+    public var videoBitrate: Int {
+        switch self {
+        case .smooth: return 2_000_000
+        case .balanced: return 2_719_000
+        case .hd: return 4_500_000
+        case .ultra: return 8_000_000
+        }
+    }
+}

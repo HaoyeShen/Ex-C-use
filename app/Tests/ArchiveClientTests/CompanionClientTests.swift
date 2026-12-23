@@ -190,4 +190,30 @@ final class FakeInputs: AudioInputListing {
         let mic = MicStreamer()
         #expect(mic.deviceID == nil && !mic.running)  // default device, never opened here
     }
+
+    @Test func brainConnectionCloseSuppressesLateDisconnectAndStaleTasks() async throws {
+        let url = URL(string: "ws://127.0.0.1:1/v1/session")!
+        let conn = BrainConnection(url: url)
+        let staleTask = URLSession.shared.webSocketTask(with: url)
+        let activeTask = URLSession.shared.webSocketTask(with: url)
+        var closes: [String] = []
+        conn.onClose = { closes.append($0) }
+        conn.task = activeTask
+
+        // A late callback from a replaced task must never close the active connection.
+        conn.closed("Socket is not connected", from: staleTask)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        #expect(closes.isEmpty && conn.task === activeTask)
+
+        // Manual close clears callbacks so NSURLError ENOTCONN never surfaces after shutdown.
+        conn.close()
+        conn.closed("未能完成该操作。Socket未连接", from: activeTask)
+        try await Task.sleep(nanoseconds: 30_000_000)
+        #expect(closes.isEmpty && !conn.isOpen && conn.task == nil)
+    }
+
+    @Test func sessionConfigDefaultsAllowCloudPlannerTurns() {
+        let cfg = SessionConfig()
+        #expect(cfg.staleMs >= 4000)
+    }
 }

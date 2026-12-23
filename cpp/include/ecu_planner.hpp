@@ -20,7 +20,7 @@ struct ProviderSpec {
     bool is_external() const { return vendor == "archive-external"; }
     bool is_cli_harness() const {
         return vendor == "codex" || vendor == "codex-key" || vendor == "chatgpt" ||
-               vendor == "claude-code" || vendor == "dsh";
+               vendor == "claude-code" || vendor == "dsh" || vendor == "gemini-cli";
     }
 };
 

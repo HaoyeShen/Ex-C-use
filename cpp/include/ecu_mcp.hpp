@@ -38,6 +38,10 @@ private:
     std::string stream_path_;
     std::string carry_;
     bool sending_ = false;
+    std::mutex read_mu_;
+    int read_fd_ = -1;
+    std::string read_path_;
+    std::string read_carry_;
 };
 
 /// Pure C++20 MCP stdio server implementing JSON-RPC 2.0 and all 14 ex_c_use_* tools.

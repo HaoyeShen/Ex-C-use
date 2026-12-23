@@ -12,13 +12,14 @@ import Foundation
 /// category and thrown away (it can hold an email address or a masked key).
 /// The probes run at the same time, each with its own deadline.
 public enum AgentCLI: String, CaseIterable, Sendable {
-    case codex, claude, antigravity
+    case codex, claude, gemini, antigravity
 
     /// The executable's file name.
     public var binary: String {
         switch self {
         case .codex: return "codex"
         case .claude: return "claude"
+        case .gemini: return "gemini"
         case .antigravity: return "agy"
         }
     }
@@ -28,6 +29,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return ["login", "status"]
         case .claude: return ["auth", "status"]
+        case .gemini: return ["--version"]
         case .antigravity: return ["login", "--status"]
         }
     }
@@ -37,6 +39,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return "ChatGPT"
         case .claude: return "Claude"
+        case .gemini: return "Gemini CLI"
         case .antigravity: return "Antigravity"
         }
     }
@@ -49,9 +52,9 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return .provider(ChatGPTPlan.providerName)
         // Anthropic's terms do not let other apps route requests through a
-        // Claude Free, Pro, Max or Ultra plan, so a signed-in Claude Code
-        // leads to the Anthropic API key instead (docs/onboarding.md).
+        // Claude plan, so a signed-in Claude Code leads to the Anthropic API key.
         case .claude: return .manual("Anthropic")
+        case .gemini: return .provider("Gemini CLI")
         // No Antigravity route yet; Gemini with a key is the nearest one.
         case .antigravity: return .manual("Gemini")
         }
@@ -62,6 +65,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
         case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
+        case .gemini: return "通过本机已安装的 Gemini CLI 直接执行，支持 MCP 与独立调用。"
         case .antigravity: return "Ex C-use cannot use Antigravity yet. A Gemini API key works today."
         }
     }
@@ -71,6 +75,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
         switch self {
         case .codex: return "Use ChatGPT"
         case .claude: return "Add Anthropic key"
+        case .gemini: return "Use Gemini CLI"
         case .antigravity: return "Add Gemini key"
         }
     }
@@ -94,7 +99,7 @@ public enum AgentCLI: String, CaseIterable, Sendable {
                   let loggedIn = obj["loggedIn"] as? Bool
             else { return .unknown }
             return loggedIn ? .signedIn : .signedOut
-        case .antigravity:
+        case .gemini, .antigravity:
             return exitCode == 0 ? .signedIn : .signedOut
         }
     }

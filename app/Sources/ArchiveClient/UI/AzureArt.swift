@@ -71,23 +71,45 @@ struct AzurePointer: View {
 
     static let arrow: Path = {
         var path = Path()
-        // Sharp tip at (3, 3)
-        path.move(to: .init(x: 3, y: 3))
-        // Right leading edge down to right wingtip
-        path.addLine(to: .init(x: 20.6, y: 13.7))
-        path.addQuadCurve(to: .init(x: 20.1, y: 15.15), control: .init(x: 21.65, y: 14.35))
-        // Tapered inner notch to tail stem
-        path.addLine(to: .init(x: 13.9, y: 15.85))
-        // Sleek angled stem down-right
-        path.addLine(to: .init(x: 17.55, y: 23.1))
-        path.addQuadCurve(to: .init(x: 17.1, y: 24.25), control: .init(x: 17.95, y: 23.9))
-        path.addLine(to: .init(x: 14.85, y: 25.35))
-        path.addQuadCurve(to: .init(x: 13.7, y: 24.95), control: .init(x: 14.1, y: 25.7))
-        // Stem inner edge back to left notch
-        path.addLine(to: .init(x: 10.25, y: 17.85))
-        // Left wingtip
-        path.addLine(to: .init(x: 5.5, y: 22.1))
-        path.addQuadCurve(to: .init(x: 4.15, y: 21.45), control: .init(x: 4.55, y: 22.95))
+        // Smoothly rounded apex anchored with click hotspot at (3, 3).
+        path.move(to: .init(x: 3.00, y: 4.75))
+        path.addCurve(to: .init(x: 4.65, y: 3.25),
+                      control1: .init(x: 2.52, y: 3.05),
+                      control2: .init(x: 3.00, y: 2.50))
+        // Gently bowed right leading flank to plump rounded wingtip.
+        path.addCurve(to: .init(x: 19.25, y: 12.15),
+                      control1: .init(x: 9.75, y: 5.55),
+                      control2: .init(x: 15.20, y: 8.80))
+        path.addCurve(to: .init(x: 19.35, y: 15.45),
+                      control1: .init(x: 21.25, y: 13.38),
+                      control2: .init(x: 21.10, y: 15.28))
+        // Tangent-continuous underside sweeping into inner right notch.
+        path.addCurve(to: .init(x: 15.10, y: 15.80),
+                      control1: .init(x: 18.00, y: 15.62),
+                      control2: .init(x: 16.35, y: 15.52))
+        path.addCurve(to: .init(x: 14.85, y: 17.55),
+                      control1: .init(x: 14.18, y: 16.02),
+                      control2: .init(x: 14.30, y: 16.45))
+        // Sleek angled stem with semicircular pill endcap.
+        path.addCurve(to: .init(x: 17.15, y: 22.90),
+                      control1: .init(x: 15.65, y: 19.35),
+                      control2: .init(x: 16.55, y: 21.45))
+        path.addCurve(to: .init(x: 14.05, y: 24.30),
+                      control1: .init(x: 17.70, y: 24.08),
+                      control2: .init(x: 14.85, y: 25.40))
+        path.addCurve(to: .init(x: 11.45, y: 18.55),
+                      control1: .init(x: 13.20, y: 22.40),
+                      control2: .init(x: 12.20, y: 20.30))
+        // Continuous inner left notch flowing into rounded left wingtip.
+        path.addCurve(to: .init(x: 6.18, y: 21.25),
+                      control1: .init(x: 10.65, y: 16.95),
+                      control2: .init(x: 8.40, y: 19.05))
+        path.addCurve(to: .init(x: 3.92, y: 20.25),
+                      control1: .init(x: 4.92, y: 22.52),
+                      control2: .init(x: 3.80, y: 22.02))
+        path.addCurve(to: .init(x: 3.00, y: 4.75),
+                      control1: .init(x: 3.45, y: 15.05),
+                      control2: .init(x: 3.08, y: 9.48))
         path.closeSubpath()
         return path
     }()
@@ -95,11 +117,22 @@ struct AzurePointer: View {
     /// Left-half specular facet from tip to inner spine for subtle 3D depth.
     private static let highlightFacet: Path = {
         var path = Path()
-        path.move(to: .init(x: 3.35, y: 3.45))
-        path.addLine(to: .init(x: 11.4, y: 16.5))
-        path.addLine(to: .init(x: 10.25, y: 17.85))
-        path.addLine(to: .init(x: 5.5, y: 22.1))
-        path.addQuadCurve(to: .init(x: 4.15, y: 21.45), control: .init(x: 4.55, y: 22.95))
+        path.move(to: .init(x: 3.25, y: 4.85))
+        path.addCurve(to: .init(x: 4.55, y: 3.55),
+                      control1: .init(x: 2.90, y: 3.55),
+                      control2: .init(x: 3.40, y: 3.05))
+        path.addCurve(to: .init(x: 11.15, y: 17.25),
+                      control1: .init(x: 6.75, y: 7.80),
+                      control2: .init(x: 9.35, y: 13.10))
+        path.addCurve(to: .init(x: 6.18, y: 21.25),
+                      control1: .init(x: 10.10, y: 17.65),
+                      control2: .init(x: 8.20, y: 19.25))
+        path.addCurve(to: .init(x: 4.08, y: 20.20),
+                      control1: .init(x: 4.95, y: 22.38),
+                      control2: .init(x: 3.98, y: 21.92))
+        path.addCurve(to: .init(x: 3.25, y: 4.85),
+                      control1: .init(x: 3.62, y: 15.05),
+                      control2: .init(x: 3.28, y: 9.48))
         path.closeSubpath()
         return path
     }()

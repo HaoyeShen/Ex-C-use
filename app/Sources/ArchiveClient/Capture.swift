@@ -40,6 +40,17 @@ public struct CaptureOptions: Sendable {
     public var showSystemPointer = false
     public var maxEdge: Int = 1280
     public var jpegQuality: Double = 0.7
+    public var videoWidth: Int = 1024
+    public var videoHeight: Int = 664
+    public var videoBitrate: Int = 2_719_000
+
+    public mutating func apply(_ quality: CaptureQuality) {
+        maxEdge = quality.maxEdge
+        jpegQuality = quality.jpegQuality
+        videoWidth = quality.videoWidth
+        videoHeight = quality.videoHeight
+        videoBitrate = quality.videoBitrate
+    }
     /// Send at least one frame this often even when nothing changed (s).
     public var heartbeat: Double = 1.0
     /// Let the model see Ex C-use's own windows (overlay, popover).
@@ -582,6 +593,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoWatchdog: DispatchSourceTimer?
     private static let idleVideoInterval = 0.125
     private static let minVideoInterval = 1.0 / 31
+    private static let minFeedbackVideoInterval = 1.0 / 60
     private var videoFeedbackTicket: UInt = 0
 
     /// Do not wait up to two idle watchdog ticks after a control result. Let a real
@@ -594,7 +606,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             self.videoFeedbackTicket &+= 1
             let ticket = self.videoFeedbackTicket
             let generation = self.filterGeneration
-            let due = max(boundary + 1.0 / 120, self.videoCapturedAt + Self.minVideoInterval)
+            let due = max(boundary + 1.0 / 120, self.videoCapturedAt + Self.minFeedbackVideoInterval)
             self.queue.asyncAfter(deadline: .now() + max(0, due - self.clock.now())) { [weak self, weak feed] in
                 guard let self, let feed, self.videoFeed === feed, feed.active,
                       self.videoFeedbackTicket == ticket, self.filterGeneration == generation,
@@ -615,7 +627,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             self.videoWatchdog = nil
             if let feed {
                 guard self.options.guardsFrames, self.bound != nil, self.lastHold == nil,
-                      let renderer = ScreenVideoRenderer() else { feed.end(.capture); self.updateCadence(); return }
+                      let renderer = ScreenVideoRenderer(width: self.options.videoWidth, height: self.options.videoHeight) else {
+                    feed.end(.capture); self.updateCadence(); return
+                }
                 self.videoFeed = feed
                 self.videoRenderer = renderer
                 self.videoSequence = 0
@@ -833,12 +847,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         let now = clock.now()
         let videoOn = videoFeed?.active == true
-        let sendVideo = videoOn && captured.map { $0 - videoCapturedAt >= Self.minVideoInterval } == true
         var feedback = false
         if let after = feedbackStart, let stamp = captured, stamp > after {
             feedback = stamp - after < 0.10 && lastCaptureTime <= after
             feedbackStart = nil
         }
+        let videoFloor = feedback ? Self.minFeedbackVideoInterval : Self.minVideoInterval
+        let sendVideo = videoOn && captured.map { $0 - videoCapturedAt >= videoFloor } == true
         let jpegRate = max(options.maxFPS, Self.cadence(after: lastInput.map { now - $0 } ?? .infinity,
                                                         privateApp: options.guardsFrames))
         // Video's cadence must not make the JPEG fallback do work at 30 fps
@@ -878,19 +893,22 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 if videoFeed != nil { endVideo(.target) }
                 return
             }
-            if sendJPEG, let jpeg = Self.jpeg(safe, quality: options.jpegQuality, context: ci),
-                  boundAlive(id), !stopped {
-                send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
-            }
+            // Prioritize live video rendering & WebRTC handoff before synchronous
+            // JPEG compression so 4K/high-res JPEG work never stalls feedback frames.
+            let projectedJpegSeq: UInt32? = sendJPEG ? (seq &+ 1) : (seq > 0 ? seq : nil)
             if sendVideo, let captured, let feed = videoFeed, feed.active, let renderer = videoRenderer {
                 videoSequence &+= 1
                 if let frame = renderer.render(safe, mapping: mapping, sequence: videoSequence,
                                                capturedAt: captured, context: ci, markSequence: feed.marksSequence,
-                                               jpegSequence: seq > 0 ? seq : nil),
+                                               jpegSequence: projectedJpegSeq),
                    boundAlive(id), !stopped {
                     videoCapturedAt = captured
                     feed.submit(frame)
                 }
+            }
+            if sendJPEG, let jpeg = Self.jpeg(safe, quality: options.jpegQuality, context: ci),
+                  boundAlive(id), !stopped {
+                send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
             }
         } else {
             guard sendJPEG, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }

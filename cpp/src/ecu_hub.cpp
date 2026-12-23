@@ -602,7 +602,7 @@ void Hub::handle_ws_client(int fd) {
 
                 ecu::json::Value rdata = ecu::json::Value::object();
                 rdata["session"] = session->session_id;
-                rdata["brain"] = "ex_c_use_cpp/1.3.19";
+                rdata["brain"] = "ex_c_use_cpp/1.3.20";
                 rdata["provider"] = cfg_.provider;
                 if (session->automatic_input) rdata["automatic_input"] = true;
                 rdata["decider"] = "local:";
@@ -858,11 +858,14 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         const auto* tv = data->get("text");
         if (tv && tv->is_string() && !tv->as_string().empty()) {
             const bool is_replay = data->get("replay") && data->get("replay")->as_bool();
+            const std::string prov_ov = (data->get("provider") && data->get("provider")->is_string())
+                                            ? data->get("provider")->as_string()
+                                            : "";
             if (!is_replay && data->get("spoken") && data->get("spoken")->as_bool()) {
                 auto words = speech::clean(tv->as_string());
                 accept_speech(s, {words, {}, speech::is_stop(words)});
             } else {
-                start_task_on_session(s, tv->as_string(), "", "", is_replay ? "model" : "user");
+                start_task_on_session(s, tv->as_string(), prov_ov, "", is_replay ? "model" : "user");
             }
         }
     } else if (type == "task.activate" && data && data->is_object()) {
@@ -1867,6 +1870,7 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                                    const std::string& origin,
                                    int max_turns,
                                    int max_seconds) {
+    std::string eff_provider = provider_override.empty() ? cfg_.provider : provider_override;
     std::lock_guard transition(s->transition_mu);
     if (!s->alive.load()) return 0;
     stop_active_tasks(s, "stopped");
@@ -1875,25 +1879,31 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
     int64_t tid = 0;
     std::string mode_snap;
     ecu::json::Value task_rec = ecu::json::Value::object();
+    const bool reject_external = ecu::planner::resolve_provider(eff_provider).is_external();
     {
         std::lock_guard<std::mutex> lock(s->state_mu);
         s->cancel_audio_locked();
         s->task_cancel = token;
         tid = s->next_task_id++;
-        s->reset_input_locked();
+        // Preserve active external MCP input/drive channel when running a parallel user API task.
+        if (s->active_channel.empty()) s->reset_input_locked();
         mode_snap = mode_override.empty() ? (s->automatic_input ? "auto" : s->mode) : mode_override;
         task_rec["id"] = tid;
         task_rec["task_id"] = std::to_string(tid);
-        task_rec["state"] = "active";
+        task_rec["state"] = reject_external ? "failed" : "active";
         task_rec["title"] = text;
         task_rec["origin"] = origin;
         task_rec["mode"] = mode_snap;
-        task_rec["notes"] = ecu::json::Value::array();
+        ecu::json::Value notes = ecu::json::Value::array();
+        if (reject_external) {
+            notes.as_array().push_back("当前为外部 MCP 模式，未配置并行自备 API；请先选择内置或自备模型。");
+        }
+        task_rec["notes"] = std::move(notes);
         s->tasks.push_back(task_rec);
     }
     emit_task_updated(s, task_rec);
+    if (reject_external) return tid;
 
-    std::string eff_provider = provider_override.empty() ? cfg_.provider : provider_override;
     launch([this, s, tid, text, eff_provider, mode_snap, max_turns, max_seconds, token]() {
         ecu::planner::TaskRequest treq;
         treq.task_id = tid;
@@ -1936,10 +1946,28 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
             if (!arr || !arr->is_array() || arr->as_array().empty())
                 return {State::interrupted, "未收到操作结果"};
             auto reply = arr->as_array().front().as_string_or("");
-            if (automatic && value->get("route_refused") && value->get("route_refused")->as_bool())
+            if (automatic && value->get("route_refused") && value->get("route_refused")->as_bool()) {
+                std::cerr << "ecu-hub builtin action route_refused\n" << std::flush;
                 return {State::refused, "后台不支持此系统快捷键，确认没有发送。请判断是否确实需要前台。"};
-            if (!value->get("executed") || !value->get("executed")->as_bool())
+            }
+            if (value->get("safe_refusal") && value->get("safe_refusal")->as_bool()) {
+                const std::string reason = value->get("refusal_reason")
+                    ? value->get("refusal_reason")->as_string_or(reply)
+                    : reply;
+                std::cerr << "ecu-hub builtin action refused safely: " << reason << "\n" << std::flush;
+                if (reason.starts_with("stale_target")) {
+                    return {State::refused, "确认没有发送（页面或窗口在思考期间已变化：" + reason + "）。已附最新画面，请核对当前位置后继续。"};
+                }
+                if (reason.starts_with("no_target_app") || reason.starts_with("off_target_") ||
+                    reason.starts_with("window coordinates unavailable")) {
+                    return {State::refused, "确认没有发送（未能命中目标应用或可见窗口：" + reason + "）。请确认应用窗口已打开，必要时先 open 应用或改用 drive 前台。"};
+                }
+                return {State::refused, "确认没有发送（" + reason + "）。请根据最新画面调整操作。"};
+            }
+            if (!value->get("executed") || !value->get("executed")->as_bool()) {
+                std::cerr << "ecu-hub builtin action interrupted: " << reply << "\n" << std::flush;
                 return {State::interrupted, reply};
+            }
             if (const auto* after = value->get("feedback_after"); after && after->is_number())
                 captured_after = std::max(captured_after, after->as_double());
             std::optional<bool> changed;
@@ -2047,21 +2075,38 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
     const bool has_timeline = (timeline_ptr != nullptr);
     const size_t max_lines = has_timeline ? 64 : 32;
     if (line_arr.empty() || line_arr.size() > max_lines) return fail("invalid lines");
-    if (!expected_table.empty() && (has_timeline || line_arr.size() != 1)) {
+    if (!expected_table.empty() && has_timeline) {
         return fail("一次使用一个控件编号，请重新查看后执行下一步。");
     }
 
+    const std::string lane_owner = (client_label == "builtin")
+        ? "builtin"
+        : (channel_id.empty() ? "mcp" : channel_id);
     uint64_t frame_seq = 0;
     int64_t hold_gen = 0, stop_gen = 0;
     std::string before_jpeg;
     std::string mode_snapshot;
     bool automatic_snapshot = false;
     {
-        std::lock_guard<std::mutex> lock(s->state_mu);
+        std::unique_lock<std::mutex> lock(s->state_mu);
         if (s->privacy_blocked_locked()) return fail("隐私保护已暂停共享。" + s->privacy_reason_locked());
         if (planned_generation && *planned_generation != s->hold_generation)
             return fail("stale_frame：隐私保护状态已变化，请重新查看画面。");
-        if (s->action_busy) return fail("busy: another input is running");
+        if (s->action_busy) {
+            // Same track concurrent calls still reject immediately; different tracks
+            // (built-in API vs external MCP) politely arbitrate on the input lane.
+            if (s->input_owner == lane_owner) return fail("busy: another input is running");
+            const auto lane_wait = std::chrono::milliseconds(lane_owner == "builtin" ? 8000 : 1500);
+            s->state_cv.wait_for(lock, lane_wait, [&] {
+                return !s->action_busy || !s->alive.load() || (cancelled && cancelled->load()) ||
+                       s->privacy_blocked_locked() || (planned_generation && *planned_generation != s->hold_generation);
+            });
+            if (s->privacy_blocked_locked()) return fail("隐私保护已暂停共享。" + s->privacy_reason_locked());
+            if (planned_generation && *planned_generation != s->hold_generation)
+                return fail("stale_frame：隐私保护状态已变化，请重新查看画面。");
+            if (!s->alive.load() || (cancelled && cancelled->load())) return fail("操作已取消。");
+            if (s->action_busy) return fail("busy: another input is running");
+        }
         hold_gen = s->hold_generation;
         stop_gen = s->stop_generation;
         if (!s->alive.load() || (cancelled && cancelled->load())) return fail("操作已取消。");
@@ -2091,12 +2136,15 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             }
         }
         s->action_busy = true;
+        s->input_owner = lane_owner;
     }
     struct BusyGuard {
         std::shared_ptr<Session> sess;
         ~BusyGuard() {
             std::lock_guard<std::mutex> lock(sess->state_mu);
             sess->action_busy = false;
+            sess->input_owner.clear();
+            sess->state_cv.notify_all();
         }
     } busy_guard{s};
     auto can_send = [&] {
@@ -2174,6 +2222,19 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 }
                 expanded_lines.push_back(line);
                 parsed_cmds.push_back(std::get<ecu::commands::ParsedCommand>(*parsed));
+            }
+        }
+
+        if (!expected_table.empty() && parsed_cmds.size() > 1) {
+            if (parsed_cmds.size() > 16) {
+                return fail("一次最多并发点击 16 个控件，请分批查看后执行。");
+            }
+            std::set<int64_t> seen_el_ids;
+            for (const auto& cmd : parsed_cmds) {
+                const auto* nv = cmd.args.get("n");
+                if (cmd.verb != "el_press" || !nv || !nv->is_int() || !seen_el_ids.insert(nv->as_int()).second) {
+                    return fail("一次只能并发点击多个独立控件（多条 press #N）或执行单条控件操作，请重新查看后执行下一步。");
+                }
             }
         }
 
@@ -2281,14 +2342,42 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             s->safety.record_executed(p.parsed, s->reported_held);
         };
         bool route_refused = false;
+        bool saw_failure = false;
+        bool all_safe_refusal = true;
+        std::string first_refusal_reason;
+        auto is_safe_refusal = [](std::string_view err, std::string_view via) {
+            if (via != "none") return false;
+            return err.starts_with("stale_target") ||
+                   err.starts_with("no_target_app") ||
+                   err.starts_with("element_disabled") ||
+                   err.starts_with("off_target_window") ||
+                   err.starts_with("off_target_element") ||
+                   err.starts_with("off_target_app") ||
+                   err.starts_with("window coordinates unavailable") ||
+                   err.starts_with("no_frame_mapping") ||
+                   err.starts_with("ax_focus_failed") ||
+                   err.starts_with("bad_command:") ||
+                   err.starts_with("mouse_held:") ||
+                   err.starts_with("open_not_found") ||
+                   err.starts_with("open_invalid_url");
+        };
         auto record_failure = [&](const PreparedCmd& p, const json::Value& r) {
+            saw_failure = true;
             const auto* obs = r.get("observed");
             if (mode_snapshot == "background" && prepared.size() == 1 && obs && obs->is_object() &&
                 obs->get("route_refused") && obs->get("route_refused")->as_bool()) {
                 route_refused = true;
                 results.as_array().push_back(p.line + " (后台不支持此系统快捷键，未发送)");
             } else {
+                const std::string via = (obs && obs->is_object() && obs->get("via"))
+                    ? obs->get("via")->as_string_or("")
+                    : "";
                 auto err = r.get("error") ? r.get("error")->as_string_or("failed") : "failed";
+                if (!is_safe_refusal(err, via)) {
+                    all_safe_refusal = false;
+                } else if (first_refusal_reason.empty()) {
+                    first_refusal_reason = err;
+                }
                 results.as_array().push_back(p.line + " (" + err + ")");
             }
         };
@@ -2340,6 +2429,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 double received_at = 0;
                 auto r = s->wait_reply(p.cid, 10000, &received_at);
                 if (!r) {
+                    saw_failure = true;
+                    all_safe_refusal = false;
                     results.as_array().push_back(p.line + (can_send() ? " (timeout)" :
                         " (cancelled: 操作已中断，可能已执行，请先核对结果)"));
                 } else if (r->get("ok") && r->get("ok")->as_bool()) {
@@ -2378,6 +2469,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                     sfin["risk"] = p.verdict.risk;
                     sfin["reason"] = p.verdict.reason;
                     s->send_envelope("computer.safety.finished", std::move(sfin));
+                    saw_failure = true;
+                    if (first_refusal_reason.empty()) first_refusal_reason = p.verdict.reason;
                     results.as_array().push_back(p.line + " (blocked: " + p.verdict.reason + ")");
                     continue;
                 }
@@ -2405,6 +2498,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                     if (!s->send_envelope("confirm.request", std::move(creq))) {
                         std::lock_guard<std::mutex> lock(s->state_mu);
                         s->pending.erase(conf_id);
+                        saw_failure = true;
+                        all_safe_refusal = false;
                         results.as_array().push_back(p.line + " (客户端已断开)");
                         continue;
                     }
@@ -2425,6 +2520,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                         sfin["risk"] = p.verdict.risk;
                         sfin["reason"] = creply ? "用户已取消" : "确认超时";
                         s->send_envelope("computer.safety.finished", std::move(sfin));
+                        saw_failure = true;
+                        all_safe_refusal = false;
                         results.as_array().push_back(p.line + " (cancelled)");
                         continue;
                     }
@@ -2451,6 +2548,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 if (!s->send_envelope("computer.commands", std::move(wdata))) {
                     std::lock_guard<std::mutex> lock(s->state_mu);
                     s->pending.erase(p.cid);
+                    saw_failure = true;
+                    all_safe_refusal = false;
                     results.as_array().push_back(p.line + " (客户端已断开)");
                     continue;
                 }
@@ -2458,6 +2557,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 double received_at = 0;
                 auto r = s->wait_reply(p.cid, 10000, &received_at);
                 if (!r) {
+                    saw_failure = true;
+                    all_safe_refusal = false;
                     results.as_array().push_back(p.line + (can_send() ? " (timeout)" :
                         " (cancelled: 操作已中断，可能已执行，请先核对结果)"));
                 } else if (r->get("ok") && r->get("ok")->as_bool()) {
@@ -2476,6 +2577,10 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         out["mode"] = mode_snapshot;
         if (prepared.size() == 1) out["executed"] = any_ok;
         if (route_refused) out["route_refused"] = true;
+        if (!any_ok && saw_failure && all_safe_refusal && client_label == "builtin") {
+            out["safe_refusal"] = true;
+            if (!first_refusal_reason.empty()) out["refusal_reason"] = first_refusal_reason;
+        }
         {
             std::lock_guard lock(s->state_mu);
             s->describe_input_locked(out);
@@ -2519,7 +2624,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 // Navigation can outlast the usual compositor grace period.
                 // Use the existing deadline, never a second wait after it.
                 const auto slack_end = wait_for_change ? deadline :
-                    std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(38));
+                    std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
                 s->state_cv.wait_until(lock, slack_end, [&] {
                     return invalidated() || (ready() && s->ring.back().raw_jpeg != before_jpeg);
                 });
