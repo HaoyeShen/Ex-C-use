@@ -26,9 +26,18 @@ swift build --package-path app -c release --product ArchiveApp
 
 `BrainProcessTests` 在独立临时目录中启动原生服务。它检查端口冲突、所有者凭据、模型切换、语音参数和父进程退出。它也使用设置页的实际参数验证备注的增删、去重和两种存储格式的兼容性，遇到损坏文件或未知版本时保留原件。控制地址由子进程发布到本次测试的临时 HOME。退出后校验标记和套接字已清理。模拟模式使用灰色画面和本地脚本模型。自动模式测试用事件记录器核对前后台投递，不移动系统指针。
 
+## 设置与客户端自动检测
+
+`ArchiveHubTests` 使用隔离窗口，在深浅外观下比较首页、五个分区、任务详情和滚动后的边缘颜色，检查快速返回、搜索词保留与原生安全输入框。`HarnessDiscoveryTests` 以合成列表模拟应用安装、启动、退出、扫描失败、并发刷新及移除，区分桌面进程与 MCP 加载状态。接入演练还会在独立目录中核对空列表、残留配置、未知应用、命令行可执行位和过期进程标记。
+
+```sh
+./app/scripts/test.sh -j 6 --filter 'ArchiveHubTests|HarnessDiscoveryTests|InterfaceLanguageTests'
+./cpp/build/ecu-connect --rehearse
+```
+
 ## 启用 WebRTC
 
-公开下载的 1.3.21 构建 25 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
+公开下载的 1.3.22 构建 26 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
 
 ```sh
 (

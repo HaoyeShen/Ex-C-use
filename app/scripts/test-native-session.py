@@ -725,6 +725,11 @@ def mcp_presence(binary):
     with TemporaryDirectory(prefix="ecu-client-", dir="/tmp") as tmp:
         root = Path(tmp)
         env = dict(HOME=tmp, PATH="/usr/bin:/bin")
+        # A profile alone no longer implies an installed adapter. Supply a
+        # synthetic app record so this test is independent of installed apps.
+        bundle = root / "Applications/Codex.app/Contents"
+        bundle.mkdir(parents=True)
+        (bundle / "Info.plist").write_text("<plist><dict/></plist>")
         shutil.copytree(ROOT / "app/Resources/Skills/ex-c-use", root / ".codex/skills/ex-c-use")
         config = root / ".codex/config.toml"
         fixture = ('[mcp_servers.ex_c_use]\ncommand = "/Applications/Wingpin.app/Contents/MacOS/ecu-mcp"\n'
@@ -736,6 +741,10 @@ def mcp_presence(binary):
                                            env=env, cwd=tmp, timeout=5)
             return next(row["state"] for row in json.loads(rows) if row["id"] == "codex")
 
+        assert state() == "configured"
+        impostor = root / f".ex-c-use/clients/codex.{os.getpid()}.ready"
+        impostor.parent.mkdir(parents=True, exist_ok=True)
+        impostor.touch(mode=0o600)
         assert state() == "configured"
         with subprocess.Popen([binary.with_name("ecu-mcp"), "--client", "codex"], env=env, cwd=tmp,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -751,7 +760,7 @@ def mcp_presence(binary):
             marker = root / f".ex-c-use/clients/codex.{proc.pid}.ready"
             try:
                 assert not marker.exists()
-                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.21-cpp20"}
+                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.22-cpp20"}
                 tools = call(2, "tools/list")["tools"]
                 assert len({tool["name"] for tool in tools if tool["name"].startswith("ex_c_use_")}) == 14
                 by_name = {tool["name"]: tool["inputSchema"] for tool in tools}

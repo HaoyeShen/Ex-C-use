@@ -3,6 +3,7 @@
 #include "ecu_profile.hpp"
 
 #include <CommonCrypto/CommonDigest.h>
+#include <libproc.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <algorithm>
@@ -82,25 +83,35 @@ bool regular(const fs::path& path) {
     return fs::is_regular_file(path, ec);
 }
 
-fs::path application(const fs::path& home, const string& name) {
-    for (auto folder : {home / "Applications", fs::path("/Applications")}) {
-        if (directory(folder / name)) return folder / name;
-    }
-    return {};
-}
+// Lookup only the supported bundle names and executables. Discovery never
+// runs a client, loads its code, or treats a leftover config as an install.
+struct Discovery {
+    const fs::path& home;
+    bool system_paths = true;
 
-bool executable(const fs::path& home, const string& command) {
-    vector<fs::path> paths = {home / ".local/bin", "/opt/homebrew/bin", "/usr/local/bin", home / ".npm-global/bin",
-                              home / ".bun/bin", home / ".volta/bin", home / ".claude/local"};
-    std::error_code ec;
-    for (const auto& node : fs::directory_iterator(home / ".nvm/versions/node", ec))
-        paths.push_back(node.path() / "bin");
-    for (const auto& folder : paths) {
-        auto file = folder / command;
-        if (regular(file) && ::access(file.c_str(), X_OK) == 0) return true;
+    fs::path application(const string& name) const {
+        for (const auto& folder : {home / "Applications", fs::path("/Applications")}) {
+            if (!system_paths && folder == "/Applications") continue;
+            auto bundle = folder / (name + ".app");
+            if (regular(bundle / "Contents/Info.plist")) return bundle;
+        }
+        return {};
     }
-    return false;
-}
+
+    vector<fs::path> command_paths() const {
+        vector<fs::path> paths = {home / ".local/bin", home / ".npm-global/bin",
+                                  home / ".bun/bin", home / ".volta/bin", home / ".claude/local"};
+        if (system_paths) {
+            paths.emplace_back("/opt/homebrew/bin");
+            paths.emplace_back("/usr/local/bin");
+        }
+        std::error_code ec;
+        const fs::directory_iterator end;
+        for (fs::directory_iterator it(home / ".nvm/versions/node", ec); !ec && it != end; it.increment(ec))
+            paths.push_back(it->path() / "bin");
+        return paths;
+    }
+};
 
 struct Client {
     string id;
@@ -110,35 +121,44 @@ struct Client {
     string variant;
 };
 
-vector<Client> candidates(const fs::path& home) {
+vector<Client> candidates(Discovery discovery, bool include_profiles = false) {
+    const auto& home = discovery.home;
+    const auto paths = discovery.command_paths();
+    auto app = [&](const string& name) { return discovery.application(name); };
+    auto executable = [&](const string& command) {
+        return std::any_of(paths.begin(), paths.end(), [&](const fs::path& folder) {
+            const auto file = folder / command;
+            return regular(file) && ::access(file.c_str(), X_OK) == 0;
+        });
+    };
+    auto profile = [&](const string& id) { return include_profiles && regular(home / configs.at(id)); };
     vector<Client> rows;
-    auto app = [&](const string& name) { return application(home, name + ".app"); };
     const auto gpt = app("ChatGPT"), codex = app("Codex"), key = app("Codex API Key");
-    const auto desktop = app("Claude"), dsh = app("DeepSeek Harness"), toge = app("Togedoc Harness");
+    const auto desktop = app("Claude"), dsh = app("DeepSeek Harness");
     const auto google = app("Antigravity"), code = app("Visual Studio Code"), ollama = app("Ollama");
-    const bool cli = executable(home, "codex") || (!gpt.empty() && regular(gpt / codex_binary));
-    if (!codex.empty() || cli || regular(home / configs.at("codex")))
+    const bool cli = executable("codex") || (!gpt.empty() && regular(gpt / codex_binary));
+    if (!codex.empty() || cli || profile("codex"))
         rows.push_back({"codex", "Codex", codex.empty() ? gpt : codex, cli ? "ChatGPT plan" : "", "标准版"});
-    if (!key.empty() || regular(home / configs.at("codex-key"))) {
+    if (!key.empty() || profile("codex-key")) {
         const bool nested = !key.empty() && regular(key / "Contents/Resources/ChatGPT.app" / codex_binary);
         rows.push_back({"codex-key", "Codex API Key", key, nested ? "Codex API Key" : "", ""});
     }
-    const bool cc = executable(home, "claude");
-    if (cc || directory(home / claude / "claude-code-sessions") || regular(home / configs.at("claude-code")))
+    const bool cc = executable("claude");
+    if (cc || ((!desktop.empty() || include_profiles) && directory(home / claude / "claude-code-sessions")) ||
+        profile("claude-code"))
         rows.push_back({"claude-code", "Claude Code", desktop, cc ? "Claude Code" : "", cc ? "CLI" : "桌面版"});
-    if (!desktop.empty() || regular(home / configs.at("claude")))
+    if (!desktop.empty() || profile("claude"))
         rows.push_back({"claude", "Claude Desktop", desktop, "", ""});
-    const bool has_dsh = executable(home, "dsh") || (!dsh.empty() && regular(dsh / "Contents/Resources/runtime/cli/bin/dsh"));
-    if (!dsh.empty() || directory(home / profiles) || has_dsh)
+    const bool has_dsh = executable("dsh") || (!dsh.empty() && regular(dsh / "Contents/Resources/runtime/cli/bin/dsh"));
+    if (!dsh.empty() || (include_profiles && directory(home / profiles)) || has_dsh)
         rows.push_back({"deepseek", "DeepSeek Harness", dsh, has_dsh ? "DeepSeek Harness" : "", ""});
-    if (!toge.empty()) rows.push_back({"togedoc", "Togedoc Harness", toge, "", ""});
-    if (!google.empty() || regular(home / configs.at("antigravity")))
+    if (!google.empty() || profile("antigravity"))
         rows.push_back({"antigravity", "Antigravity", google, "", ""});
-    const bool has_gemini = executable(home, "gemini");
-    if (has_gemini || regular(home / configs.at("gemini")))
+    const bool has_gemini = executable("gemini");
+    if (has_gemini || profile("gemini"))
         rows.push_back({"gemini", "Gemini CLI", "", has_gemini ? "Gemini CLI" : "", has_gemini ? "CLI" : "配置"});
-    if (!code.empty()) rows.push_back({"vscode", "VS Code", code, "", ""});
-    if (!ollama.empty() || executable(home, "ollama")) rows.push_back({"ollama", "Ollama", ollama, "Local", "本机"});
+    if (!code.empty() || profile("vscode")) rows.push_back({"vscode", "VS Code", code, "", ""});
+    if (!ollama.empty() || executable("ollama")) rows.push_back({"ollama", "Ollama", ollama, "Local", "本机"});
     return rows;
 }
 
@@ -170,6 +190,7 @@ struct Connector {
     fs::path home;
     fs::path app;
     fs::path resources;
+    fs::path sibling_mcp{};
 
     Plan plan(const string& client, bool remove = false) const {
         Plan out;
@@ -225,16 +246,25 @@ struct Connector {
                 auto end = name.data() + name.size() - 6;
                 const auto [p, error] = std::from_chars(name.data() + client.size() + 1, end, pid);
                 struct stat st{};
-                if (error == std::errc{} && p == end && pid > 1 && ::lstat(file.path().c_str(), &st) == 0 &&
-                    S_ISREG(st.st_mode) && st.st_uid == ::getuid() && ::kill(pid, 0) == 0) return true;
+                if (error != std::errc{} || p != end || pid <= 1 || ::lstat(file.path().c_str(), &st) != 0 ||
+                    !S_ISREG(st.st_mode) || st.st_uid != ::getuid() || ::kill(pid, 0) != 0) continue;
+                // A stale marker may name a reused PID or a still-running
+                // bridge from an older install. Neither is this connection.
+                std::array<char, PROC_PIDPATHINFO_MAXSIZE> binary{};
+                if (::proc_pidpath(pid, binary.data(), static_cast<uint32_t>(binary.size())) <= 0) continue;
+                const fs::path live(binary.data());
+                // A signed staging copy runs its own sibling during verification.
+                // In an installed bundle these two paths are identical.
+                if (live == app / "Contents/MacOS/ecu-mcp" ||
+                    (!sibling_mcp.empty() && live == sibling_mcp)) return true;
             }
         }
         return false;
     }
 
-    Value inventory() const {
+    Value inventory(bool system_paths = true) const {
         Value rows = Value::array();
-        for (const auto& client : candidates(home)) {
+        for (const auto& client : candidates({home, system_paths})) {
             string status = "unsupported";
             if (configs.contains(client.id)) {
                 try {
@@ -280,6 +310,35 @@ void rehearse(const fs::path& app, const fs::path& resources) {
         fs::path folder;
         ~Cleanup() { std::error_code ec; fs::remove_all(folder, ec); }
     } cleanup{tmp};
+    // Empty -> install -> remove -> reinstall, without inspecting system
+    // applications or executing the synthetic CLI. No profile may be written.
+    const auto isolated = fs::path(tmp) / "inventory";
+    const Connector inventory{isolated, app, resources};
+    const auto configs_only = isolated / configs.at("codex");
+    fixture(isolated / ".ex-c-use/clients" / ("codex." + std::to_string(::getpid()) + ".ready"), "");
+    require(!inventory.loaded("codex"));
+    fixture(configs_only, "# preserved\n");
+    fixture(isolated / "Applications/Unknown Harness.app/Contents/Info.plist", "fixture");
+    fixture(isolated / "Applications/Togedoc Harness.app/Contents/Info.plist", "fixture");
+    require(inventory.inventory(false).as_array().empty());
+    const auto codex_app = isolated / "Applications/Codex.app/Contents/Info.plist";
+    fixture(codex_app, "fixture");
+    auto current = inventory.inventory(false);
+    require(current.as_array().size() == 1 && current.as_array()[0].get("id")->as_string() == "codex");
+    const auto command = isolated / ".local/bin/gemini";
+    fixture(command, "#!/bin/sh\nexit 1\n");
+    require(inventory.inventory(false).as_array().size() == 1);
+    require(::chmod(command.c_str(), 0700) == 0);
+    require(inventory.inventory(false).as_array().size() == 2);
+    fs::remove(codex_app);
+    current = inventory.inventory(false);
+    require(current.as_array().size() == 1 && current.as_array()[0].get("id")->as_string() == "gemini");
+    require(!fs::exists(isolated / configs.at("gemini")) && !fs::exists(isolated / skills.at("codex")));
+    fs::remove(command);
+    require(inventory.inventory(false).as_array().empty());
+    require(read_profile(isolated, configs.at("codex"))->data == "# preserved\n");
+    fixture(codex_app, "fixture");
+    require(inventory.inventory(false).as_array().size() == 1);
     Connector c{tmp, app, resources};
     fs::create_directories(c.home / profiles / "desktop");
     fs::create_directories(c.home / profiles / "web");
@@ -366,7 +425,7 @@ int run(const fs::path& executable, int argc, char** argv) {
     }
     const char* home = std::getenv("HOME");
     require(home && *home && fs::path(home).is_absolute());
-    const Connector c{home, target, resources};
+    const Connector c{home, target, resources, executable.parent_path() / "ecu-mcp"};
     if (argc == 1 && string_view(argv[0]) == "--inventory") {
         std::cout << json::dump(c.inventory()) << "\n";
         return 0;
@@ -376,7 +435,7 @@ int run(const fs::path& executable, int argc, char** argv) {
     if (argc == 2 && (string_view(argv[0]) == "--connect" || string_view(argv[0]) == "--disconnect")) {
         const string id(argv[1]);
         if (!configs.contains(id)) return 2;
-        const auto available = candidates(home);
+        const auto available = candidates({home}, string_view(argv[0]) == "--disconnect");
         if (std::none_of(available.begin(), available.end(), [&](const Client& row) { return row.id == id; })) return 4;
         c.apply({id}, string_view(argv[0]) == "--disconnect");
         return 0;

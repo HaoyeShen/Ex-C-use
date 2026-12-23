@@ -89,7 +89,7 @@ struct ArchiveInstall {
         try verify(dest)
         print(ECUL10n.text("应用副本签名校验通过。"))
         try connect(dest,testing:true)
-        print(ECUL10n.text("七种客户端配置的临时接入与回滚演练通过。"))
+        print(ECUL10n.text("八种客户端配置的临时接入与回滚演练通过。"))
         var refused=false
         do {try copy(source:Bundle.main.bundleURL,to:dest)} catch {refused=true}
         guard refused else {throw SwapError(ECUL10n.text("已有应用未受到覆盖保护。"))}

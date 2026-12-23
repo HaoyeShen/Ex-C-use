@@ -2,7 +2,7 @@
 
 **Wingpin（WPin）** 是面向 Apple Silicon Mac 的桌面助手。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
 
-**[下载 Wingpin 1.3.21 · 构建 25（DMG，22.4 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/72289d665ce111118829286ba39818a8ed87a85d/v1.3.21/Wingpin-1.3.21-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/72289d665ce111118829286ba39818a8ed87a85d/v1.3.21/Wingpin-1.3.21-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.21)
+**[下载 Wingpin 1.3.22 · 构建 26（DMG，22.3 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.22)
 
 适用于 **Apple Silicon · macOS 14 及以上**。采用自研 C++20 后端、Swift 原生客户端和 WebRTC 实时视觉通道，运行时无需 Python。
 
@@ -15,11 +15,11 @@
 
 ## 这一版有什么变化
 
-- **操作和核对**　规划器可以直接定位、聚焦和填写原生控件。对明确要求在 Chrome 打开的单个网址，支持在核对焦点和地址后按一次回车，随后再检查页面。明确要求只填写时会拦截提交按键。
-- **减少步骤间的等待**　实时视觉优先选取已配对的新帧。原生控件查询超时时可以回到视觉判断，隐私暂停时仍然扣留画面。
-- **模型和语言**　界面支持跟随系统、简体中文和 English。为支持的服务保存密钥后可以加载和搜索可用模型，仍可手动填写。
-- **控制台和指针**　回车发送任务，Shift 加回车换行。指针下方的水滴显示状态，任务结束时收起，未执行的移动会取消。
-- **设置和导航**　彩色磨砂首页跟随系统切换深浅外观。按钮提供悬停和按压反馈，进入详情和返回列表的动画方向相反。开启「减弱动态效果」后只做短暂淡入淡出。
+- **统一深浅外观**　设置首页、接入中心、各分区、任务详情和首次引导共用同一层彩色背景。点击按钮时有回弹，切页时高光沿卡片边缘移动。macOS 26 支持原生交互玻璃，开启「减弱动态效果」后只保留短暂淡入淡出。
+- **自动检测客户端**　接入中心只列出已适配且检测到的客户端。即使列表为空，安装或卸载后也能自动刷新。应用运行状态和 MCP 加载状态分开显示，扫描不会改写配置或技能。
+- **稳定性与可读性**　重复刷新时合并扫描，忽略旧版进程留下的连接标记。改进中英文按钮和输入框的显示，密钥继续使用系统安全输入框。
+
+[上一版 1.3.21 更新说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.21) 覆盖模型列表、界面语言、回车操作、指针和实时视觉优化。
 
 [安装](#安装) · [使用指南](docs/guide.md) · [单变量 A/B 实测](benchmarks/单变量AB优化实测.md) · [延迟实测与样本](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
 
@@ -31,14 +31,14 @@
   <img src="docs/images/automatic.png" width="43%" alt="自动模式下的任务步骤与停止按钮">
 </p>
 <p align="center">
-  <img src="docs/images/settings.png" width="760" alt="Wingpin 设置列表的浅色和深色外观">
+  <img src="docs/images/settings.png" width="940" alt="Wingpin 统一深浅外观，依次展示设置、接入、共享权限和任务详情。使用示例数据。">
 </p>
 
 </details>
 
 ## 安装
 
-1. 升级前先停止任务并退出旧版。打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Wingpin/72289d665ce111118829286ba39818a8ed87a85d/v1.3.21/Wingpin-1.3.21-macOS-arm64.dmg)，将 **Wingpin** 拖入 **Applications（应用程序）**，从「应用程序」启动。
+1. 升级前先停止任务并退出旧版。打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg)，将 **Wingpin** 拖入 **Applications（应用程序）**，从「应用程序」启动。
 2. 应用更名后沿用原有偏好、钥匙串服务标识和 MCP 工具名。请在「接入中心」检查已有客户端的启动路径，重新接入仍指向旧名称的客户端，然后重启对应的 MCP 会话。
 3. 本版使用本机临时签名，未经 Apple 公证。请先核对来源和校验值。首次启动或升级时 macOS 可能要求重新授权屏幕录制和辅助功能。
 
@@ -48,10 +48,10 @@
 将同一版本的 DMG 和 `.sha256` 文件放在同一目录，再在终端进入该目录。结果应为 `OK`。
 
 ```sh
-shasum -a 256 -c Wingpin-1.3.21-macOS-arm64.dmg.sha256
+shasum -a 256 -c Wingpin-1.3.22-macOS-arm64.dmg.sha256
 ```
 
-镜像的 SHA-256 为 `21b0659058e71ea4575a15c8e85f5d7beb652df5e56e45dbb8e1795a1ae214c4`。
+镜像的 SHA-256 为 `6083a8dfe9197b51de218e4d2e40649e28748711df77c56c90a6172f1ba4fe53`。
 
 </details>
 
@@ -79,8 +79,6 @@ python -m pip install -r app/scripts/requirements-build.txt
 ./app/scripts/build-native.sh
 open "dist/Wingpin.app"
 ```
-
-以上命令构建基础版。要启用正式包中的实时视觉通道，请在首次运行打包脚本前按照[启用 WebRTC](docs/testing.md#启用-webrtc)准备依赖并设置构建选项。
 
 首次编译 ONNX Runtime 需要一些时间和磁盘空间。构建脚本会核对下载源码的 SHA-256 和本仓库的接口头文件。静态库可复用，日常开发不用重复构建。可以用 `JOBS=4` 降低并行编译数。
 
@@ -111,7 +109,7 @@ python -I -B benchmarks/check.py
 | [protocol](protocol) | 客户端与本地服务之间的消息格式 |
 | [benchmarks](benchmarks) | 合成测试的历史数据、测量方法及复算脚本 |
 
-应用标识为 `local.ex-c-use`，当前构建号为 `25`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.21-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
+应用标识为 `local.ex-c-use`，当前构建号为 `26`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.22-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
 
 ## 许可
 

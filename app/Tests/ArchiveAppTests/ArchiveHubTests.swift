@@ -44,6 +44,34 @@ func onboardingState() -> AppState {
         #expect(motion().offset == 0 && nav.section == .model)
     }
 
+    @MainActor @Test func glassSurroundPreservesNativeSecureEditors() async throws {
+        _ = NSApplication.shared
+        let sample = ConsoleSample()
+        let state = sample.model
+        try #require(state.defaults is PreviewPreferences)
+        state.provider = "OpenAI"
+        state.model = "gpt-6-luna"
+        let window = AppWindows.make("model", state: state, links: HarnessInventory(snapshot: []))
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.isReleasedWhenClosed = false
+        window.orderBack(nil)
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        func fields(_ view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields)
+        }
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: appearance)
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            let editors = fields(host).filter(\.isEditable)
+            #expect(editors.contains { $0 is NSSecureTextField })
+            #expect(editors.filter { !($0 is NSSecureTextField) }.allSatisfy { $0.stringValue == state.model })
+            #expect(editors.contains { $0.stringValue == state.model })
+        }
+    }
+
     @MainActor @Test func hubRoutesReturnToThePreviousPageWithoutSkippingConsent() {
         let nav = ArchiveNavigation("settings")
         #expect(nav.screen == .list)
@@ -130,6 +158,20 @@ func onboardingState() -> AppState {
             [parent] + parent.subviews.flatMap(descendants)
         }
 
+        // Sample only the outer gutter. Title text, scroll positions, switching
+        // sections and hover states must not change the fixed wallpaper.
+        func backdropSamples() throws -> [CGFloat] {
+            let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let gutter = [(6, 58), (354, 86), (6, 174), (354, 263), (6, 424), (354, 452)]
+            return try gutter.flatMap { x, y -> [CGFloat] in
+                let c = try #require(rep.colorAt(x: x * rep.pixelsWide / 360, y: y * rep.pixelsHigh / 476)?
+                    .usingColorSpace(.sRGB))
+                #expect(c.alphaComponent > 0.99)
+                return [c.redComponent, c.greenComponent, c.blueComponent]
+            }
+        }
+
         // Switch the same native window in place. The title and five button
         // faces should track the appearance without rebuilding navigation.
         for dark in [!darkHome, darkHome] {
@@ -179,6 +221,14 @@ func onboardingState() -> AppState {
             }
         }
 
+        let homeColors = try backdropSamples()
+        #expect((homeColors.max() ?? 0) - (homeColors.min() ?? 0) > 0.20)
+        func checkBackdrop() throws {
+            let samples = try backdropSamples()
+            let difference = zip(samples, homeColors).map { abs($0 - $1) }.max() ?? 1
+            #expect(difference < 0.025)
+        }
+
         // Five 296 × 64 point buttons, 32 point side margins and 10 point
         // gaps. Translucent borders and shadows must not expand the hit area.
         for i in 0..<4 {
@@ -197,6 +247,7 @@ func onboardingState() -> AppState {
             try click([34, 100, 180, 258, 326][index], center)
             try await settle(String(index))
             try #require(nav.section == item)
+            try checkBackdrop()
             if item == .access || item == .controls {
                 let scroll = try #require(descendants(view).compactMap { $0 as? NSScrollView }.first)
                 let document = try #require(scroll.documentView)
@@ -206,12 +257,14 @@ func onboardingState() -> AppState {
                 } else {
                     document.scrollToVisible(CGRect(x:0, y:document.frame.maxY - 1, width:1, height:1))
                     try await settle("shortcuts")
+                    try checkBackdrop()
                     #expect(scroll.documentVisibleRect.maxY >= document.frame.maxY - 1)
                 }
             }
             if item == .history {
                 try click(143, 110)
                 try await settle("task")
+                try checkBackdrop()
                 #expect(nav.screen == .task("sample"))
                 state.tasks[0].steps = (1...60).map {
                     Step(id:String($0), line:"", text:"核对第 \($0) 项", status:.done)
@@ -266,6 +319,7 @@ func onboardingState() -> AppState {
         #expect(window.performKeyEquivalent(with:key))
         try await settle()
         #expect(nav.screen == .list && window.isVisible)
+        try checkBackdrop()
     }
 
     @MainActor @Test func narrowHubKeepsBothModelKeyFieldsAndTheSaveButtonsInView() async throws {

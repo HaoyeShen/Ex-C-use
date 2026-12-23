@@ -96,7 +96,7 @@ struct CatalogResults: View {
                 Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(SettingsPalette.hint) }
                     .buttonStyle(PressStyle()).accessibilityLabel(ECUL10n.text("关闭"))
             }.font(.system(size: 14)).padding(8)
-                .background(SettingsPalette.card, in: RoundedRectangle(cornerRadius: 9))
+                .background { SettingsGlass(radius: 10) }
             if results.isEmpty {
                 Text(ECUL10n.choose("没有匹配的模型", "No matching models")).foregroundStyle(SettingsPalette.hint)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -125,11 +125,13 @@ struct CatalogResults: View {
                         }
                     }
                 }.id(query)
+                    .padding(5)
+                    .background { SettingsGlass(radius: 13) }
             }
         }
         .frame(width: 266, height: 238).padding(12)
         .font(.system(size: 13, weight: .medium)).foregroundStyle(SettingsPalette.ink)
-        .background(SettingsPalette.window)
+        .background { SettingsBackdrop() }
         .onAppear { searching = true }.onExitCommand(perform: close)
     }
 }

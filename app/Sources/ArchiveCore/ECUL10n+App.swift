@@ -142,7 +142,7 @@ extension ECUL10n {
         "已安装，Codex 配置有冲突或无法写入。取消勾选可直接打开。": "Installed. Could not update Codex settings. Deselect the checkbox to open the app.",
         "启动失败。请在访达中打开 Wingpin。": "Could not launch Wingpin. Open it from Finder.",
         "应用副本签名校验通过。": "The app copy passed signature verification.",
-        "七种客户端配置的临时接入与回滚演练通过。": "Connection and rollback checks passed for seven clients.",
+        "八种客户端配置的临时接入与回滚演练通过。": "Connection and rollback checks passed for eight clients.",
         "已有应用未受到覆盖保护。": "Existing app protection failed.",
         "确认保留已有应用。": "The existing app was preserved.",
         "控制台预览 · 仅模拟": "Console Preview · Simulation only",

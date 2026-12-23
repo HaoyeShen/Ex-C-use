@@ -99,7 +99,7 @@ struct SkyButton: ButtonStyle {
             .lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal,10)
             .frame(minWidth:width,minHeight:29)
             .modifier(SettingsButtonSurface(main: main, danger: danger))
-            .opacity(enabled ? 1 : 0.43)
+            .opacity(enabled ? 1 : 0.58)
             .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: 9,
                                             tint: main ? .white : danger ? paint(0xD03F57) : paint(0x058EEA)))
     }
@@ -131,7 +131,7 @@ private struct HubBlock<Content: View>: View {
             VStack(spacing:1) { content() }
                 .padding(.horizontal,14).padding(.vertical,5)
                 .frame(maxWidth:.infinity,alignment:.leading)
-                .background(SettingsPalette.card,in:RoundedRectangle(cornerRadius:14,style:.continuous))
+                .background { SettingsGlass() }
         }
     }
 }
@@ -163,7 +163,23 @@ struct ArchiveHub: View {
     @ViewState private var onboardingPage = 0
     @ViewState private var stepDirection = SettingsPageMotion.Direction.replace
     @StateObject private var perms = PermissionsModel()
-    private let ticker = Timer.publish(every:3,on:.main,in:.common).autoconnect()
+    private let ticker = Timer.publish(every: 3, tolerance: 0.35, on: .main, in: .common).autoconnect()
+    private static var clientActivity: AnyPublisher<Notification, Never> {
+        let center = NSWorkspace.shared.notificationCenter
+        return center.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+            .merge(with: center.publisher(for: NSWorkspace.didTerminateApplicationNotification))
+            .debounce(for: .milliseconds(180), scheduler: RunLoop.main)
+            .eraseToAnyPublisher()
+    }
+    func refreshVisibleClients(afterCurrent: Bool = false) {
+        guard navigation.section == .connections || navigation.section == .model else { return }
+        let visible = NSApp.windows.contains { window in
+            guard window.isVisible, !window.isMiniaturized,
+                  let host = window.contentView as? NSHostingView<ArchiveHub> else { return false }
+            return host.rootView.navigation === navigation
+        }
+        if visible { links.refresh(quiet: true, afterCurrent: afterCurrent) }
+    }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var appearance
     private var listSurface: SettingsSurface { appearance == .dark ? .night : .light }
@@ -200,17 +216,13 @@ struct ArchiveHub: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .clipped()
             }
+            .environment(\.settingsDirection, navigation.direction)
             .id(navigation.screen)
             .transition(motion.transition)
         }
         .padding(.horizontal,16).padding(.top,36).padding(.bottom,18)
         .frame(width:Self.size.width,height:Self.size.height)
-        .background {
-            SettingsPalette.window.ignoresSafeArea()
-            listSurface.background.ignoresSafeArea()
-                .opacity(navigation.screen == .list ? 1 : 0)
-                .allowsHitTesting(false)
-        }
+        .background { SettingsBackdrop() }
         .overlay(alignment:.bottomTrailing) {
             if let note=links.note {
                 HStack(spacing:7) {
@@ -245,15 +257,19 @@ struct ArchiveHub: View {
             if p == .access { refreshAccess() } else { perms.stopPolling() }
             if p == .model { snapshotCatalogSources() }
             else { catalogSources = nil; requestedLiveCatalog = nil }
-            if p == .connections || (p == .model && links.rows.isEmpty) {
+            if p == .connections || p == .model {
                 links.refresh(quiet: p != .connections || !links.rows.isEmpty)
             }
         }
         .onDisappear { perms.stopPolling() }
         .onReceive(ticker) { _ in
-            if navigation.section == .connections, links.rows.contains(where:\.installed), NSApp.isActive { links.refresh(quiet:true) }
+            refreshVisibleClients()
+        }
+        .onReceive(Self.clientActivity) { _ in
+            refreshVisibleClients(afterCurrent: true)
         }
         .onReceive(NotificationCenter.default.publisher(for:NSApplication.didBecomeActiveNotification)) { _ in
+            refreshVisibleClients(afterCurrent: true)
             if navigation.section == .access { refreshAccess() }
             if navigation.section == .model { snapshotCatalogSources() }
         }
@@ -356,10 +372,18 @@ struct ArchiveHub: View {
                 languageMenu
             } else if navigation.section == .connections {
                 if links.scanning { ProgressView().controlSize(.small) }
-                Button { links.refresh() } label: { Label(ECUL10n.text("重新检测"),systemImage:"arrow.clockwise") }
-                    .buttonStyle(SkyButton()).disabled(links.busy != nil)
+                Button { links.refresh() } label: {
+                    Label(links.scanFailed ? ECUL10n.choose("重新扫描", "Retry") :
+                          ECUL10n.choose("自动扫描", "Auto-scan"),
+                          systemImage: links.scanFailed ? "exclamationmark.triangle" : "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(SkyButton(danger: links.scanFailed))
+                .disabled(links.scanning || links.busy != nil)
+                .help(ECUL10n.choose("自动检测支持的客户端，点击立即刷新。扫描不会修改配置。",
+                                     "Checks supported clients automatically. Click to rescan without changing settings."))
             } else if navigation.section == .history {
-                TextField(ECUL10n.text("搜索任务"),text:$historySearch).textFieldStyle(.roundedBorder).frame(width:112)
+                TextField(ECUL10n.text("搜索任务"), text: $historySearch)
+                    .modifier(SettingsInputSurface()).frame(width: 112)
                 let count = HistoryIndex.filter(state.tasks, matching: historySearch).count
                 Text(ECUL10n.choose("\(count) 项", "\(count)"))
                     .foregroundStyle(SettingsPalette.accent).font(.system(size:13,weight:.semibold))
@@ -391,25 +415,30 @@ struct ArchiveHub: View {
     }
 
     private var connections:some View {
-        VStack(alignment:.leading,spacing:0) {
+        let clients = links.clients
+        return VStack(alignment:.leading,spacing:0) {
             HStack(spacing:0) {
                 Text(ECUL10n.text("本机应用")).frame(maxWidth:.infinity,alignment:.leading)
                 Text(ECUL10n.text("桌面工具")).frame(width:90)
                 Text(ECUL10n.choose("任务模型", "Model")).frame(width:70)
             }.font(.system(size:13,weight:.bold)).foregroundStyle(SettingsPalette.ink)
                 .padding(.horizontal,8).frame(height:33)
-                .background(SettingsPalette.selection,in:RoundedRectangle(cornerRadius:8))
+                .background { SettingsGlass(radius: 12) }
             ScrollView {
                 LazyVStack(spacing:0) {
-                    ForEach(links.rows) { row in
+                    ForEach(clients) { row in
                         connectionRow(row)
-                        if row.id != links.rows.last?.id { Rectangle().fill(SettingsPalette.divider).frame(height:1) }
+                        if row.id != clients.last?.id { Rectangle().fill(SettingsPalette.divider).frame(height:1) }
                     }
-                }.padding(.top,4)
+                }
+                .background { SettingsGlass() }
+                .padding(.top, 8)
             }.scrollBounceBehavior(.basedOnSize)
             .overlay {
-                if links.rows.isEmpty && !links.scanning {
-                    Text(ECUL10n.text("尚未检测到支持的客户端")).font(.system(size:15,weight:.medium))
+                if clients.isEmpty && !links.scanning {
+                    Text(links.scanFailed ? ECUL10n.text("暂时无法读取本机应用") : ECUL10n.text("尚未检测到支持的客户端")).font(.system(size:15,weight:.medium))
+                        .padding(.horizontal, 16).padding(.vertical, 14)
+                        .background { SettingsGlass() }
                 }
             }
         }
@@ -426,8 +455,9 @@ struct ArchiveHub: View {
                 }
                 VStack(alignment:.leading,spacing:2) {
                     Text(item.title).font(.system(size:13,weight:.semibold)).lineLimit(2).minimumScaleFactor(0.9)
-                    if !item.variant.isEmpty {
-                        Text(ECUL10n.text(item.variant)).font(.system(size:11,weight:.medium)).foregroundStyle(SettingsPalette.hint)
+                    if !item.clientDetail.isEmpty {
+                        Text(item.clientDetail).font(.system(size:11,weight:.medium))
+                            .foregroundStyle(SettingsPalette.hint).lineLimit(1).minimumScaleFactor(0.84)
                     }
                 }
             }.frame(maxWidth:.infinity,alignment:.leading)
@@ -443,9 +473,11 @@ struct ArchiveHub: View {
                         Label(item.toolLabel,systemImage:item.running ? "checkmark.circle.fill" : "clock")
                     }.menuStyle(.borderlessButton).fixedSize()
                 } else if item.canRegister {
-                    Button(item.toolLabel) { links.change(item,swap:swap) }
+                    Button(item.buttonLabel) { links.change(item,swap:swap) }
                         .buttonStyle(SkyButton(width:74))
-                        .help(item.hasSkill ? ECUL10n.text("添加 MCP 工具和操作技能") : ECUL10n.text("添加 MCP 工具和初始化指引"))
+                        .accessibilityLabel(item.toolLabel)
+                        .help(item.buttonLabel != item.toolLabel ? item.toolLabel :
+                                item.hasSkill ? ECUL10n.text("添加 MCP 工具和操作技能") : ECUL10n.text("添加 MCP 工具和初始化指引"))
                 } else {
                     Text(item.toolLabel).font(.system(size:13,weight:.medium)).foregroundStyle(SettingsPalette.hint)
                 }
@@ -456,16 +488,13 @@ struct ArchiveHub: View {
                     Button(chosen ? ECUL10n.text("已选用") : ECUL10n.text("选用")) { selectModel(item.planner) }
                         .buttonStyle(SkyButton(main:chosen,width:60))
                         .help(preview ? ECUL10n.text("设为安装后使用的任务模型") : ECUL10n.text("选为任务模型"))
-                } else if item.id == "togedoc", !item.icon.isEmpty {
-                    Button(ECUL10n.text("打开")) { NSWorkspace.shared.open(URL(fileURLWithPath:item.icon)) }
-                        .buttonStyle(SkyButton(width:60))
                 } else {
                     Text("—").foregroundStyle(SettingsPalette.hint)
                         .help(item.id == "claude-code" ? ECUL10n.text("任务规划需要安装独立的 Claude Code 命令行") : ECUL10n.text("未检测到可用的模型接口"))
                 }
             }.frame(width:70)
         }.padding(.horizontal,8).frame(height:46)
-            .disabled(links.busy != nil)
+            .disabled(links.busy != nil || links.scanFailed)
     }
 
     private func selectModel(_ name:String) {
@@ -556,7 +585,7 @@ struct ArchiveHub: View {
                     Text(ECUL10n.choose("\(state.maxConsecutiveRefusals) 次", "\(state.maxConsecutiveRefusals)"))
                         .font(.system(size:13,weight:.medium,design:.rounded))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(SettingsPalette.hint)
                     Stepper(ECUL10n.text("连续失败上限"),value:$state.maxConsecutiveRefusals,in:SessionCreate.minMaxConsecutiveRefusals...SessionCreate.maxMaxConsecutiveRefusals)
                         .labelsHidden()
                 }
@@ -602,7 +631,7 @@ struct ArchiveHub: View {
             }
             if state.provider != "MCP" && state.provider != "Demo" {
                 HubRow(name:ECUL10n.text("模型")) {
-                    TextField(ECUL10n.text("模型名称"),text:$modelDraft).textFieldStyle(.roundedBorder)
+                    TextField(ECUL10n.text("模型名称"),text:$modelDraft).modifier(SettingsInputSurface())
                         .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
                     Button(ECUL10n.text("保存")) {
                         state.model=modelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -642,7 +671,7 @@ struct ArchiveHub: View {
                 }
                 if !state.personalProvider.isEmpty {
                     HubRow(name:ECUL10n.text("自备模型")) {
-                        TextField(ECUL10n.text("模型名称"),text:$personalModelDraft).textFieldStyle(.roundedBorder)
+                        TextField(ECUL10n.text("模型名称"),text:$personalModelDraft).modifier(SettingsInputSurface())
                             .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
                         Button(ECUL10n.text("保存")) {
                             state.personalModel = personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -742,7 +771,7 @@ struct ArchiveHub: View {
         } else if state.keyIsSaved(account) && !draft.wrappedValue.replacing {
             Button(ECUL10n.text("更换密钥")) { draft.wrappedValue.beginReplacement() }.buttonStyle(SkyButton())
         } else {
-            SecureField(ECUL10n.choose("存入登录钥匙串", "Keychain"), text: draft.value).textFieldStyle(.roundedBorder)
+            SecureField(ECUL10n.choose("存入登录钥匙串", "Keychain"), text: draft.value).modifier(SettingsInputSurface())
                 .frame(minWidth: 96, idealWidth: 128, maxWidth: 145)
                 .help(ECUL10n.text("存入登录钥匙串"))
                 .accessibilityLabel(ECUL10n.text("存入登录钥匙串"))
@@ -805,6 +834,7 @@ struct ArchiveHub: View {
             if kind == "onboarding" {
                 ZStack(alignment: .topLeading) {
                     scroll { onboardingStepContent }
+                        .environment(\.settingsDirection, stepDirection)
                         .id(onboardingPage)
                         .transition(stepMotion.transition)
                 }
@@ -1067,7 +1097,7 @@ struct ArchiveHub: View {
                                 Rectangle().fill(SettingsPalette.divider).frame(height: 1).padding(.horizontal, 12)
                             }
                         }
-                    }.background(SettingsPalette.card, in: RoundedRectangle(cornerRadius: 14))
+                    }.background { SettingsGlass() }
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onAppear {
@@ -1100,6 +1130,9 @@ struct ArchiveHub: View {
                         }
                     }.font(.system(size: 13)).foregroundStyle(SettingsPalette.hint)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background { SettingsGlass() }
                 if !task.notes.isEmpty {
                     HubBlock(title: ECUL10n.text("任务说明")) {
                         ForEach(Array(task.notes.enumerated()), id: \.offset) { _, note in

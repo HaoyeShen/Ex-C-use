@@ -12,9 +12,30 @@ struct HarnessEntry: Codable, Identifiable, Equatable {
     let variant: String
     let state: String
     let hasSkill: Bool
+    /// GUI process state is independent from the MCP handshake. CLI-only
+    /// adapters do not have a GUI lifecycle to report.
+    var applicationRunning: Bool? = nil
+    static let adapters: Set<String> = [
+        "codex", "codex-key", "claude", "claude-code", "deepseek", "antigravity", "gemini", "vscode"
+    ]
+    var isClient: Bool { Self.adapters.contains(id) && state != "unsupported" }
+    var clientDetail: String {
+        var parts = variant.isEmpty ? [] : [ECUL10n.text(variant)]
+        if let applicationRunning {
+            parts.append(applicationRunning ? ECUL10n.choose("运行中", "Running") :
+                            ECUL10n.choose("未运行", "Not running"))
+        }
+        return parts.joined(separator: " · ")
+    }
+    var buttonLabel: String {
+        if ECUL10n.isEnglish && !installed && state != "partial" && !ArchiveInstall.installed {
+            return "Set up"
+        }
+        return toolLabel
+    }
     var installed: Bool { ["configured","loaded"].contains(state) }
     var running: Bool { state == "loaded" }
-    var canRegister: Bool { state != "unsupported" && state != "conflict" }
+    var canRegister: Bool { isClient && ["available", "unknown", "partial", "configured", "loaded"].contains(state) }
     var supportsModel: Bool { !planner.isEmpty && BrainLaunch.providers.contains { $0.name == planner } }
     var toolLabel: String {
         switch state {
@@ -38,10 +59,37 @@ enum HarnessIO {
         task.standardError = FileHandle.nullDevice
         task.standardOutput = pipe
         try task.run()
+        // --inventory only reads local metadata. A stalled probe must not
+        // permanently occupy the scan slot or hang the settings window.
+        let deadline = DispatchWorkItem { if task.isRunning { task.terminate() } }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 4, execute: deadline)
+        defer { deadline.cancel() }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
         guard task.terminationStatus == 0 else { throw SwapError(ECUL10n.text("无法读取本机应用列表")) }
-        return try JSONDecoder().decode([HarnessEntry].self, from:data)
+        let entries = try JSONDecoder().decode([HarnessEntry].self, from: data)
+        return withApplicationStatus(entries) { path in
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            guard let id = Bundle(url: url)?.bundleIdentifier else { return nil }
+            return NSRunningApplication.runningApplications(withBundleIdentifier: id).contains {
+                !$0.isTerminated && $0.bundleURL?.standardizedFileURL == url
+            }
+        }
+    }
+
+    static func withApplicationStatus(_ entries: [HarnessEntry], running: (String) -> Bool?) -> [HarnessEntry] {
+        var seen = Set<String>()
+        return entries.compactMap { entry in
+            // Local model discovery also feeds the provider picker, never the
+            // client list. Unknown apps don't acquire a connect action.
+            guard entry.isClient || (entry.id == "ollama" && entry.planner == "Local"),
+                  seen.insert(entry.id).inserted else { return nil }
+            var row = entry
+            if entry.isClient && !entry.icon.isEmpty && !(entry.id == "claude-code" && entry.variant == "CLI") {
+                row.applicationRunning = running(entry.icon)
+            }
+            return row
+        }
     }
 
     static func change(_ id:String, remove:Bool) throws {
@@ -69,12 +117,20 @@ final class HarnessInventory: ObservableObject {
     @Published var failed = false
     private let source: URL
     private let frozen: Bool
+    typealias Scan = (URL) throws -> [HarnessEntry]
+    private let inspect: Scan
+    private(set) var inFlight = false
+    private var pending = false
     private var version = 0
+    var clients: [HarnessEntry] { rows.filter(\.isClient) }
+    @Published private(set) var scanFailed = false
     private var dismiss: DispatchWorkItem?
     static let shared = HarnessInventory()
 
-    init(source:URL = Bundle.main.bundleURL, snapshot:[HarnessEntry]? = nil) {
+    init(source: URL = Bundle.main.bundleURL, snapshot: [HarnessEntry]? = nil,
+         inspect: @escaping Scan = HarnessIO.inspect(at:)) {
         self.source = source
+        self.inspect = inspect
         frozen = snapshot != nil
         if let snapshot { rows = snapshot }
     }
@@ -88,28 +144,47 @@ final class HarnessInventory: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline:.now() + 5,execute:remove)
     }
 
-    func refresh(quiet:Bool = false) {
-        guard !frozen, busy == nil, !scanning else { return }
+    /// Admission is serialized on the main queue. Ticks never build a queue.
+    /// A burst of app-launch notifications requests at most one follow-up.
+    func refresh(quiet: Bool = false, afterCurrent: Bool = false) {
+        guard !frozen, busy == nil else { return }
+        guard !inFlight else {
+            pending = pending || afterCurrent || !quiet
+            return
+        }
+        inFlight = true
         version &+= 1
-        let (stamp,url) = (version,source)
+        let (stamp, url, scan) = (version, source, inspect)
         if !quiet { scanning = true }
-        DispatchQueue.global(qos:.userInitiated).async {
-            let data = try? HarnessIO.inspect(at:url)
+        DispatchQueue.global(qos: quiet ? .utility : .userInitiated).async {
+            let data = try? scan(url)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.version == stamp else { return }
-                self.scanning = false
-                if let data {
-                    if self.rows != data { self.rows = data }
-                } else if !quiet { self.message(ECUL10n.text("暂时无法读取本机应用"),problem:true) }
+                guard let self else { return }
+                self.inFlight = false
+                if self.version == stamp {
+                    if self.scanning { self.scanning = false }
+                    if let data {
+                        if self.scanFailed { self.scanFailed = false }
+                        if self.rows != data { self.rows = data }
+                    } else {
+                        if !self.scanFailed { self.scanFailed = true }
+                        if !quiet { self.message(ECUL10n.text("暂时无法读取本机应用"), problem: true) }
+                    }
+                }
+                if self.pending {
+                    self.pending = false
+                    self.refresh(quiet: true)
+                }
             }
         }
     }
 
     func change(_ item:HarnessEntry, swap:SwapModel?) {
-        guard busy == nil, !frozen, item.canRegister else { return }
+        guard busy == nil, !frozen, !scanFailed, item.canRegister, rows.contains(item) else { return }
         let remove = item.installed
         let shouldLaunch = !ArchiveInstall.atDestination && !remove && swap?.inside != true
         version &+= 1
+        pending = false
         scanning = false
         busy = item.id
         swap?.busy = true
