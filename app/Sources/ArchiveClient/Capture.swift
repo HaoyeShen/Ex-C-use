@@ -222,7 +222,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     func configuration(for area: DisplayGeometry, full: DisplayGeometry? = nil) -> SCStreamConfiguration {
         let full = full ?? fullDisplay
         let cfg = SCStreamConfiguration()
-        let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: options.maxEdge)
+        let targetMaxEdge = (videoFeed?.active == true) ? min(options.maxEdge, options.videoWidth) : options.maxEdge
+        let (w, h) = Mapping.frameSize(widthPt: area.widthPt, heightPt: area.heightPt, scale: area.scale, maxEdge: targetMaxEdge)
         cfg.width = w
         cfg.height = h
         if area != full {
@@ -231,6 +232,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         let target = max(options.maxFPS, activeFPS)
         cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, target.rounded())))
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
+        cfg.scalesToFit = true
+        cfg.preservesAspectRatio = true
+        if #available(macOS 14.0, *) {
+            // Only use nominal backing resolution when the requested output fits within point bounds,
+            // preserving full Retina detail when the user asks for 1:1/4K output.
+            let fitsNominal = Double(w) <= area.widthPt + 1 && Double(h) <= area.heightPt + 1
+            cfg.captureResolution = fitsNominal ? .nominal : .best
+        }
         cfg.showsCursor = showSystemPointer
         cfg.queueDepth = 3
         return cfg
@@ -667,6 +676,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     private var activeFPS: Double = 0
+    private var activeVideoSizing = false
     private var lastInput: Double?
     private var boostEpoch: UInt = 0
     private var cadenceChange: UInt = 0
@@ -743,11 +753,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             else if options.guardsFrames && gap < 8 { revisit(8 - gap) }
             else { lastInput = nil }
         }
-        guard desired != activeFPS || cursorChangePending else { return }
+        let videoSizing = videoFeed?.active == true
+        guard desired != activeFPS || cursorChangePending || videoSizing != activeVideoSizing else { return }
         let updatingCursor = cursorChangePending
         cursorChangePending = false
         let previous = activeFPS
+        let previousVideoSizing = activeVideoSizing
         activeFPS = desired
+        activeVideoSizing = videoSizing
         cadenceChange &+= 1
         let change = cadenceChange
         stream.updateConfiguration(configuration(for: display)) { [weak self] error in
@@ -755,6 +768,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             self.queue.async {
                 guard self.cadenceChange == change, !self.stopped else { return }
                 self.activeFPS = previous
+                self.activeVideoSizing = previousVideoSizing
                 if updatingCursor { self.cursorChangePending = true }
                 guard retry else { return }
                 self.queue.asyncAfter(deadline: .now() + 0.25) { [weak self] in
