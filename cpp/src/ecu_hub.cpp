@@ -2842,10 +2842,10 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                        s->ring.back().width > 0 && s->ring.back().height > 0;
             };
             std::unique_lock lock(s->state_mu);
-            // Give the stream one display tick to win, then request a fallback.
+            // Give the stream one fast 120Hz tick to win, then request a fallback.
             // Both paths can satisfy the same deadline; neither replays input.
             s->state_cv.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() +
-                                                 std::chrono::milliseconds(16)), [&] {
+                                                 std::chrono::milliseconds(8)), [&] {
                 return invalidated() || ready();
             });
             if (!invalidated() && !ready() && std::chrono::steady_clock::now() < deadline) {
@@ -2857,20 +2857,27 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 lock.lock();
                 s->state_cv.wait_until(lock, deadline, [&] { return invalidated() || ready(); });
             }
+            const bool want_ax = (feedback_mode == "ax_diff" || feedback_mode == "auto");
+            auto content_updated = [&] {
+                if (!ready()) return false;
+                const auto& f = s->ring.back();
+                const bool ax_updated = (s->ax_version > before_ax_version && s->last_ax_hold_gen == hold_gen);
+                return f.raw_jpeg != before_jpeg || !f.changed_rect.empty() ||
+                       (ax_updated && (!wait_for_change || want_ax));
+            };
             // A post-input frame can still show an unchanged UI. Give a change
             // a short chance to arrive, without withholding identical fresh feedback.
-            if (!invalidated() && ready() && s->ring.back().raw_jpeg == before_jpeg) {
+            if (!invalidated() && ready() && !content_updated()) {
                 // Navigation can outlast the usual compositor grace period.
                 // Use the existing deadline, never a second wait after it.
                 const auto slack_end = wait_for_change ? deadline :
                     std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(10));
                 s->state_cv.wait_until(lock, slack_end, [&] {
-                    return invalidated() || (ready() && s->ring.back().raw_jpeg != before_jpeg);
+                    return invalidated() || content_updated();
                 });
             }
             if (!invalidated() && ready()) {
                 const auto& f = s->ring.back();
-                const bool want_ax = (feedback_mode == "ax_diff" || feedback_mode == "auto");
                 const bool has_ax_diff = want_ax && s->ax_version > before_ax_version &&
                                          s->last_ax_hold_gen == hold_gen && !s->last_ax_diff.is_null();
                 if (has_ax_diff) {
