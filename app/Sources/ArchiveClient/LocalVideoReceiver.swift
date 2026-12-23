@@ -7,6 +7,17 @@ import Network
 
 /// A one-session reference receiver for local model adapters and fixtures.
 public final class LocalVideoReceiver: @unchecked Sendable {
+    private final class WeakBox: @unchecked Sendable {
+        weak var value: LocalVideoReceiver?
+        init(_ value: LocalVideoReceiver) { self.value = value }
+    }
+    private static let registryLock = NSLock()
+    private static var registry: [String: WeakBox] = [:]
+
+    static func loopbackReceiver(for path: String) -> LocalVideoReceiver? {
+        registryLock.withLock { registry[path]?.value }
+    }
+
     private static let maxHeader = 8_192
     private static let maxBody = 128_000
     private let queue = DispatchQueue(label: "ex_c_use.video.receiver", qos: .userInitiated)
@@ -17,6 +28,10 @@ public final class LocalVideoReceiver: @unchecked Sendable {
     private var connection: NWConnection?
     private var bytes = Data()
 
+    /// Allows same-process `local && allowControl` loopback sessions to hand off
+    /// IOSurface-backed pixel buffers directly without H.264 encode/decode overhead.
+    /// Remote and cross-process sessions always use WebRTC H.264.
+    public var allowZeroCopy: Bool = true
     public var onListening: ((URL) -> Void)?
     public var onMessage: ((Data) -> Void)?
     public var onDecodedSequence: ((UInt32) -> Void)?
@@ -25,6 +40,8 @@ public final class LocalVideoReceiver: @unchecked Sendable {
     public var onMatchedVideo: ((UInt32, CVPixelBuffer) -> Void)?
     public var onEnded: (() -> Void)?
     private var pendingFrames: [(timestamp: Int64, pixels: CVPixelBuffer)] = []
+    private var activeEpoch: String?
+    private var revokedEpochs: Set<String> = []
     private let frameLock = NSLock()
 
     public init?() {
@@ -77,11 +94,40 @@ public final class LocalVideoReceiver: @unchecked Sendable {
             if let matched { self.onMatchedVideo?(sequence, matched) }
         }
         peer.onEnded = { [weak self] in self?.onEnded?() }
+        Self.registryLock.withLock { Self.registry[self.path] = WeakBox(self) }
+    }
+
+    deinit {
+        _ = Self.registryLock.withLock { Self.registry.removeValue(forKey: path) }
+    }
+
+    func deliverZeroCopy(epoch: String, sequence: UInt32, pixels: CVPixelBuffer) -> Bool {
+        guard allowZeroCopy, sequence > 0 else { return false }
+        let allowed = frameLock.withLock { activeEpoch == epoch && !revokedEpochs.contains(epoch) }
+        guard allowed else { return false }
+        onVideo?(pixels)
+        onDecodedSequence?(sequence)
+        onMatchedVideo?(sequence, pixels)
+        return true
+    }
+
+    func revokeZeroCopy(epoch: String) {
+        frameLock.withLock {
+            revokedEpochs.insert(epoch)
+            if activeEpoch == epoch { activeEpoch = nil }
+            pendingFrames.removeAll()
+        }
     }
 
     public func start() { listener.start(queue: queue) }
 
     public func stop() {
+        _ = Self.registryLock.withLock { Self.registry.removeValue(forKey: path) }
+        frameLock.withLock {
+            if let activeEpoch { revokedEpochs.insert(activeEpoch) }
+            activeEpoch = nil
+            pendingFrames.removeAll()
+        }
         peer.revoke()
         queue.async { [self] in
             listener.cancel()
@@ -151,12 +197,18 @@ public final class LocalVideoReceiver: @unchecked Sendable {
             return true
         }
         offered = true
+        let acceptZeroCopy = frameLock.withLock { () -> Bool in
+            guard !revokedEpochs.contains(epoch) else { return false }
+            activeEpoch = epoch
+            return allowZeroCopy
+        }
         peer.makeAnswer(offer) { [weak self, weak conn] answer, _ in
             guard let self, let conn else { return }
             self.queue.async {
                 guard self.connection === conn else { return }
                 guard let answer, let response = try? JSONSerialization.data(withJSONObject: [
                     "protocol": "ecu-video/1", "session_epoch": epoch, "sdp": answer,
+                    "zero_copy": acceptZeroCopy,
                 ]) else {
                     self.reply(conn, status: "422 Unprocessable Content")
                     return

@@ -61,7 +61,7 @@ struct RealtimeFramePairs {
     mutating func receivePixels(_ seq: UInt32, pixels: CVPixelBuffer, decodedAtNs: UInt64) -> Bool {
         guard seq > (paired?.frame ?? 0), images[seq] == nil else { return false }
         images[seq] = Image(buffer: pixels, decodedAtNs: decodedAtNs)
-        if images.count > 8, let oldest = images.keys.min() { images[oldest] = nil }
+        if images.count > 2, let oldest = images.keys.min() { images[oldest] = nil }
         return match(seq)
     }
 

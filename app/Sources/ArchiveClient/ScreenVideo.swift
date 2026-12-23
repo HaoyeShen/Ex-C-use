@@ -85,7 +85,7 @@ final class ScreenVideoRenderer {
     let width: Int
     let height: Int
     private let pool: CVPixelBufferPool
-    private let limit = [kCVPixelBufferPoolAllocationThresholdKey: 4] as CFDictionary
+    private let limit = [kCVPixelBufferPoolAllocationThresholdKey: 8] as CFDictionary
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
     private let canvas: CGRect
 

@@ -103,6 +103,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
     private var lastStats = -Double.infinity
     private var toldProviderVideoIsLive = false
     private var lastRateChange = -Double.infinity
+    private var directReceiver: LocalVideoReceiver?
     private let mediaQueue = DispatchQueue(label: "ex_c_use.video.peer", qos: .userInitiated)
     private(set) var feed: ScreenVideoFeed!
     var isActive: Bool { state.withLock { !closed && channelReady && signaled && (local || providerStarted) } }
@@ -210,6 +211,13 @@ final class RealtimeVideoSession: @unchecked Sendable {
             if self.local, httpResponse.statusCode == 200, body["protocol"] as? String == "ecu-video/1",
                body["session_epoch"] as? String == self.epoch {
                 answer = body["sdp"] as? String
+                if self.allowControl, body["zero_copy"] as? Bool == true,
+                   case .local(let address) = self.receiver,
+                   let direct = LocalVideoReceiver.loopbackReceiver(for: address.path) {
+                    self.state.withLock {
+                        if !self.closed { self.directReceiver = direct }
+                    }
+                }
             } else if !self.local, httpResponse.statusCode == 201, let transport = body["transport"] as? [String: Any],
                       transport["type"] as? String == "webrtc" {
                 answer = transport["sdp"] as? String
@@ -278,8 +286,31 @@ final class RealtimeVideoSession: @unchecked Sendable {
         // clock still governs the age limit, action references and frame fence.
         let mediaTime = local && allowControl ? now : frame.capturedAt
         guard buffered < 48_000, frame.capturedAt.isFinite, frame.capturedAt >= 0, frame.capturedAt <= now,
-              now - frame.capturedAt <= 0.20,
-              peer.publish(frame.pixels, atNanoseconds: Int64(mediaTime * 1_000_000_000)) else { return }
+              now - frame.capturedAt <= 0.20 else { return }
+        let direct = (local && allowControl) ? state.withLock({ closed ? nil : directReceiver }) : nil
+        if let direct {
+            let ref = Reference(sequence: frame.sequence, jpegSequence: frame.jpegSequence,
+                                capturedAt: frame.capturedAt, content: frame.content, mapping: frame.mapping)
+            state.withLock {
+                guard !closed else { return }
+                latestContent = frame.content
+                latestMapping = frame.mapping
+                references.removeAll { now - $0.capturedAt > referenceMaxAge }
+                references.append(ref)
+                if references.count > 600 { references.removeFirst(references.count - 600) }
+            }
+            if !send(["type": "frame", "session_epoch": epoch, "frame": frame.sequence,
+                      "captured_at": frame.capturedAt,
+                      "content": [frame.content.minX, frame.content.minY, frame.content.width, frame.content.height]]) {
+                stop(.transport)
+                return
+            }
+            if direct.deliverZeroCopy(epoch: epoch, sequence: UInt32(frame.sequence), pixels: frame.pixels) {
+                return
+            }
+            // Fall back to WebRTC H.264 if zero-copy was disabled or unavailable.
+        }
+        guard peer.publish(frame.pixels, atNanoseconds: Int64(mediaTime * 1_000_000_000)) else { return }
         if !local {
             if !toldProviderVideoIsLive {
                 toldProviderVideoIsLive = true
@@ -291,6 +322,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
             return
         }
         guard allowControl else { return }
+        if direct != nil { return }
         let ref = Reference(sequence: frame.sequence, jpegSequence: frame.jpegSequence,
                             capturedAt: frame.capturedAt, content: frame.content, mapping: frame.mapping)
         state.withLock {
@@ -427,14 +459,18 @@ final class RealtimeVideoSession: @unchecked Sendable {
     }
 
     func stop(_ reason: ScreenVideoFeed.End) {
+        var direct: LocalVideoReceiver?
         let changed = state.withLock {
             guard !closed else { return false }
             closed = true
+            direct = directReceiver
+            directReceiver = nil
             references.removeAll()
             pendingAction = nil
             return true
         }
         guard changed else { return }
+        direct?.revokeZeroCopy(epoch: epoch)
         peer.revoke()
         peer.onReady = nil
         peer.onMessage = nil
