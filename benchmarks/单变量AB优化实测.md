@@ -1,6 +1,6 @@
 # Ex C-use（ECU 1.3.20）单变量交错 A/B 优化实测
 
-测试日期：2026-12-23。环境：Apple M5 Pro、24 GB、macOS 27.3。基准分支 `codex/ecu-perf-multi`，初始原版提交 `01d7457`，最终胜出代码提交 `4e58496`（`10 files changed, 491 insertions(+), 24 deletions(-)`，零新增 Python 运行时依赖）。全程只使用公开 macOS API 与隔离合成窗口，**未逆向或触碰 `Skydive.app`**。
+测试日期：2026-12-23。环境：Apple M5 Pro、24 GB、macOS 27.3。基准分支 `codex/ecu-perf-multi`，初始原版提交 `01d7457`，最终胜出代码提交 `4e58496`（`10 files changed, 491 insertions(+), 24 deletions(-)`，零新增 Python 运行时依赖）。全程只使用公开 macOS API 与隔离合成窗口，**未逆向第三方闭源程序**。
 
 下列时间单位均为毫秒，**不含云端模型推理、互联网往返与真实应用加载时间**。
 
@@ -51,7 +51,7 @@
 
 ## 3. 与公开记录的 Skydive 黑盒标杆对照（公开 macOS API）
 
-Skydive 黑盒参考（源自 `Skydive-ECU-handoff.md`，`1024×664`、`H264_Baseline_AutoLevel`）：`fps_mean: 29.79448`、`enc_time_interval_p50_ms: 2.4` / `p95: 4.14`、独立 WebRTC 回环 `feed_to_ack_p50_ms: 14.49725`、`data_rtt_p50_ms: 0.23033`。
+参考数据（公开黑盒基线记录，`1024×664`、`H264_Baseline_AutoLevel`）：`fps_mean: 29.79448`、`enc_time_interval_p50_ms: 2.4` / `p95: 4.14`、独立 WebRTC 回环 `feed_to_ack_p50_ms: 14.49725`、`data_rtt_p50_ms: 0.23033`。
 
 | 指标 | Skydive 参考 | ECU `01d7457` | ECU `4e58496`（实测） |
 |---|---:|---:|---:|

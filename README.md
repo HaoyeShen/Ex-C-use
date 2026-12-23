@@ -2,7 +2,7 @@
 
 Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以输入任务、按住快捷键说话，或通过 MCP 客户端控制选定的窗口。在「自动」模式下，模型会逐步选择后台操作或前台输入。
 
-**[下载 Ex C-use 1.3.19 · 构建 23（DMG，20.8 MB）](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg.sha256)
+**[下载 Ex C-use 1.3.20 · 构建 24（DMG，20.8 MB）](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/346669e2e7a4a2e2261c1c700e7f9d03b2af7def/v1.3.20/Ex-C-use-1.3.20-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/346669e2e7a4a2e2261c1c700e7f9d03b2af7def/v1.3.20/Ex-C-use-1.3.20-macOS-arm64.dmg.sha256)
 
 适用于 **Apple Silicon · macOS 14 及以上**。内置 C++20 服务和 WebRTC 实时视觉控制。按 [MIT](LICENSE) 许可开源。
 
@@ -13,9 +13,9 @@ Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以�
   </picture>
 </p>
 
-构建 23 在 macOS 26 及以上使用系统液态玻璃。连续操作时，Agent 可直接核对上一步返回的新画面并继续。遇到页面跳转可以等到画面发生变化再返回。单窗口共享、密码框保护、风险确认和人工接管仍然生效。
+构建 24 进一步升级了低延迟视觉与反馈管线（SCK 硬件下采样、WebRTC 60 fps、`420f` + `VTPixelTransferSession` 硬件缩放、同进程 `IOSurface` 零拷贝、极速 JPEG 编码、可选 `roi` 局部裁剪与 `ax_diff` 免图通道、`after_ms` 早停及三层白名单遥测）。在 macOS 26 及以上继续使用系统液态玻璃。单窗口共享、密码框保护、风险确认和人工接管仍然生效。
 
-[安装](#安装) · [使用指南](docs/guide.md) · [延迟实测与样本](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
+[安装](#安装) · [使用指南](docs/guide.md) · [单变量 A/B 实测](benchmarks/单变量AB优化实测.md) · [延迟实测与样本](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
 
 <details>
 <summary>查看展开的浮窗和接入设置</summary>
@@ -29,7 +29,7 @@ Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以�
 
 ## 安装
 
-打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/d515b88c2292a7065f2712adb449738684ecbf46/v1.3.19/Ex-C-use-1.3.19-macOS-arm64.dmg)，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。从 1.3.19 起，应用只运行内置 C++20 服务，无需安装 Python。升级后 macOS 可能要求重新授予屏幕录制和辅助功能权限。已连接的外部 Agent 请重新连接 MCP，以载入新版工具说明。
+打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Ex-C-use/346669e2e7a4a2e2261c1c700e7f9d03b2af7def/v1.3.20/Ex-C-use-1.3.20-macOS-arm64.dmg)，将左侧的 **Ex C-use** 拖到右侧的 **Applications（应用程序）** 文件夹，然后从「应用程序」启动。更新前请先结束任务并退出旧版本。从 1.3.19 起，应用只运行内置 C++20 服务，无需安装 Python。升级后 macOS 可能要求重新授予屏幕录制和辅助功能权限。已连接的外部 Agent 请重新连接 MCP，以载入新版工具说明。
 
 此版本为本机临时签名，未经 Apple 公证。macOS 可能会阻止首次启动。请先核对来源和校验值，再按系统提示操作。
 
@@ -39,10 +39,10 @@ Ex C-use（ECU）是一款面向 Apple Silicon Mac 的桌面助手。你可以�
 将同一版本的 DMG 和 `.sha256` 文件放在同一目录，再在终端进入该目录。结果应为 `OK`。
 
 ```sh
-shasum -a 256 -c Ex-C-use-1.3.19-macOS-arm64.dmg.sha256
+shasum -a 256 -c Ex-C-use-1.3.20-macOS-arm64.dmg.sha256
 ```
 
-镜像的 SHA-256 为 `21e6029444fc1b646430113047ff321c863040a5f561ac69eea94a47357f7369`。
+镜像的 SHA-256 为 `11e95ca0fa91516938f2a1fbf4fc935ace9e2b4e6ad77f91b5d1dce1e934abf2`。
 
 </details>
 
