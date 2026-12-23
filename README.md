@@ -1,8 +1,8 @@
-# Wingpin 1.3.21（构建 25）
+# Wingpin 1.3.22（构建 26）
 
 适用于 Apple Silicon Mac 和 macOS 14 及以上版本。安装包内含 Swift 原生客户端、自研 C++20 后端和 WebRTC 实时视觉组件，无需另装 Python。
 
-**[下载 Wingpin · 22.4 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.21/Wingpin-1.3.21-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.21/Wingpin-1.3.21-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.21)　[对应源码](https://github.com/HaoyeShen/Wingpin/tree/v1.3.21)　[使用指南](https://github.com/HaoyeShen/Wingpin/blob/v1.3.21/docs/guide.md)
+**[下载 Wingpin · 22.3 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.22)　[对应源码](https://github.com/HaoyeShen/Wingpin/tree/v1.3.22)　[使用指南](https://github.com/HaoyeShen/Wingpin/blob/v1.3.22/docs/guide.md)
 
 ## 安装与升级
 
@@ -11,15 +11,15 @@
 3. 应用沿用原有偏好、钥匙串服务标识和 MCP 工具名。旧客户端若仍使用旧版路径，请在「接入中心」重新接入并重启会话。
 
 ```sh
-shasum -a 256 -c Wingpin-1.3.21-macOS-arm64.dmg.sha256
+shasum -a 256 -c Wingpin-1.3.22-macOS-arm64.dmg.sha256
 ```
 
-镜像的 SHA-256 为 `21b0659058e71ea4575a15c8e85f5d7beb652df5e56e45dbb8e1795a1ae214c4`。
+镜像的 SHA-256 为 `6083a8dfe9197b51de218e4d2e40649e28748711df77c56c90a6172f1ba4fe53`。
 
 本版使用本机临时签名，未经 Apple 公证。首次启动或升级后，macOS 可能要求重新授权屏幕录制和辅助功能。
 
 ## 源码和许可
 
-[Wingpin（WPin）](https://github.com/HaoyeShen/Wingpin) 采用 [MIT 许可证](LICENSE)。[WebRTC 许可](v1.3.21/WebRTC-LICENSE.txt) 随包提供。其他第三方组件与版权声明见[源码许可清单](https://github.com/HaoyeShen/Wingpin/blob/v1.3.21/README.md#许可)。
+[Wingpin（WPin）](https://github.com/HaoyeShen/Wingpin) 采用 [MIT 许可证](LICENSE)。[WebRTC 许可](v1.3.22/WebRTC-LICENSE.txt) 随包提供。其他第三方组件与版权声明见[源码许可清单](https://github.com/HaoyeShen/Wingpin/blob/v1.3.22/README.md#许可)。
 
-[历史版本 1.3.20（构建 24）](v1.3.20/)
+[1.3.21（构建 25）](v1.3.21/) · [1.3.20（构建 24）](v1.3.20/)
