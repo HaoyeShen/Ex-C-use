@@ -602,7 +602,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoWatchdog: DispatchSourceTimer?
     private static let idleVideoInterval = 0.125
     private static let minVideoInterval = 1.0 / 61
-    private static let minFeedbackVideoInterval = 1.0 / 60
+    private static let minFeedbackVideoInterval = 1.0 / 61
     private var videoFeedbackTicket: UInt = 0
 
     /// Do not wait up to two idle watchdog ticks after a control result. Let a real
@@ -910,7 +910,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             // Prioritize live video rendering & WebRTC handoff before synchronous
             // JPEG compression so 4K/high-res JPEG work never stalls feedback frames.
-            let projectedJpegSeq: UInt32? = sendJPEG ? (seq &+ 1) : (seq > 0 ? seq : nil)
+            // Only reference already-delivered JPEG sequence numbers so a failed JPEG encode
+            // or process exit between video and JPEG never stamps a non-existent expected_seq.
+            let latestJpegSeq: UInt32? = seq > 0 ? seq : nil
             var safeCache: CIImage?
             func safeImage() -> CIImage {
                 if let safeCache { return safeCache }
@@ -924,10 +926,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
                 let rendered = renderer.renderPixelBuffer(
                     pb, mapping: mapping, sequence: videoSequence, capturedAt: captured,
                     fields: fields, windowRects: windowRects, markSequence: feed.marksSequence,
-                    jpegSequence: projectedJpegSeq
+                    jpegSequence: latestJpegSeq
                 ) ?? renderer.render(
                     safeImage(), mapping: mapping, sequence: videoSequence, capturedAt: captured,
-                    context: ci, markSequence: feed.marksSequence, jpegSequence: projectedJpegSeq
+                    context: ci, markSequence: feed.marksSequence, jpegSequence: latestJpegSeq
                 )
                 if let frame = rendered, boundAlive(id), !stopped {
                     videoCapturedAt = captured

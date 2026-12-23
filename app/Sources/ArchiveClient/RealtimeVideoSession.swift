@@ -305,7 +305,8 @@ final class RealtimeVideoSession: @unchecked Sendable {
                 stop(.transport)
                 return
             }
-            if direct.deliverZeroCopy(epoch: epoch, sequence: UInt32(frame.sequence), pixels: frame.pixels) {
+            if frame.sequence <= UInt32.max,
+               direct.deliverZeroCopy(epoch: epoch, sequence: UInt32(frame.sequence), pixels: frame.pixels) {
                 return
             }
             // Fall back to WebRTC H.264 if zero-copy was disabled or unavailable.

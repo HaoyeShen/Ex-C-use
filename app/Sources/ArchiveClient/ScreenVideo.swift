@@ -156,7 +156,8 @@ final class ScreenVideoRenderer {
     func renderPixelBuffer(_ source: CVPixelBuffer, mapping: Mapping, sequence: UInt64, capturedAt: Double,
                            fields: [CGRect], windowRects: [[Int]], markSequence: Bool,
                            jpegSequence: UInt32? = nil) -> ScreenVideoFrame? {
-        guard windowRects.count == 1, windowRects[0].count == 4, sequence <= UInt32.max,
+        guard windowRects.count == 1, windowRects[0].count == 4,
+              windowRects[0][2] > 0, windowRects[0][3] > 0, sequence <= UInt32.max,
               let yuvPool,
               let session = ensureTransfer(band: markSequence ? Self.sequenceBandHeight : 0) else { return nil }
         let band = markSequence ? Self.sequenceBandHeight : 0

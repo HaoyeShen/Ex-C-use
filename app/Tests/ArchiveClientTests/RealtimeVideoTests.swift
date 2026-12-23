@@ -60,6 +60,28 @@ import Testing
         // Multi-window falls back cleanly (returns nil).
         let two = CaptureSource.maskRects(windows: [(x: 0, y: 0, w: 100, h: 100), (x: 200, y: 200, w: 100, h: 100)], mapping: mapping)
         #expect(renderer.renderPixelBuffer(pb, mapping: mapping, sequence: 2, capturedAt: 0, fields: [], windowRects: two, markSequence: true) == nil)
+
+        // Portrait aspect ratio letterbox + edge password field stay strictly redacted with zero bleed.
+        var portrait: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 400, 800, kCVPixelFormatType_32BGRA, attrs, &portrait) == kCVReturnSuccess)
+        let ppb = try #require(portrait)
+        try #require(CVPixelBufferLockBaseAddress(ppb, []) == kCVReturnSuccess)
+        memset(CVPixelBufferGetBaseAddress(ppb), 255, CVPixelBufferGetBytesPerRow(ppb) * 800)
+        CVPixelBufferUnlockBaseAddress(ppb, [])
+        let pMap = Mapping(shotW: 400, shotH: 800, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 400, heightPt: 800, scale: 1))
+        let pFrame = try #require(renderer.renderPixelBuffer(
+            ppb, mapping: pMap, sequence: 3, capturedAt: 0,
+            fields: [CGRect(x: 0, y: 0, width: 80, height: 80)],
+            windowRects: CaptureSource.maskRects(windows: [(x: 0, y: 0, w: 400, h: 800)], mapping: pMap),
+            markSequence: true))
+        try #require(CVPixelBufferLockBaseAddress(pFrame.pixels, .readOnly) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(pFrame.pixels, .readOnly) }
+        let py = try #require(CVPixelBufferGetBaseAddressOfPlane(pFrame.pixels, 0))
+        let pStride = CVPixelBufferGetBytesPerRowOfPlane(pFrame.pixels, 0)
+        #expect(pFrame.content.minX > 300 && pFrame.content.maxX < 724)
+        #expect(py.load(fromByteOffset: 100 * pStride + 100, as: UInt8.self) == 0)
+        #expect(py.load(fromByteOffset: 10 * pStride + Int(pFrame.content.minX) + 4, as: UInt8.self) == 0)
+        #expect(py.load(fromByteOffset: 400 * pStride + 512, as: UInt8.self) > 240)
     }
 
     @Test func testRevocationDropsPendingAndFutureFrames() throws {

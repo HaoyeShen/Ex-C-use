@@ -42,7 +42,7 @@ bool crop_jpeg_roi(const std::string& raw_jpeg,
                    int full_h,
                    std::string& out_raw,
                    int out_rect[4]) {
-    if (raw_jpeg.empty() || rect.size() != 4 || full_w <= 0 || full_h <= 0) return false;
+    if (raw_jpeg.empty() || rect.size() != 4 || rect[2] <= 0 || rect[3] <= 0 || full_w <= 0 || full_h <= 0) return false;
     const int margin = 16;
     const int x0 = std::clamp(rect[0] - margin, 0, full_w);
     const int y0 = std::clamp(rect[1] - margin, 0, full_h);
@@ -1021,6 +1021,14 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         if (!elems || !elems->is_array()) return;
         std::lock_guard<std::mutex> lock(s->state_mu);
         if (s->privacy_blocked_locked()) return;
+        if (elems->as_array().size() > 512) {
+            // Fail closed on oversized AX snapshots so step falls back safely to image feedback.
+            s->last_ax_elements.clear();
+            s->last_ax_table.clear();
+            s->last_ax_diff = json::Value();
+            s->last_ax_hold_gen = -1;
+            return;
+        }
         auto safe = sanitize_ax_elements(*elems);
         auto diff = compute_ax_diff(s->last_ax_elements, safe);
         const std::string tbl = (data->get("table") && data->get("table")->is_string()) ? data->get("table")->as_string() : "";
@@ -2862,7 +2870,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 if (!ready()) return false;
                 const auto& f = s->ring.back();
                 const bool ax_updated = (s->ax_version > before_ax_version && s->last_ax_hold_gen == hold_gen);
-                return f.raw_jpeg != before_jpeg || !f.changed_rect.empty() ||
+                return f.raw_jpeg != before_jpeg ||
+                       (!wait_for_change && !f.changed_rect.empty()) ||
                        (ax_updated && (!wait_for_change || want_ax));
             };
             // A post-input frame can still show an unchanged UI. Give a change
