@@ -126,6 +126,92 @@ bool crop_jpeg_roi(const std::string& raw_jpeg,
     return !out_raw.empty();
 }
 
+std::string ax_element_key(const json::Value& el) {
+    if (const auto* id = el.get("id"); id && id->is_string() && !id->as_string().empty()) {
+        return id->as_string();
+    }
+    const std::string role = (el.get("role") && el.get("role")->is_string()) ? el.get("role")->as_string() : "AX";
+    const int64_t n = (el.get("n") && el.get("n")->is_int()) ? el.get("n")->as_int() : 0;
+    return role + ":" + std::to_string(n);
+}
+
+std::vector<json::Value> sanitize_ax_elements(const json::Value& raw_elements) {
+    std::vector<json::Value> out;
+    if (!raw_elements.is_array()) return out;
+    for (const auto& item : raw_elements.as_array()) {
+        if (!item.is_object()) continue;
+        const std::string role = (item.get("role") && item.get("role")->is_string()) ? item.get("role")->as_string() : "";
+        const std::string subrole = (item.get("subrole") && item.get("subrole")->is_string()) ? item.get("subrole")->as_string() : "";
+        if (role == "AXSecureTextField" || subrole == "AXSecureTextField") {
+            json::Value safe = json::Value::object();
+            if (const auto* id = item.get("id"); id && id->is_string()) safe["id"] = id->as_string();
+            if (const auto* n = item.get("n"); n && n->is_int()) safe["n"] = n->as_int();
+            safe["role"] = "AXSecureTextField";
+            safe["redacted"] = true;
+            out.push_back(std::move(safe));
+            continue;
+        }
+        json::Value safe = json::Value::object();
+        for (const char* k : {"id", "role", "subrole", "title", "value", "label", "n", "x", "y", "w", "h", "enabled"}) {
+            if (const auto* v = item.get(k)) safe[k] = *v;
+        }
+        out.push_back(std::move(safe));
+    }
+    return out;
+}
+
+json::Value compute_ax_diff(const std::vector<json::Value>& prev, const std::vector<json::Value>& next) {
+    std::map<std::string, const json::Value*> pmap;
+    std::map<std::string, const json::Value*> nmap;
+    for (const auto& e : prev) pmap[ax_element_key(e)] = &e;
+    for (const auto& e : next) nmap[ax_element_key(e)] = &e;
+
+    json::Value added = json::Value::array();
+    json::Value removed = json::Value::array();
+    json::Value changed = json::Value::array();
+
+    for (const auto& [k, nv] : nmap) {
+        auto it = pmap.find(k);
+        if (it == pmap.end()) {
+            added.as_array().push_back(*nv);
+            continue;
+        }
+        const auto* pv = it->second;
+        if (nv->get("redacted") && nv->get("redacted")->as_bool()) continue;
+        for (const char* f : {"title", "value", "label", "enabled", "x", "y", "w", "h"}) {
+            const auto* a = pv->get(f);
+            const auto* b = nv->get(f);
+            const std::string sa = a ? ecu::json::dump(*a) : "";
+            const std::string sb = b ? ecu::json::dump(*b) : "";
+            if (sa != sb) {
+                json::Value ch = json::Value::object();
+                ch["id"] = k;
+                if (const auto* r = nv->get("role"); r && r->is_string()) ch["role"] = r->as_string();
+                ch["field"] = f;
+                if (a) ch["from"] = *a;
+                if (b) ch["to"] = *b;
+                changed.as_array().push_back(std::move(ch));
+            }
+        }
+    }
+    for (const auto& [k, pv] : pmap) {
+        if (!nmap.contains(k)) {
+            json::Value rm = json::Value::object();
+            rm["id"] = k;
+            if (const auto* r = pv->get("role"); r && r->is_string()) rm["role"] = r->as_string();
+            removed.as_array().push_back(std::move(rm));
+        }
+    }
+    if (added.as_array().empty() && removed.as_array().empty() && changed.as_array().empty()) {
+        return json::Value();
+    }
+    json::Value diff = json::Value::object();
+    diff["added"] = std::move(added);
+    diff["removed"] = std::move(removed);
+    diff["changed"] = std::move(changed);
+    return diff;
+}
+
 bool is_valid_nonce(std::string_view n) {
     if (n.size() < 32 || n.size() > 128) return false;
     for (unsigned char c : n) {
@@ -298,6 +384,10 @@ void Hub::Session::update_privacy_locked(const ecu::json::Value& state) {
     guide_table.clear();
     last_native_table.clear();
     last_native_hold_gen = -1;
+    last_ax_table.clear();
+    last_ax_elements.clear();
+    last_ax_diff = json::Value();
+    last_ax_hold_gen = -1;
     if (!frames_held.empty()) cancel_waits_locked();
     ring.clear();
     meta_dims.clear();
@@ -926,6 +1016,22 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         pending->second->value = *data;
         pending->second->ready = true;
         s->state_cv.notify_all();
+    } else if (type == "ax.snapshot" && data && data->is_object()) {
+        const auto* elems = data->get("elements");
+        if (!elems || !elems->is_array()) return;
+        std::lock_guard<std::mutex> lock(s->state_mu);
+        if (s->privacy_blocked_locked()) return;
+        auto safe = sanitize_ax_elements(*elems);
+        auto diff = compute_ax_diff(s->last_ax_elements, safe);
+        const std::string tbl = (data->get("table") && data->get("table")->is_string()) ? data->get("table")->as_string() : "";
+        s->last_ax_elements = std::move(safe);
+        s->last_ax_table = tbl;
+        s->last_ax_hold_gen = s->hold_generation;
+        if (!diff.is_null()) {
+            s->last_ax_diff = std::move(diff);
+            ++s->ax_version;
+        }
+        s->state_cv.notify_all();
     } else if (type == "confirm.reply" && data && data->is_object()) {
         auto* id = data->get("confirm_id");
         if (!id || !id->is_string()) return;
@@ -1219,6 +1325,10 @@ void Hub::stop_session(const std::shared_ptr<Session>& s) {
         s->reset_input_locked();
         s->guide_table.clear();
         s->last_native_table.clear();
+        s->last_ax_table.clear();
+        s->last_ax_elements.clear();
+        s->last_ax_diff = json::Value();
+        s->last_ax_hold_gen = -1;
         ++s->stop_generation;
         s->cancel_video_locked();
         s->safety.reset();
@@ -1725,6 +1835,14 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             if (op != "step" || !rflag->is_bool()) return make_err("roi 仅适用于 step，须为布尔值");
             roi = rflag->as_bool();
         }
+        std::string feedback_mode;
+        if (const auto* fm = req.get("feedback")) {
+            if (op != "step" || !fm->is_string()) return make_err("feedback 仅适用于 step，须为字符串");
+            feedback_mode = fm->as_string();
+            if (feedback_mode != "image" && feedback_mode != "ax_diff" && feedback_mode != "auto") {
+                return make_err("feedback 仅支持 image、ax_diff 或 auto");
+            }
+        }
 
         std::string expected_table;
         if (const auto* et = req.get("expected_table"); et && !et->is_null()) {
@@ -1800,7 +1918,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         std::string derr;
         auto res = dispatch_lines(s, line_vec, expected_seq, expected_table, timeline_ptr, fps, after_ms, drag_hz,
                                   intent, client_label, channel_id, continuous, keep_open, (op == "step"), derr,
-                                  nullptr, std::nullopt, requested_mode, false, {}, wait_for_change, roi);
+                                  nullptr, std::nullopt, requested_mode, false, {}, wait_for_change, roi, feedback_mode);
         if (!derr.empty()) return make_err(derr);
         return res;
     }
@@ -2184,7 +2302,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                                      bool require_confirmations,
                                      const std::string& video_epoch,
                                      bool wait_for_change,
-                                     bool roi) {
+                                     bool roi,
+                                     const std::string& feedback_mode) {
     error_out.clear();
     auto fail = [&](const std::string& msg) -> ecu::json::Value {
         error_out = msg;
@@ -2201,6 +2320,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         ? "builtin"
         : (channel_id.empty() ? "mcp" : channel_id);
     uint64_t frame_seq = 0;
+    uint64_t before_ax_version = 0;
     int64_t hold_gen = 0, stop_gen = 0;
     std::string before_jpeg;
     std::string mode_snapshot;
@@ -2239,6 +2359,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             before_jpeg = s->ring.back().raw_jpeg;
             before_display = s->ring.back().display;
         }
+        before_ax_version = s->ax_version;
         if (expected_seq) {
             const bool valid = video_epoch.empty()
                 ? (*expected_seq == frame_seq)
@@ -2749,39 +2870,54 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             }
             if (!invalidated() && ready()) {
                 const auto& f = s->ring.back();
-                // Internal planning only needs the fence and change flag here.
-                // observe_snapshot reads the current picture once at the next turn.
-                if (!cancelled || client_label != "builtin") {
-                    std::string roi_raw;
-                    int roi_rect[4] = {0, 0, 0, 0};
-                    if (roi && !f.changed_rect.empty() &&
-                        crop_jpeg_roi(f.raw_jpeg, f.changed_rect, f.width, f.height, roi_raw, roi_rect)) {
-                        out["jpeg"] = ecu::fast::base64_encode(
-                            reinterpret_cast<const uint8_t*>(roi_raw.data()), roi_raw.size());
-                        ecu::json::Value rv = ecu::json::Value::array();
-                        for (int i = 0; i < 4; ++i) rv.as_array().push_back(static_cast<int64_t>(roi_rect[i]));
-                        out["roi"] = std::move(rv);
-                        ecu::json::Value ro = ecu::json::Value::array();
-                        ro.as_array().push_back(static_cast<int64_t>(roi_rect[0]));
-                        ro.as_array().push_back(static_cast<int64_t>(roi_rect[1]));
-                        out["roi_origin"] = std::move(ro);
-                        ecu::json::Value fs = ecu::json::Value::array();
-                        fs.as_array().push_back(static_cast<int64_t>(f.width));
-                        fs.as_array().push_back(static_cast<int64_t>(f.height));
-                        out["full_size"] = std::move(fs);
-                        out["expected_seq"] = static_cast<int64_t>(f.seq);
-                        out["estimated_token_ratio"] =
-                            (static_cast<double>(roi_rect[2]) * static_cast<double>(roi_rect[3])) /
-                            (static_cast<double>(f.width) * static_cast<double>(f.height));
-                    } else {
-                        out["jpeg"] = f.jpeg_b64;
+                const bool want_ax = (feedback_mode == "ax_diff" || feedback_mode == "auto");
+                const bool has_ax_diff = want_ax && s->ax_version > before_ax_version &&
+                                         s->last_ax_hold_gen == hold_gen && !s->last_ax_diff.is_null();
+                if (has_ax_diff) {
+                    out["feedback_mode"] = "ax_diff";
+                    out["ax_diff"] = s->last_ax_diff;
+                    if (!s->last_ax_table.empty()) out["table"] = s->last_ax_table;
+                    out["expected_seq"] = static_cast<int64_t>(f.seq);
+                    out["seq"] = static_cast<int64_t>(f.seq);
+                    out["width"] = f.width;
+                    out["height"] = f.height;
+                    out["changed"] = true;
+                    fresh = true;
+                } else {
+                    // Internal planning only needs the fence and change flag here.
+                    // observe_snapshot reads the current picture once at the next turn.
+                    if (!cancelled || client_label != "builtin") {
+                        std::string roi_raw;
+                        int roi_rect[4] = {0, 0, 0, 0};
+                        if (roi && !f.changed_rect.empty() &&
+                            crop_jpeg_roi(f.raw_jpeg, f.changed_rect, f.width, f.height, roi_raw, roi_rect)) {
+                            out["jpeg"] = ecu::fast::base64_encode(
+                                reinterpret_cast<const uint8_t*>(roi_raw.data()), roi_raw.size());
+                            ecu::json::Value rv = ecu::json::Value::array();
+                            for (int i = 0; i < 4; ++i) rv.as_array().push_back(static_cast<int64_t>(roi_rect[i]));
+                            out["roi"] = std::move(rv);
+                            ecu::json::Value ro = ecu::json::Value::array();
+                            ro.as_array().push_back(static_cast<int64_t>(roi_rect[0]));
+                            ro.as_array().push_back(static_cast<int64_t>(roi_rect[1]));
+                            out["roi_origin"] = std::move(ro);
+                            ecu::json::Value fs = ecu::json::Value::array();
+                            fs.as_array().push_back(static_cast<int64_t>(f.width));
+                            fs.as_array().push_back(static_cast<int64_t>(f.height));
+                            out["full_size"] = std::move(fs);
+                            out["expected_seq"] = static_cast<int64_t>(f.seq);
+                            out["estimated_token_ratio"] =
+                                (static_cast<double>(roi_rect[2]) * static_cast<double>(roi_rect[3])) /
+                                (static_cast<double>(f.width) * static_cast<double>(f.height));
+                        } else {
+                            out["jpeg"] = f.jpeg_b64;
+                        }
                     }
+                    out["seq"] = static_cast<int64_t>(f.seq);
+                    out["width"] = f.width;
+                    out["height"] = f.height;
+                    out["changed"] = (f.raw_jpeg != before_jpeg);
+                    fresh = true;
                 }
-                out["seq"] = static_cast<int64_t>(f.seq);
-                out["width"] = f.width;
-                out["height"] = f.height;
-                out["changed"] = (f.raw_jpeg != before_jpeg);
-                fresh = true;
             }
         }
         out["fresh_frame"] = fresh;

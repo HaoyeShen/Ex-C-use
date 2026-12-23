@@ -385,6 +385,7 @@ Value StdioServer::tool_definitions() {
         p["drag_hz"] = prop("integer", "按帧拖动采样率（24-240）");
         p["expected_table"] = prop("string", "控件查询返回的 table ID");
         p["roi"] = prop("boolean", "可选。为 true 且变化区域小于画面 50% 时，回传带 roi_origin 偏移和 expected_seq 的局部裁剪图");
+        p["feedback"] = prop("string", "可选：image（默认完整图）、ax_diff（存在可靠无敏感控件变化 diff 时跳过整图回传）或 auto");
         Value req = Value::array();
         req.as_array().push_back("lines");
         a.push_back(make_schema("ex_c_use_step", "首选操作。支持多点连续点击、多键同时按住或并发点击多控件(#N)。检查回执和 fresh_frame 新图，目标明确就立即用新 seq 继续，无需另行截图或固定等待。缺图、过期或结果不明先重观，勿重发。", std::move(p), std::move(req)));

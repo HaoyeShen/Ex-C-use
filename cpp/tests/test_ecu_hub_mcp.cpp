@@ -186,6 +186,7 @@ int main() {
     std::atomic<bool> approve_next_confirm{true};
     std::atomic<bool> emit_same_jpeg{false};
     std::atomic<bool> emit_diff_jpeg{false};
+    std::atomic<bool> emit_ax_update{false};
     std::atomic<bool> fail_next_safe_refusal{false};
     std::atomic<bool> fail_next_hard_interrupt{false};
     std::atomic<uint32_t> frame_seq{1};
@@ -293,6 +294,10 @@ int main() {
                             md["height"] = 200;
                             meta["data"] = std::move(md);
                             ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(meta)));
+                        }
+                        if (emit_ax_update.exchange(false)) {
+                            ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
+                                R"({"type":"ax.snapshot","data":{"table":"t_ax2","elements":[{"n":1,"role":"AXButton","id":"b1","title":"已更新","x":10,"y":10,"w":80,"h":30},{"n":2,"role":"AXSecureTextField","id":"p1","title":"秘密标题","label":"秘密标签","value":"SECRET_PW_UNIT","x":10,"y":50,"w":120,"h":30}]}})"));
                         }
                         if (emit_diff_jpeg.exchange(false)) {
                             const uint32_t next_seq = ++frame_seq;
@@ -467,6 +472,60 @@ int main() {
         ::usleep(30000);
         auto resumed = mcp.handle_message(*obs_req);
         assert(resumed && !resumed->get("result")->contains("isError"));
+    }
+
+    // 4c2. Test opt-in AX-Diff feedback, AXSecureTextField redaction, default image path, and hold clearing
+    {
+        assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
+            R"({"type":"ax.snapshot","data":{"table":"t_ax1","elements":[{"n":1,"role":"AXButton","id":"b1","title":"初始","x":10,"y":10,"w":80,"h":30},{"n":2,"role":"AXSecureTextField","id":"p1","title":"旧密码","value":"SECRET_OLD","x":10,"y":50,"w":120,"h":30}]}})")));
+        ::usleep(15000);
+        emit_ax_update.store(true);
+        emit_diff_jpeg.store(true);
+        auto ax_step = ecu::json::parse(R"({"jsonrpc":"2.0","id":131,"method":"tools/call","params":{"name":"ex_c_use_step","arguments":{"lines":["click 50 25"],"after_ms":200,"feedback":"ax_diff"}}})");
+        auto ax_resp = mcp.handle_message(*ax_step);
+        assert(ax_resp && !ax_resp->get("result")->contains("isError"));
+        const auto ax_dump = ecu::json::dump(*ax_resp);
+        assert(ax_dump.find("SECRET_PW_UNIT") == std::string::npos);
+        assert(ax_dump.find("SECRET_OLD") == std::string::npos);
+        assert(ax_dump.find("秘密标题") == std::string::npos);
+        assert(ax_dump.find("秘密标签") == std::string::npos);
+        const auto& ax_content = ax_resp->get("result")->get("content")->as_array();
+        assert(ax_content.size() == 1 && ax_content[0].get("type")->as_string() == "text");
+        auto ax_txt = ecu::json::parse(ax_content[0].get("text")->as_string());
+        assert(ax_txt && ax_txt->get("feedback_mode")->as_string_or("") == "ax_diff");
+        assert(ax_txt->get("table")->as_string_or("") == "t_ax2");
+        assert(ax_txt->get("fresh_frame")->as_bool() == true);
+        assert(!ax_txt->get("ax_diff")->get("changed")->as_array().empty());
+
+        // Default image path stays untouched even when ax.snapshot updates
+        emit_ax_update.store(true);
+        emit_diff_jpeg.store(true);
+        auto img_step = ecu::json::parse(R"({"jsonrpc":"2.0","id":132,"method":"tools/call","params":{"name":"ex_c_use_step","arguments":{"lines":["click 50 25"],"after_ms":200}}})");
+        auto img_resp = mcp.handle_message(*img_step);
+        assert(img_resp && !img_resp->get("result")->contains("isError"));
+        assert(img_resp->get("result")->get("content")->as_array().size() == 2);
+
+        // Privacy hold clears cached AX state so post-hold step falls back safely to image
+        assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
+            R"({"type":"client.state","data":{"frames_held":"password"}})")));
+        ::usleep(15000);
+        assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
+            R"({"type":"client.state","data":{"held":[],"pointer":{"x":20,"y":10},"drive_consent":false}})")));
+        emit_diff_jpeg.store(true);
+        const uint32_t post_seq = ++frame_seq;
+        assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Binary, make_binary_frame(post_seq, "POSTHOLD"))));
+        ecu::json::Value pm = ecu::json::Value::object();
+        pm["type"] = "media.frame.meta";
+        ecu::json::Value pd = ecu::json::Value::object();
+        pd["seq"] = static_cast<int64_t>(post_seq);
+        pd["width"] = 320;
+        pd["height"] = 200;
+        pm["data"] = std::move(pd);
+        assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(pm))));
+        ::usleep(15000);
+        auto post_step = mcp.handle_message(*ax_step);
+        assert(post_step && !post_step->get("result")->contains("isError"));
+        assert(post_step->get("result")->get("content")->as_array().size() == 2);
     }
 
     // 4d. Test exact ControlCue timeline scheduling + invalid timeline + drag_hz bounds

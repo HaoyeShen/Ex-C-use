@@ -117,6 +117,11 @@ private:
         uint64_t last_native_table_seq = 0;
         int64_t last_native_hold_gen = -1;
         std::string last_native_display;
+        uint64_t ax_version = 0;
+        std::string last_ax_table;
+        int64_t last_ax_hold_gen = -1;
+        std::vector<ecu::json::Value> last_ax_elements;
+        ecu::json::Value last_ax_diff;
         ecu::safety::SafetyGate safety;
         int64_t next_task_id = 1;
         std::vector<ecu::json::Value> tasks;
@@ -210,7 +215,8 @@ private:
                                     bool require_confirmations = false,
                                     const std::string& video_epoch = {},
                                     bool wait_for_change = false,
-                                    bool roi = false);
+                                    bool roi = false,
+                                    const std::string& feedback_mode = {});
 
     std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
                                                                 bool wait_for_frame,
