@@ -601,7 +601,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     private var videoCapturedAt: Double = -.infinity
     private var videoWatchdog: DispatchSourceTimer?
     private static let idleVideoInterval = 0.125
-    private static let minVideoInterval = 1.0 / 31
+    private static let minVideoInterval = 1.0 / 61
     private static let minFeedbackVideoInterval = 1.0 / 60
     private var videoFeedbackTicket: UInt = 0
 
@@ -745,7 +745,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             return
         }
         let gap = lastInput.map { clock.now() - $0 } ?? .infinity
-        let requested = max(videoFeed?.active == true ? 30 : 0,
+        let requested = max(videoFeed?.active == true ? 60 : 0,
                             Self.cadence(after: gap, privateApp: options.guardsFrames))
         let desired = requested > options.maxFPS ? requested : 0
         if lastInput != nil {

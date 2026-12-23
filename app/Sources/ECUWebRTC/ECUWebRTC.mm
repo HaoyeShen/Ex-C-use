@@ -264,7 +264,7 @@ NSString *localCandidates(NSString *sdp) {
     if (_closed || !sender) return;
     RTCRtpParameters *parameters = sender.parameters;
     parameters.encodings.firstObject.maxBitrateBps = @(bitsPerSecond);
-    parameters.encodings.firstObject.maxFramerate = @30;
+    parameters.encodings.firstObject.maxFramerate = @60;
     sender.parameters = parameters;
 }
 
