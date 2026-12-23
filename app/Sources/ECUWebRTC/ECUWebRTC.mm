@@ -270,13 +270,25 @@ NSString *localCandidates(NSString *sdp) {
 
 - (void)videoStatistics:(void (^)(NSDictionary<NSString *, NSObject *> *values))completion {
     if (_closed || _revoked) { completion(@{}); return; }
+    // Layer 1: configured RTP sender ceilings (whitelisted scalars only).
+    NSMutableDictionary<NSString *, NSObject *> *configured = [NSMutableDictionary dictionary];
+    RTCRtpSender *sender = self.video.sender;
+    if (sender) {
+        RTCRtpParameters *params = sender.parameters;
+        RTCRtpEncodingParameters *enc = params.encodings.firstObject;
+        if (enc.maxBitrateBps) configured[@"maxBitrateBps"] = enc.maxBitrateBps;
+        if (enc.maxFramerate) configured[@"maxFramerate"] = enc.maxFramerate;
+        if (params.degradationPreference) configured[@"degradationPreference"] = params.degradationPreference;
+    }
     [self.peer statisticsWithCompletionHandler:^(RTCStatisticsReport *report) {
-        NSMutableDictionary<NSString *, NSObject *> *values = [NSMutableDictionary dictionary];
+        NSMutableDictionary<NSString *, NSObject *> *values = [NSMutableDictionary dictionaryWithDictionary:configured];
         for (RTCStatistics *stats in report.statistics.allValues) {
             NSDictionary<NSString *, NSObject *> *fields = stats.values;
             if ([stats.type isEqualToString:@"outbound-rtp"] && [fields[@"kind"] isEqual:@"video"]) {
+                // Layer 2 (encoder target/status) + Layer 3 (actual outbound counters).
                 for (NSString *key in @[@"encoderImplementation", @"powerEfficientEncoder", @"framesEncoded",
-                                        @"framesSent", @"targetBitrate", @"qualityLimitationReason"]) {
+                                        @"framesSent", @"bytesSent", @"keyFramesEncoded", @"totalEncodeTime",
+                                        @"frameWidth", @"frameHeight", @"targetBitrate", @"qualityLimitationReason"]) {
                     if (fields[key]) values[key] = fields[key];
                 }
             } else if ([stats.type isEqualToString:@"candidate-pair"] && [fields[@"nominated"] isEqual:@YES] &&

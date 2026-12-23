@@ -902,27 +902,41 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // The crop is a union of windows from the bound process only.
             guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
             let mapping = Mapping(shotW: width, shotH: height, display: area)
-            let image = Self.sharedAppImage(raw, fields: fields, windows: appWindows(id.pid), mapping: mapping)
-            guard let (safe, windows) = image else {
+            let windowsList = appWindows(id.pid)
+            let windowRects = CaptureSource.maskRects(windows: windowsList, mapping: mapping)
+            guard !windowRects.isEmpty else {
                 if videoFeed != nil { endVideo(.target) }
                 return
             }
             // Prioritize live video rendering & WebRTC handoff before synchronous
             // JPEG compression so 4K/high-res JPEG work never stalls feedback frames.
             let projectedJpegSeq: UInt32? = sendJPEG ? (seq &+ 1) : (seq > 0 ? seq : nil)
+            var safeCache: CIImage?
+            func safeImage() -> CIImage {
+                if let safeCache { return safeCache }
+                let redacted = Self.redacted(raw, fields: fields, width: mapping.shotW, height: mapping.shotH, area: mapping.display)
+                let img = Self.masked(redacted, rects: windowRects, height: mapping.shotH)
+                safeCache = img
+                return img
+            }
             if sendVideo, let captured, let feed = videoFeed, feed.active, let renderer = videoRenderer {
                 videoSequence &+= 1
-                if let frame = renderer.render(safe, mapping: mapping, sequence: videoSequence,
-                                               capturedAt: captured, context: ci, markSequence: feed.marksSequence,
-                                               jpegSequence: projectedJpegSeq),
-                   boundAlive(id), !stopped {
+                let rendered = renderer.renderPixelBuffer(
+                    pb, mapping: mapping, sequence: videoSequence, capturedAt: captured,
+                    fields: fields, windowRects: windowRects, markSequence: feed.marksSequence,
+                    jpegSequence: projectedJpegSeq
+                ) ?? renderer.render(
+                    safeImage(), mapping: mapping, sequence: videoSequence, capturedAt: captured,
+                    context: ci, markSequence: feed.marksSequence, jpegSequence: projectedJpegSeq
+                )
+                if let frame = rendered, boundAlive(id), !stopped {
                     videoCapturedAt = captured
                     feed.submit(frame)
                 }
             }
-            if sendJPEG, let jpeg = Self.jpeg(safe, quality: options.jpegQuality, context: ci),
+            if sendJPEG, let jpeg = Self.jpeg(safeImage(), quality: options.jpegQuality, context: ci),
                   boundAlive(id), !stopped {
-                send(jpeg, width: width, height: height, changed: changed, area: area, windows: windows, captured: captured)
+                send(jpeg, width: width, height: height, changed: changed, area: area, windows: windowRects.count, captured: captured)
             }
         } else {
             guard sendJPEG, let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }

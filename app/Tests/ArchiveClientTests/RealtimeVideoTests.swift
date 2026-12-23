@@ -27,6 +27,41 @@ import Testing
         #expect(try pixel(frame, x: 80, y: 656) == 255)
     }
 
+    @Test func testVTPixelTransfer420fRedactsAndMarksSequence() throws {
+        var source: CVPixelBuffer?
+        let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        try #require(CVPixelBufferCreate(nil, 1024, 648, kCVPixelFormatType_32BGRA, attrs, &source) == kCVReturnSuccess)
+        let pb = try #require(source)
+        try #require(CVPixelBufferLockBaseAddress(pb, []) == kCVReturnSuccess)
+        memset(CVPixelBufferGetBaseAddress(pb), 255, CVPixelBufferGetBytesPerRow(pb) * 648)
+        CVPixelBufferUnlockBaseAddress(pb, [])
+
+        let renderer = try #require(ScreenVideoRenderer())
+        let fields = [CGRect(x: 120, y: 120, width: 50, height: 52)]
+        let windows = [(x: 80.0, y: 70.0, w: 400.0, h: 420.0)]
+        let rects = CaptureSource.maskRects(windows: windows, mapping: mapping)
+        let frame = try #require(renderer.renderPixelBuffer(
+            pb, mapping: mapping, sequence: 1, capturedAt: 0, fields: fields, windowRects: rects, markSequence: true))
+        #expect(CVPixelBufferGetPixelFormatType(frame.pixels) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        #expect(frame.content == CGRect(x: 0, y: 0, width: 1024, height: 648))
+
+        func luma(_ x: Int, _ y: Int) throws -> UInt8 {
+            try #require(CVPixelBufferLockBaseAddress(frame.pixels, .readOnly) == kCVReturnSuccess)
+            defer { CVPixelBufferUnlockBaseAddress(frame.pixels, .readOnly) }
+            return try #require(CVPixelBufferGetBaseAddressOfPlane(frame.pixels, 0))
+                .load(fromByteOffset: y * CVPixelBufferGetBytesPerRowOfPlane(frame.pixels, 0) + x, as: UInt8.self)
+        }
+        #expect(try luma(100, 100) > 240)
+        #expect(try luma(140, 140) == 0)
+        #expect(try luma(540, 100) == 0)
+        #expect(try luma(32, 656) == 255)
+        #expect(try luma(56, 656) == 0)
+        #expect(try luma(80, 656) == 255)
+        // Multi-window falls back cleanly (returns nil).
+        let two = CaptureSource.maskRects(windows: [(x: 0, y: 0, w: 100, h: 100), (x: 200, y: 200, w: 100, h: 100)], mapping: mapping)
+        #expect(renderer.renderPixelBuffer(pb, mapping: mapping, sequence: 2, capturedAt: 0, fields: [], windowRects: two, markSequence: true) == nil)
+    }
+
     @Test func testRevocationDropsPendingAndFutureFrames() throws {
         let renderer = try #require(ScreenVideoRenderer())
         let image = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 1024, height: 648))
