@@ -46,6 +46,7 @@ struct FrameEntry {
     int64_t hold_generation = 0;
     std::string jpeg_b64;
     std::string raw_jpeg;
+    std::vector<int> changed_rect;  // [x, y, w, h] in frame pixels
     bool captured_after(double earliest) const {
         return earliest < 0 || (width > 0 && height > 0 && captured >= earliest);
     }
@@ -137,6 +138,7 @@ private:
         std::map<uint64_t, std::pair<int, int>> meta_dims;  // seq -> (w, h)
         std::map<uint64_t, std::string> meta_display;       // seq -> display json
         std::map<uint64_t, double> meta_captured;           // client clock, may precede encoding
+        std::map<uint64_t, std::vector<int>> meta_changed_rect;  // seq -> [x, y, w, h]
         int64_t cmd_counter = 0;
         int64_t query_counter = 0;
         std::map<std::string, std::shared_ptr<PendingReply>> pending;
@@ -207,7 +209,8 @@ private:
                                     const std::string& requested_mode = {},
                                     bool require_confirmations = false,
                                     const std::string& video_epoch = {},
-                                    bool wait_for_change = false);
+                                    bool wait_for_change = false,
+                                    bool roi = false);
 
     std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
                                                                 bool wait_for_frame,

@@ -6,6 +6,9 @@
 #include "ecu_safety.hpp"
 #include "ecu_ws.hpp"
 
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <ImageIO/ImageIO.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
@@ -32,6 +35,96 @@ namespace {
 constexpr std::string_view kOwnerAppRole = "ex_c_use owner app\n";
 constexpr std::string_view kOwnerBrainRole = "ex_c_use owner brain\n";
 constexpr size_t kMaxRingFrames = 64;
+
+bool crop_jpeg_roi(const std::string& raw_jpeg,
+                   const std::vector<int>& rect,
+                   int full_w,
+                   int full_h,
+                   std::string& out_raw,
+                   int out_rect[4]) {
+    if (raw_jpeg.empty() || rect.size() != 4 || full_w <= 0 || full_h <= 0) return false;
+    const int margin = 16;
+    const int x0 = std::clamp(rect[0] - margin, 0, full_w);
+    const int y0 = std::clamp(rect[1] - margin, 0, full_h);
+    const int x1 = std::clamp(rect[0] + rect[2] + margin, 0, full_w);
+    const int y1 = std::clamp(rect[1] + rect[3] + margin, 0, full_h);
+    const int cw = x1 - x0;
+    const int ch = y1 - y0;
+    if (cw <= 0 || ch <= 0) return false;
+    const double area_ratio = (static_cast<double>(cw) * static_cast<double>(ch)) /
+                              (static_cast<double>(full_w) * static_cast<double>(full_h));
+    if (area_ratio >= 0.50) return false;
+
+    CFDataRef in_data = CFDataCreateWithBytesNoCopy(
+        kCFAllocatorDefault,
+        reinterpret_cast<const UInt8*>(raw_jpeg.data()),
+        static_cast<CFIndex>(raw_jpeg.size()),
+        kCFAllocatorNull);
+    if (!in_data) return false;
+    CGImageSourceRef src = CGImageSourceCreateWithData(in_data, nullptr);
+    CFRelease(in_data);
+    if (!src) return false;
+    CGImageRef full_img = CGImageSourceCreateImageAtIndex(src, 0, nullptr);
+    CFRelease(src);
+    if (!full_img) return false;
+
+    const size_t img_w = CGImageGetWidth(full_img);
+    const size_t img_h = CGImageGetHeight(full_img);
+    if (img_w == 0 || img_h == 0) {
+        CGImageRelease(full_img);
+        return false;
+    }
+    const double sx = static_cast<double>(img_w) / static_cast<double>(full_w);
+    const double sy = static_cast<double>(img_h) / static_cast<double>(full_h);
+    const CGRect crop_rect = CGRectMake(
+        std::floor(x0 * sx),
+        std::floor(y0 * sy),
+        std::max(1.0, std::ceil(cw * sx)),
+        std::max(1.0, std::ceil(ch * sy)));
+    CGImageRef cropped = CGImageCreateWithImageInRect(full_img, crop_rect);
+    CGImageRelease(full_img);
+    if (!cropped) return false;
+
+    CFMutableDataRef out_data = CFDataCreateMutable(kCFAllocatorDefault, 0);
+    if (!out_data) {
+        CGImageRelease(cropped);
+        return false;
+    }
+    CFStringRef jpeg_uti = CFSTR("public.jpeg");
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData(out_data, jpeg_uti, 1, nullptr);
+    if (!dest) {
+        CFRelease(out_data);
+        CGImageRelease(cropped);
+        return false;
+    }
+    double q = 0.70;
+    CFNumberRef q_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &q);
+    CFDictionaryRef opts = nullptr;
+    if (q_num) {
+        const void* keys[] = {kCGImageDestinationLossyCompressionQuality};
+        const void* vals[] = {q_num};
+        opts = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 1,
+                                  &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFRelease(q_num);
+    }
+    CGImageDestinationAddImage(dest, cropped, opts);
+    if (opts) CFRelease(opts);
+    const bool ok = CGImageDestinationFinalize(dest);
+    CFRelease(dest);
+    CGImageRelease(cropped);
+    if (!ok) {
+        CFRelease(out_data);
+        return false;
+    }
+    out_raw.assign(reinterpret_cast<const char*>(CFDataGetBytePtr(out_data)),
+                   static_cast<size_t>(CFDataGetLength(out_data)));
+    CFRelease(out_data);
+    out_rect[0] = x0;
+    out_rect[1] = y0;
+    out_rect[2] = cw;
+    out_rect[3] = ch;
+    return !out_raw.empty();
+}
 
 bool is_valid_nonce(std::string_view n) {
     if (n.size() < 32 || n.size() > 128) return false;
@@ -208,6 +301,7 @@ void Hub::Session::update_privacy_locked(const ecu::json::Value& state) {
     if (!frames_held.empty()) cancel_waits_locked();
     ring.clear();
     meta_dims.clear();
+    meta_changed_rect.clear();
     meta_display.clear();
     meta_captured.clear();
     state_cv.notify_all();
@@ -745,16 +839,31 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         if (!s->frames_held.empty()) return;
         if (w > 0 && h > 0) s->meta_dims[seq] = {w, h};
         if (!disp.empty()) s->meta_display[seq] = disp;
+        std::vector<int> crect;
+        if (const auto* cr = data->get("changed_rect"); cr && cr->is_array() && cr->as_array().size() == 4) {
+            bool valid = true;
+            for (const auto& v : cr->as_array()) {
+                if (!v.is_int()) { valid = false; break; }
+                crect.push_back(static_cast<int>(v.as_int()));
+            }
+            if (valid && crect[0] >= 0 && crect[1] >= 0 && crect[2] > 0 && crect[3] > 0) {
+                s->meta_changed_rect[seq] = crect;
+            } else {
+                crect.clear();
+            }
+        }
         const auto* captured = data->get("captured");
         if (captured && captured->is_number() && captured->as_double() >= 0)
             s->meta_captured[seq] = captured->as_double();
         while (s->meta_captured.size() > 96) s->meta_captured.erase(s->meta_captured.begin());
         while (s->meta_dims.size() > 96) s->meta_dims.erase(s->meta_dims.begin());
         while (s->meta_display.size() > 96) s->meta_display.erase(s->meta_display.begin());
+        while (s->meta_changed_rect.size() > 96) s->meta_changed_rect.erase(s->meta_changed_rect.begin());
         for (auto& f : s->ring) {
             if (f.seq == seq) {
                 if (w > 0 && h > 0) { f.width = w; f.height = h; }
                 if (!disp.empty()) f.display = disp;
+                if (!crect.empty()) f.changed_rect = crect;
                 if (const auto it = s->meta_captured.find(seq); it != s->meta_captured.end())
                     f.captured = std::min(f.captured, it->second);
                 break;
@@ -1199,6 +1308,9 @@ void Hub::handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view d
     if (auto it = s->meta_display.find(seq); it != s->meta_display.end()) {
         entry.display = it->second;
     }
+    if (auto it = s->meta_changed_rect.find(seq); it != s->meta_changed_rect.end()) {
+        entry.changed_rect = it->second;
+    }
     if (auto it = s->meta_captured.find(seq); it != s->meta_captured.end()) {
         entry.captured = std::min(entry.captured, it->second);
     }
@@ -1608,6 +1720,11 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             wait_for_change = flag->as_bool();
             if (wait_for_change && after_ms == 0) return make_err("等待画面变化时 after_ms 须大于 0");
         }
+        bool roi = false;
+        if (const auto* rflag = req.get("roi")) {
+            if (op != "step" || !rflag->is_bool()) return make_err("roi 仅适用于 step，须为布尔值");
+            roi = rflag->as_bool();
+        }
 
         std::string expected_table;
         if (const auto* et = req.get("expected_table"); et && !et->is_null()) {
@@ -1683,7 +1800,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         std::string derr;
         auto res = dispatch_lines(s, line_vec, expected_seq, expected_table, timeline_ptr, fps, after_ms, drag_hz,
                                   intent, client_label, channel_id, continuous, keep_open, (op == "step"), derr,
-                                  nullptr, std::nullopt, requested_mode, false, {}, wait_for_change);
+                                  nullptr, std::nullopt, requested_mode, false, {}, wait_for_change, roi);
         if (!derr.empty()) return make_err(derr);
         return res;
     }
@@ -2066,7 +2183,8 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                                      const std::string& requested_mode,
                                      bool require_confirmations,
                                      const std::string& video_epoch,
-                                     bool wait_for_change) {
+                                     bool wait_for_change,
+                                     bool roi) {
     error_out.clear();
     auto fail = [&](const std::string& msg) -> ecu::json::Value {
         error_out = msg;
@@ -2633,7 +2751,32 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 const auto& f = s->ring.back();
                 // Internal planning only needs the fence and change flag here.
                 // observe_snapshot reads the current picture once at the next turn.
-                if (!cancelled || client_label != "builtin") out["jpeg"] = f.jpeg_b64;
+                if (!cancelled || client_label != "builtin") {
+                    std::string roi_raw;
+                    int roi_rect[4] = {0, 0, 0, 0};
+                    if (roi && !f.changed_rect.empty() &&
+                        crop_jpeg_roi(f.raw_jpeg, f.changed_rect, f.width, f.height, roi_raw, roi_rect)) {
+                        out["jpeg"] = ecu::fast::base64_encode(
+                            reinterpret_cast<const uint8_t*>(roi_raw.data()), roi_raw.size());
+                        ecu::json::Value rv = ecu::json::Value::array();
+                        for (int i = 0; i < 4; ++i) rv.as_array().push_back(static_cast<int64_t>(roi_rect[i]));
+                        out["roi"] = std::move(rv);
+                        ecu::json::Value ro = ecu::json::Value::array();
+                        ro.as_array().push_back(static_cast<int64_t>(roi_rect[0]));
+                        ro.as_array().push_back(static_cast<int64_t>(roi_rect[1]));
+                        out["roi_origin"] = std::move(ro);
+                        ecu::json::Value fs = ecu::json::Value::array();
+                        fs.as_array().push_back(static_cast<int64_t>(f.width));
+                        fs.as_array().push_back(static_cast<int64_t>(f.height));
+                        out["full_size"] = std::move(fs);
+                        out["expected_seq"] = static_cast<int64_t>(f.seq);
+                        out["estimated_token_ratio"] =
+                            (static_cast<double>(roi_rect[2]) * static_cast<double>(roi_rect[3])) /
+                            (static_cast<double>(f.width) * static_cast<double>(f.height));
+                    } else {
+                        out["jpeg"] = f.jpeg_b64;
+                    }
+                }
                 out["seq"] = static_cast<int64_t>(f.seq);
                 out["width"] = f.width;
                 out["height"] = f.height;
