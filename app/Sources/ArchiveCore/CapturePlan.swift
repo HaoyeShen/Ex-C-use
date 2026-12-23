@@ -30,7 +30,7 @@ public enum CaptureMode: String, Codable, CaseIterable, Sendable {
 /// What the screen capturer may show the brain. Pure, so the privacy rule is
 /// testable: in Private mode the rest of the display is never captured.
 public enum CaptureSource: String, Equatable, Sendable {
-    /// Whole display (minus Ex C-use's own windows).
+    /// Whole display (minus Wingpin's own windows).
     case display
     /// Only the target app's windows, at their screen positions.
     case targetApp = "target-app"

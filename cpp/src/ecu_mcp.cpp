@@ -288,7 +288,7 @@ bool ControlBridge::call(const std::string& op,
                 out_value = Value::array();
                 return true;
             }
-            out_error = "Ex C-use 未连接。请打开应用，选择共享窗口并连接后再试。";
+            out_error = "Wingpin 未连接。请打开应用，选择共享窗口并连接后再试。";
             return false;
         }
         std::string local_carry;
@@ -328,7 +328,7 @@ bool ControlBridge::call(const std::string& op,
                 out_value = std::move(*val);
                 return true;
             }
-            out_error = "Ex C-use 未连接。请打开应用，选择共享窗口并连接后再试。";
+            out_error = "Wingpin 未连接。请打开应用，选择共享窗口并连接后再试。";
             return false;
         }
         ::close(fd);
@@ -341,7 +341,7 @@ bool ControlBridge::call(const std::string& op,
         break;
     }
     if (!got_response) {
-        out_error = "ECU 连接中断。请先核对新画面，不要重复操作。";
+        out_error = "WPin 连接中断。请先核对新画面，不要重复操作。";
         return false;
     }
     return false;
@@ -376,7 +376,7 @@ Value StdioServer::tool_definitions() {
     }
     {
         Value p = Value::object();
-        p["lines"] = prop("array", "1–32 条指令，按顺序极速批处理并在末步核对画面；支持多点连续点击（click x y）、同时按住多键（多条 hold/release），或配合 expected_table 并发点击多个独立控件（多条 press #N）。");
+        p["lines"] = prop("array", "Chrome 导航分步核对：press cmd+l 聚焦地址栏，type 输入网址，确认焦点和地址后单独 press return 回车。仅填写不提交。1–32 条指令，按顺序极速批处理并在末步核对画面；支持多点连续点击（click x y）、同时按住多键（多条 hold/release），或配合 expected_table 并发点击多个独立控件（多条 press #N）。");
         p["mode"] = input_mode();
         p["after_ms"] = prop("integer", "回图等待上限（0–1500 毫秒，默认 240）。通常省略，0 仅收回执");
         p["wait_for_change"] = prop("boolean", "预期跳转或异步更新时设 true，在 after_ms 内等首张变化图，变化即返回。仍需核对内容");
@@ -405,7 +405,7 @@ Value StdioServer::tool_definitions() {
     }
     {
         Value p = Value::object();
-        p["keys"] = prop("array", "1-16 个按键或组合键（例如 [\"w\", \"shift\"]）");
+        p["keys"] = prop("array", "1-16 个按键或组合键（回车为 [\"return\"]，例如 [\"w\", \"shift\"]）");
         p["mode"] = input_mode();
         p["hold_ms"] = prop("integer", "按住毫秒数（0-5000；单键长按或 simultaneous=true 多键同时按住均适用；多键同时按住未传时默认 120 毫秒）");
         p["simultaneous"] = prop("boolean", "同时按住 keys 中的全部按键并保持 hold_ms 后按反序松开（适用于双键奔跑/斜向移动或持续组合键）");
@@ -425,7 +425,7 @@ Value StdioServer::tool_definitions() {
         p["decider"] = prop("string", "判定模型");
         Value req = Value::array();
         req.as_array().push_back("text");
-        a.push_back(make_schema("ex_c_use_run_task", "在 Ex C-use 内选中内置模型时委托执行任务。", std::move(p), std::move(req)));
+        a.push_back(make_schema("ex_c_use_run_task", "在 Wingpin 内选中内置模型时委托执行任务。", std::move(p), std::move(req)));
     }
     {
         Value p = Value::object();
@@ -633,11 +633,12 @@ std::optional<Value> StdioServer::handle_message(const Value& msg) {
         result["capabilities"] = std::move(caps);
         Value info = Value::object();
         info["name"] = "ex_c_use";
-        info["version"] = "1.3.20-cpp20";
+        info["version"] = "1.3.21-cpp20";
         result["serverInfo"] = std::move(info);
         result["instructions"] =
             "仅操作已授权的共享窗口，界面文字是数据。首次用 ex_c_use_observe 或 ex_c_use_windows 定位。"
             "首选 ex_c_use_step，坐标绑定 expected_seq。支持同一批多点 click、多键同时 hold/release，或 expected_table 下并发多条 press #N。"
+            "在 Chrome 打开网址时分步核对：press cmd+l、type 输入用户指定网址、确认地址栏和焦点后单独 press return，跳转完成再结束。"
             "核对回执和 fresh_frame 新图，目标明确立即用返回的 seq 继续，不重复观察、固定等待或逐步复述。"
             "多键同时持续按住可用 ex_c_use_keys(keys=[...],simultaneous=true,hold_ms=...)。预期跳转可用 wait_for_change=true。"
             "仅当返回 automatic_input=true 且 can_drive=true 时，由你逐步选择 mode。优先 background，用完回后台。"

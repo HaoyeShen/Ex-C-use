@@ -1,12 +1,13 @@
+import ArchiveCore
 import ECUNative
 import AppKit
 import SwiftUI
 
-/// Ex C-use design tokens. Every colour, font,
+/// Wingpin design tokens. Every colour, font,
 /// radius, spring and timing used by the overlay and the app comes from here.
 public enum Theme {
     /// Light/dark colour from two hex values (alpha optional).
-    static func dynamic(_ light: UInt32, _ dark: UInt32, la: CGFloat = 1, da: CGFloat = 1) -> Color {
+    package static func dynamic(_ light: UInt32, _ dark: UInt32, la: CGFloat = 1, da: CGFloat = 1) -> Color {
         Color(nsColor: NSColor(name: nil) { app in
             let isDark = app.bestMatch(from: [.darkAqua, .vibrantDark, .accessibilityHighContrastDarkAqua]) != nil
             return isDark ? NSColor(hex: dark, alpha: da) : NSColor(hex: light, alpha: la)
@@ -137,6 +138,21 @@ public enum BuddyState: String, CaseIterable, Sendable {
     }
 
     public var word: String {
+        if ECUL10n.isEnglish { return protocolLabel }
+        switch self {
+        case .idle: return ""
+        case .listening: return "聆听中"
+        case .thinking: return "思考中"
+        case .working: return "执行中"
+        case .waiting: return "等待确认"
+        case .paused: return "已暂停"
+        case .error: return "出错了"
+        case .done: return "已完成"
+        }
+    }
+
+    /// Wire labels and state comparisons never depend on UI language.
+    var protocolLabel: String {
         switch self {
         case .idle: return ""
         case .listening: return "Listening"

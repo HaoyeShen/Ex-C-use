@@ -112,7 +112,17 @@ import UniformTypeIdentifiers
         var lines: [(String, ExecOutcome)] = []
         var marks: [GuideMark] = []
         s.events.connected = { _ in connected = true }
-        s.events.commandDone = { c, out in lines.append((c.line, out)) }
+        // This fixture has no display link. Render the guide while its task
+        // still owns the overlay, before the terminal update revokes it.
+        var activeTip: CGPoint?
+        s.events.commandDone = { c, out in
+            lines.append((c.line, out))
+            guard out.ok && out.via == "overlay" else { return }
+            #expect(!finished && s.isExecuting)
+            overlay.model.advance(pointer: .zero, now: BuddyModel.now + 1.5)
+            #expect(overlay.model.displayOpacity == 1)
+            activeTip = overlay.model.pose.tip
+        }
         s.events.guide = { marks.append($0) }
         s.events.task = { t in if t.state == "done" || t.state == "stopped" { finished = true } }
         s.start()
@@ -145,8 +155,12 @@ import UniformTypeIdentifiers
         #expect(mark.kind == "point" && mark.label == "Search here" && mark.rect == frame)
         let center = try #require(mark.point)
         #expect(abs(center.x - frame.midX) < 0.5 && abs(center.y - frame.midY) < 0.5)
-        overlay.model.advance(pointer: .zero, now: BuddyModel.now + 1.5)
-        let tip = overlay.model.pose.tip
+        let tip = try #require(activeTip)
+        #expect(!s.isExecuting && overlay.model.displayOpacity == 0)
+        #expect(overlay.model.flight == nil && overlay.model.tracePath == nil)
+        let stoppedAt = overlay.model.pose.tip
+        overlay.model.advance(pointer: CGPoint(x: 5, y: 10), now: BuddyModel.now + 3)
+        #expect(overlay.model.pose.tip == stoppedAt && overlay.model.displayOpacity == 0)
         #expect(abs(tip.x - center.x) < 1 && abs(tip.y - center.y) < 1, "landed at \(tip), field centre \(center)")
         // Guide labels and outlines share the current drawing layer.
         let marksOnScreen = overlay.drawing.store.items

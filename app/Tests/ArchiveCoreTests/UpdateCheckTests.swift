@@ -11,7 +11,7 @@ import Testing
         let t = tag ?? "v" + version
         var s = #"{"status":"\#(status)","current":"0.2.0","version":"\#(version)","tag":"\#(t)","#
             + #""notes_url":"https://github.com/o/ex_c_use/releases/tag/\#(t)","releases_url":"https://github.com/o/ex_c_use/releases","#
-            + #""asset":{"name":"Ex C-use-macOS.dmg","size":123,"sha256":"\#(sha)","team_id":null,"publisher":null}"#
+            + #""asset":{"name":"Wingpin-macOS.dmg","size":123,"sha256":"\#(sha)","team_id":null,"publisher":null}"#
         if let path { s += #","path":"\#(path)""# }
         return Data((s + extra + "}").utf8)
     }
@@ -74,17 +74,17 @@ import Testing
         }
         #expect(o.version == "0.3.0" && o.tag == "v0.3.0" && o.asset.size == 123 && o.asset.teamID == nil)
         #expect(o.releasesURL?.absoluteString == "https://github.com/o/ex_c_use/releases")
-        let d = UpdateCheck.parse(Self.json("downloaded", path: "/p/Updates/Ex C-use-macOS.dmg"), current: "0.2.0")
+        let d = UpdateCheck.parse(Self.json("downloaded", path: "/p/Updates/Wingpin-macOS.dmg"), current: "0.2.0")
         guard case .downloaded(let o2) = d else { Issue.record("expected downloaded"); return }
-        #expect(o2.path == "/p/Updates/Ex C-use-macOS.dmg")
+        #expect(o2.path == "/p/Updates/Wingpin-macOS.dmg")
     }
 
     @Test func parsesOtherStatuses() {
-        let up = Data(#"{"status":"up_to_date","message":"Ex C-use is up to date."}"#.utf8)
-        #expect(UpdateCheck.parse(up, current: "0.2.0") == .upToDate("Ex C-use is up to date."))
-        let err = Data(#"{"status":"error","error":"The update is not signed by Ex C-use's update key, so it was refused."}"#.utf8)
+        let up = Data(#"{"status":"up_to_date","message":"Wingpin is up to date."}"#.utf8)
+        #expect(UpdateCheck.parse(up, current: "0.2.0") == .upToDate("Wingpin is up to date."))
+        let err = Data(#"{"status":"error","error":"The update is not signed by Wingpin's update key, so it was refused."}"#.utf8)
         #expect(UpdateCheck.parse(err, current: "0.2.0")
-            == .failed("The update is not signed by Ex C-use's update key, so it was refused.", releases: nil))
+            == .failed("The update is not signed by Wingpin's update key, so it was refused.", releases: nil))
         let nokey = Data(#"{"status":"no_key","message":"m","releases_url":"https://github.com/o/ex_c_use/releases"}"#.utf8)
         #expect(UpdateCheck.parse(nokey, current: "0.2.0") == .noKey("m", releasesURL: URL(string: "https://github.com/o/ex_c_use/releases")))
         let nobuild = Data(#"{"status":"no_build","message":"none"}"#.utf8)
@@ -136,7 +136,7 @@ import Testing
         let download = UpdateCheck.downloadArguments(current: "0.2.0", to: "/p/Updates")
         #expect(download.prefix(2) == ["update", "download"])
         #expect(download.suffix(2) == ["--to", "/p/Updates"])
-        let bundle = "/Applications/Ex C-use.app"
+        let bundle = "/Applications/Wingpin.app"
         let hub = bundle + "/Contents/MacOS/ecu-hub"
         let cmd = try BrainLaunch.tool(bundlePath: bundle, arguments: args, isExecutable: { $0 == hub })
         #expect(cmd.executable == hub && cmd.arguments == args)

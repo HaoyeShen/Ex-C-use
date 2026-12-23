@@ -10,7 +10,19 @@ struct Step: Identifiable, Codable, Equatable {
     enum Status: String, Codable { case done, active, waiting, todo, failed }
     var id: String  // cmd_id
     var line: String
-    var text: String  // plain words: "Typed \"Jev\""
+    var text: String
+    // Optional for records saved before the interface could change languages.
+    var activity: Activity?
+    struct Activity: Codable, Equatable {
+        let zh: String
+        let en: String
+        var display: String { ECUL10n.choose(zh, en) }
+    }
+    var displayText: String {
+        if let activity { return activity.display }
+        guard !line.isEmpty, let command = CommandParser.parse(line)?.command else { return text }
+        return command.activityLabel
+    }
     var status: Status
     var ok = true
     var via = ""
@@ -173,7 +185,54 @@ final class AppState: ObservableObject {
     static var store = UserDefaults.standard
     /// Where task memory lives; `--self-test` points it at its own folder.
     static var memoryDirectory = MemoryStore.defaultDirectory
-    static let shared = AppState(memory: MemoryStore(directory: memoryDirectory))
+    private static let interfaceLanguageKey = "interfaceLanguage"
+    static let shared: AppState = {
+        // Startup notes may be generated in init. Resolve the display language
+        // first, without changing the system, speech or model preferences.
+        let mainUI = store === UserDefaults.standard
+        if mainUI {
+            ECUL10n.set(ECUInterfaceLanguage(stored: store.string(forKey: interfaceLanguageKey)))
+        }
+        let state = AppState(memory: MemoryStore(directory: memoryDirectory))
+        if mainUI { state.observeInterfaceLanguage() }
+        return state
+    }()
+
+    @Published var interfaceLanguage: ECUInterfaceLanguage {
+        didSet {
+            guard interfaceLanguage != oldValue else { return }
+            defaults.set(interfaceLanguage.rawValue, forKey: Self.interfaceLanguageKey)
+            refreshInterfaceLanguage?()
+        }
+    }
+    @Published private(set) var languageRevision: UInt64 = 0
+    private var languageObserver: AnyCancellable?
+    private var refreshInterfaceLanguage: (() -> Void)?
+
+    /// Only the live app owns the process language. A preview, a second state
+    /// or a self-test must never override it or change the user's settings.
+    func observeInterfaceLanguage(center: NotificationCenter = .default,
+                                  preferred: @escaping () -> [String] = { Locale.preferredLanguages },
+                                  apply: @escaping (ECUInterfaceLanguage) -> Void = { ECUL10n.set($0) }) {
+        var last: ECUInterfaceLanguage?
+        refreshInterfaceLanguage = { [weak self] in
+            guard let self else { return }
+            let next = self.interfaceLanguage.resolved(preferredLanguages: preferred())
+            guard next != last else { return }
+            last = next
+            apply(next)
+            self.languageRevision &+= 1
+        }
+        // macOS can update the preferred list while the app is inactive.
+        languageObserver = center.publisher(for: NSLocale.currentLocaleDidChangeNotification)
+            .merge(with: center.publisher(for: NSApplication.didBecomeActiveNotification))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard self?.interfaceLanguage == .system else { return }
+                self?.refreshInterfaceLanguage?()
+            }
+        refreshInterfaceLanguage?()
+    }
 
     @Published private(set) var modeChoice: ControlChoice {
         didSet {
@@ -185,7 +244,7 @@ final class AppState: ObservableObject {
                 session = nil
                 status = .off
                 stopRealtimeVisual(reason: nil)
-                cancelFirstLook("已停止：模式已切换。")
+                cancelFirstLook(ECUL10n.text("已停止：模式已切换。"))
                 // Live sends no request that would reconnect: without a new
                 // session its open mic would stream to nothing.
                 if live { connect() }
@@ -210,12 +269,12 @@ final class AppState: ObservableObject {
         modeChoice == .automatic && driveConsent && forcedMode == nil && effectiveMode == .background
     }
     var automaticStatus: String {
-        if !automaticInput { return "模拟运行，不会操作鼠标和键盘" }
-        if inputPaused { return "已停止，等待允许新操作" }
-        if status != .connected { return "模型按步骤选择前后台，优先后台" }
+        if !automaticInput { return ECUL10n.text("模拟运行，不会操作鼠标和键盘") }
+        if inputPaused { return ECUL10n.text("已停止，等待允许新操作") }
+        if status != .connected { return ECUL10n.text("模型按步骤选择前后台，优先后台") }
         if let limitation = session?.automaticInputLimitation { return limitation }
-        guard session?.automaticInputEnabled == true else { return "等待自动模式连接" }
-        return currentRoute == .drive ? "当前前台 · 移动鼠标或按键可接管" : "当前后台 · 需要时由模型切到前台"
+        guard session?.automaticInputEnabled == true else { return ECUL10n.text("等待自动模式连接") }
+        return currentRoute == .drive ? ECUL10n.text("当前前台 · 移动鼠标或按键可接管") : ECUL10n.text("当前后台 · 需要时由模型切到前台")
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
@@ -266,7 +325,7 @@ final class AppState: ObservableObject {
         }
     }
     /// Ask before sending, deleting, paying or entering credentials (default
-    /// on). Off: Ex C-use asks only before quitting an app or closing a window
+    /// on). Off: Wingpin asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
     @Published var countdown: Int {
@@ -278,6 +337,15 @@ final class AppState: ObservableObject {
             }
             defaults.set(countdown, forKey: "countdown")
             session?.confirmCountdown = Double(countdown)
+        }
+    }
+    @Published var maxConsecutiveRefusals: Int {
+        didSet {
+            let clamped = SessionCreate.clampMaxConsecutiveRefusals(maxConsecutiveRefusals)
+            if clamped != maxConsecutiveRefusals { maxConsecutiveRefusals = clamped }
+            guard oldValue != clamped else { return }
+            defaults.set(clamped, forKey: "maxConsecutiveRefusals")
+            session?.setMaxConsecutiveRefusals(clamped)
         }
     }
     @Published var showBuddy: Bool { didSet { defaults.set(showBuddy, forKey: "showBuddy"); overlay.model.visible = showBuddy } }
@@ -339,7 +407,7 @@ final class AppState: ObservableObject {
         }
     }
     @Published var privateApp: String { didSet { defaults.set(privateApp, forKey: "privateApp"); captureChanged(oldValue != privateApp && captureMode == .app) } }
-    /// The companies the user accepted in the disclosure (what Ex C-use
+    /// The companies the user accepted in the disclosure (what Wingpin
     /// sends, and to whom). Stored as a set, so turning Live on or switching
     /// the model to a company not in it asks again before any frame or audio
     /// goes there.
@@ -350,17 +418,20 @@ final class AppState: ObservableObject {
     /// disclosure names it, and accepting turns Live on.
     @Published var wantsLive = false
     @Published var wantsPersonalDisclosure = false
+    private var personalRecipients: [String] {
+        let config = brainConfigText
+        let env = ProcessInfo.processInfo.environment
+        return Disclosure.recipients(provider: personalProvider, model: personalModel, liveProvider: nil,
+                                     openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true,
+                                     decider: nil, brainSpecs: [],
+                                     baseURL: { Disclosure.baseURL(vendor: $0, env: env, configText: config) })
+    }
+
     /// Who receives data right now (with the Live model while Live is on or asked for).
     var shownRecipients: [String] {
         var list = recipients(includeLive: live || wantsLive)
         if wantsPersonalDisclosure, provider == "MCP", !personalProvider.isEmpty {
-            let config = brainConfigText
-            let env = ProcessInfo.processInfo.environment
-            let extra = Disclosure.recipients(provider: personalProvider, model: personalModel, liveProvider: nil,
-                                              openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true,
-                                              decider: nil, brainSpecs: [],
-                                              baseURL: { Disclosure.baseURL(vendor: $0, env: env, configText: config) })
-            for r in extra where !list.contains(r) { list.append(r) }
+            for r in personalRecipients where !list.contains(r) { list.append(r) }
         }
         return list
     }
@@ -375,7 +446,7 @@ final class AppState: ObservableObject {
     @Published var autoStartBrain: Bool { didSet { defaults.set(autoStartBrain, forKey: "autoStartBrain") } }
     /// Settings > Startup: check GitHub for a signed newer release once a day.
     /// Off by default: until it is on, or the user clicks "Check for Updates...",
-    /// Ex C-use makes no update request. It only tells; it never downloads by itself.
+    /// Wingpin makes no update request. It only tells; it never downloads by itself.
     @Published var updateDaily: Bool { didSet { defaults.set(updateDaily, forKey: "updateDailyCheck") } }
     /// Set by the update controller: one line in the popover when the daily check found a release.
     @Published var updateNote: String?
@@ -418,7 +489,7 @@ final class AppState: ObservableObject {
     /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
-    static let testReplyText = "Hi, I'm Ex C-use. Hold the talk keys and tell me what to do."
+    static let testReplyText = "Hi, I'm Wingpin. Hold the talk keys and tell me what to do."
     var testVoice: SpeechEngine?
 
     func playTestReply(_ text: String = AppState.testReplyText) {
@@ -453,8 +524,12 @@ final class AppState: ObservableObject {
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
     /// Set on the launch where a saved ⌃Space was changed to ⌃⇧Space.
     @Published var talkMovedNote: String?
-    /// The latest answer Ex C-use gave in words (Copy / Insert).
-    @Published var answer: String?
+    /// The latest answer Wingpin gave in words (Copy / Insert).
+    @Published var answer: String? {
+        didSet { if realtimeAnswer != nil { realtimeAnswer = nil } }
+    }
+    @Published var realtimeAnswer: RealtimeNotice?
+    var displayedAnswer: String? { realtimeAnswer?.text ?? answer }
     @Published var answerNote: String?
     /// The card holds what went wrong (an error, a lost connection), not an
     /// answer: it says so and offers no Insert.
@@ -477,7 +552,11 @@ final class AppState: ObservableObject {
     @Published var live = false
     @Published var liveDetail: String?
     @Published var realtimeVisual = false
-    @Published var realtimeVisualDetail: String?
+    @Published var realtimeNotice: RealtimeNotice?
+    var realtimeVisualDetail: String? {
+        get { realtimeNotice?.text }
+        set { realtimeNotice = newValue.map(RealtimeNotice.transient) }
+    }
     var pendingRealtimeTask: String?
     var realtimeBridgeBox: AnyObject?
     var realtimeVisualTaskID: String?
@@ -523,6 +602,7 @@ final class AppState: ObservableObject {
     let brain = BrainProcess()
     /// Keychain read for the brain we start; `--self-test` reads nothing.
     var brainKeys: ([String]) -> [String: String] = { KeychainStore.keys(for: $0) }
+    let modelCatalog = ModelCatalogStore()
     /// The account names saved in the Keychain (no values); `--self-test` lists none.
     var savedKeyAccounts: () -> [String] = { KeychainStore.accounts() }
     /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
@@ -590,6 +670,7 @@ final class AppState: ObservableObject {
         self.microphones = microphones
         self.mic = mic
         let d = store
+        interfaceLanguage = ECUInterfaceLanguage(stored: d.string(forKey: Self.interfaceLanguageKey))
         // Not ⌃Space on a Mac where macOS switches the input source on it: the
         // default, and a saved ⌃Space once (the popover says so). Sample and
         // self-test settings keep the plain default.
@@ -672,6 +753,8 @@ final class AppState: ObservableObject {
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
         let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
         countdown = min(10, max(1, storedCountdown))
+        let storedRefusals = d.object(forKey: "maxConsecutiveRefusals") as? Int ?? SessionCreate.defaultMaxConsecutiveRefusals
+        maxConsecutiveRefusals = SessionCreate.clampMaxConsecutiveRefusals(storedRefusals)
         showBuddy = d.object(forKey: "showBuddy") as? Bool ?? true
         edgeGlow = d.object(forKey:"archive.edge") as? Bool ?? true
         gameMode = Self.savedGameMode(in: d)
@@ -827,11 +910,27 @@ final class AppState: ObservableObject {
 
     /// The streaming indicator line, while connected.
     var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
+        let recipients = recipients(includeLive: live, forDisplay: true)
+        let active = menuBarActivity.isActive
+        if ECUL10n.isEnglish {
+            return Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients,
+                                        active: active, voiceLocal: voiceStaysLocal)
+        }
+        let target = recipients.joined(separator: "、")
+        let localVoice = voiceStaysLocal ? "。语音仅在本机处理" : ""
+        switch captureMode {
+        case .screen:
+            guard !recipients.isEmpty else { return "屏幕、语音和应用文字仅在本机处理" }
+            let shared = voiceStaysLocal ? "屏幕和应用文字" : "屏幕、语音和应用文字"
+            return (active ? "正在向\(target)共享\(shared)" : "仅在你发起操作时向\(target)共享\(shared)") + localVoice
+        case .app:
+            guard let app = sharedApp else { return "请先在设置中选择一个共享应用" }
+            guard !recipients.isEmpty else { return "仅共享\(app)，数据仅在本机处理" }
+            return (active ? "正在向\(target)共享\(app)，仅限该应用" : "仅在你发起操作时向\(target)共享\(app)，仅限该应用") + localVoice
+        }
     }
 
-    /// Apps Private mode can share: running apps with a Dock icon, not Ex C-use.
+    /// Apps Private mode can share: running apps with a Dock icon, not Wingpin.
     static func shareableApps() -> [String] {
         let own = ProcessInfo.processInfo.processIdentifier
         let names = NSWorkspace.shared.runningApplications
@@ -971,7 +1070,7 @@ final class AppState: ObservableObject {
         if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
                                                        sessionOpen: false) {
             status = .off
-            failPending("The first look needs Ex C-use to start its own brain on this Mac (Settings > Brain).")
+            failPending("The first look needs Wingpin to start its own brain on this Mac (Settings > Brain).")
             return
         }
         status = .connecting
@@ -980,7 +1079,7 @@ final class AppState: ObservableObject {
             openSession(at: url)
             return
         }
-        brainNote = brain.running ? nil : "Starting the brain"
+        brainNote = brain.running ? nil : ECUL10n.choose("正在启动本机服务", "Starting the local service")
         ensureBrain(url.absoluteString) { [weak self] outcome in
             // A newer connect() owns the session now; this completion is stale.
             guard let self, self.connectionAttempt == attempt else { return }
@@ -1027,7 +1126,7 @@ final class AppState: ObservableObject {
     private func endLiveWithoutSession() {
         guard live else { return }
         endLive(notify: false)
-        overlay.model.showError("实时语音未开启，暂无可对话服务")
+        overlay.model.showError(ECUL10n.text("实时语音未开启，暂无可对话服务"))
     }
 
     private func restartOwnedBrain() {
@@ -1039,7 +1138,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         status = .connecting
-        brainNote = "正在重启本机服务"
+        brainNote = ECUL10n.text("正在重启本机服务")
         DispatchQueue.global().async { [self] in
             brain.stop()
             DispatchQueue.main.async { [weak self] in
@@ -1142,6 +1241,7 @@ final class AppState: ObservableObject {
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
         cfg.confirmCountdown = Double(countdown)
+        cfg.maxConsecutiveRefusals = maxConsecutiveRefusals
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
         cfg.capture.apply(captureQuality)
@@ -1183,10 +1283,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.status = .connected
             if !self.realtimeVisual && self.pendingRealtimeTask == nil {
-                if self.realtimeVisualDetail?.hasPrefix("连接已断开：") == true ||
-                    self.realtimeVisualDetail == "正在连接本机服务…" ||
-                    self.realtimeVisualDetail == "连接未就绪" ||
-                    self.realtimeVisualDetail == "已停止" {
+                if self.realtimeNotice?.clearsOnConnect == true {
                     self.realtimeVisualDetail = nil
                 }
             }
@@ -1215,8 +1312,7 @@ final class AppState: ObservableObject {
             }
             self.rememberedTaskIDs.removeAll()
             if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
-            let queued = self.pendingText
-            self.pendingText.removeAll()
+            let queued = self.takeConsentedRequests()
             queued.forEach { self.session?.sendText($0.text, replay: $0.replay, provider: $0.provider) }
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
@@ -1235,7 +1331,7 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             let hadRealtime = self.realtimeVisual || self.realtimeVisualTaskID != nil ||
                 self.pendingRealtimeTask != nil || self.realtimeBridgeBox != nil
-            self.stopRealtimeVisual(reason: hadRealtime ? "连接已断开：\(why)" : nil)
+            self.stopRealtimeVisual(reason: hadRealtime ? ECUL10n.choose("连接已断开：\(why)", "Disconnected — \(why)") : nil)
             // Only a connection that was up, or a retry, recovers by itself:
             // a session refused before it opened (Drive without Input
             // Monitoring) would only fail again.
@@ -1249,9 +1345,9 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             if l.on {
                 guard self.live else { s.stopLive(); return }
-                let name = l.provider?.split(separator: ":").last.map(String.init) ?? "实时模型"
+                let name = l.provider?.split(separator: ":").last.map(String.init) ?? ECUL10n.text("实时模型")
                 let rate = (l.fps ?? 1).formatted(.number.precision(.fractionLength(0...1)))
-                self.liveDetail = "\(name) · 正在共享麦克风和画面（\(rate) 帧/秒）"
+                self.liveDetail = ECUL10n.choose("\(name) · 正在共享麦克风和画面（\(rate) 帧/秒）", "\(name) · Sharing microphone and video (\(rate) fps)")
             } else if self.live {
                 self.endLive(notify: false)
                 self.liveDetail = l.error
@@ -1290,7 +1386,32 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.clock(c)
         }
-        s.events.log = { NSLog("Ex C-use: %@", $0) }
+        s.events.log = { NSLog("Wingpin: %@", $0) }
+    }
+
+    /// A model switch or a key removal while the disclosure is open must
+    /// not let a previous personal request ride a different authorization.
+    func takeConsentedRequests() -> [PendingText] {
+        let waiting = pendingText
+        pendingText.removeAll()
+        var accepted: [PendingText] = []
+        var rejected = false
+        for request in waiting {
+            if let spec = request.provider,
+               provider != "MCP" || activePersonalTaskSpec != spec || !consent.covers(personalRecipients) {
+                if !request.replay && draft.isEmpty { draft = request.text }
+                rejected = true
+            } else {
+                accepted.append(request)
+            }
+        }
+        if rejected {
+            notify(CompanionNotice(short: ECUL10n.choose("任务未发送", "Task not sent"),
+                    full: ECUL10n.choose("模型或授权已变更，请核对后重新发送。",
+                                         "The model or consent changed. Review the task before sending again.")),
+                   state: .error)
+        }
+        return accepted
     }
 
     /// `replay`: History's "Replay in Dry-run". The title may have been written
@@ -1307,20 +1428,16 @@ final class AppState: ObservableObject {
         let personalSpec = provider == "MCP" ? activePersonalTaskSpec : nil
         if provider == "MCP" {
             guard personalSpec != nil else {
-                notify(CompanionNotice(short: "未配置自备模型", full: "当前为外部 MCP 模式，请先在 设置 → 任务模型 配置个人 API 或自备模型。"),
+                notify(CompanionNotice(short: ECUL10n.text("未配置自备模型"), full: ECUL10n.text("当前为外部 MCP 模式，请先在 设置 → 任务模型 配置个人 API 或自备模型。")),
                        state: .error)
                 return
             }
-            let config = brainConfigText
-            let env = ProcessInfo.processInfo.environment
-            let personalRecipients = Disclosure.recipients(provider: personalProvider, model: personalModel, liveProvider: nil,
-                                                           openAIKey: false, localBaseURL: localBaseURL, voiceLocal: true,
-                                                           decider: nil, brainSpecs: [],
-                                                           baseURL: { Disclosure.baseURL(vendor: $0, env: env, configText: config) })
             if !consent.covers(personalRecipients) {
                 wantsPersonalDisclosure = true
                 needsDisclosure = true
-                pendingText.append(PendingText(text: t, replay: replay, provider: personalSpec))
+                let request = PendingText(text: t, replay: replay, provider: personalSpec)
+                if !pendingText.contains(request) { pendingText.append(request) }
+                if !replay && draft == text { draft = "" }
                 showDisclosure()
                 return
             }
@@ -1336,7 +1453,7 @@ final class AppState: ObservableObject {
             pendingText.append(PendingText(text: t, replay: replay, provider: personalSpec))
             if status != .connecting { connect() }
         }
-        draft = ""
+        if !replay && draft == text { draft = "" }
     }
 
     // MARK: - First-run dry run
@@ -1450,7 +1567,7 @@ final class AppState: ObservableObject {
             guard t.task_id == firstLookTaskID, t.isTerminal else { return }
             firstLookMS = firstLookStarted.map { Int(((audioClock() - $0) * 1000).rounded()) }
             firstLookState = t.state == "done" ? .done(planned: 0, said: "")
-                : .failed(t.notes?.last ?? "首次观察未完成即已停止。")
+                : .failed(t.notes?.last ?? ECUL10n.text("首次观察未完成即已停止。"))
             endFirstLook()
             return
         }
@@ -1460,7 +1577,7 @@ final class AppState: ObservableObject {
         let key = TaskBook.run(session: brainSession, task: t.task_id)
         let planned = tasks.first { $0.run == key }?.steps.count ?? 0
         demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "演练未完成即已停止。")
+            : .failed(t.notes?.last ?? ECUL10n.text("演练未完成即已停止。"))
         forcedMode = nil
         connect()
     }
@@ -1476,7 +1593,7 @@ final class AppState: ObservableObject {
 
     func stop() {
         let hadRealtime = realtimeVisual || realtimeVisualTaskID != nil || pendingRealtimeTask != nil || realtimeBridgeBox != nil
-        stopRealtimeVisual(reason: hadRealtime ? "已停止" : nil)
+        stopRealtimeVisual(reason: hadRealtime ? ECUL10n.text("已停止") : nil)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
         session?.userStop()
         cancelFirstLook("Stopped before it finished.")
@@ -1658,11 +1775,11 @@ final class AppState: ObservableObject {
         beginAudioCapture(requiresLive: true)
         do { try mic.start() } catch {
             endAudioCapture()
-            overlay.model.showError("麦克风不可用")
+            overlay.model.showError(ECUL10n.text("麦克风不可用"))
             return
         }
         live = true
-        liveDetail = "正在连接实时模型…"
+        liveDetail = ECUL10n.text("正在连接实时模型…")
         if let session, status == .connected { session.startLive(provider: LiveProviders.forApp(liveProvider)) } else if status != .connecting { connect() }
         overlay.model.set(state: .listening)
     }
@@ -1680,7 +1797,7 @@ final class AppState: ObservableObject {
 
     /// Push to talk: hold ⌃Space. In Live mode the mic is already open.
     func startListening() {
-        session?.stopSpeaking()  // the talk shortcut silences Ex C-use at once
+        session?.stopSpeaking()  // the talk shortcut silences Wingpin at once
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
@@ -1699,7 +1816,7 @@ final class AppState: ObservableObject {
             overlay.model.set(state: .listening)
         } catch {
             endAudioCapture()
-            overlay.model.showError("麦克风不可用")
+            overlay.model.showError(ECUL10n.text("麦克风不可用"))
         }
     }
 
@@ -1774,7 +1891,7 @@ final class AppState: ObservableObject {
     }
 
     func copyAnswer() {
-        guard let answer else { return }
+        guard let answer = displayedAnswer else { return }
         answerNote = AnswerActions.copy(answer, to: pasteboard) ? "Copied" : "Could not copy"
     }
 
@@ -1783,7 +1900,7 @@ final class AppState: ObservableObject {
     /// current mode (Dry run only shows it). The popover closes first so
     /// focus goes back to that app.
     func insertAnswer(after delay: TimeInterval = 0.35) {
-        guard let answer else { return }
+        guard let answer = displayedAnswer else { return }
         guard let session, status == .connected else {
             answerNote = "Not connected to the brain."
             return
@@ -1842,13 +1959,7 @@ final class AppState: ObservableObject {
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
         var s = Step(id: c.cmd_id, line: c.line, text: "", status: out.ok ? .done : .failed, ok: out.ok, via: out.via)
-        if automaticInput, let raw = c.mode, let route = InputMode(rawValue: raw) {
-            let label = CommandParser.parse(c.line)?.command?.activityLabel ?? "桌面操作"
-            s.text = "\(route.title) · \(label)"
-            s.line = ""  // The label is sufficient to render the step.
-        } else {
-            s.text = Step.words(for: c.line)
-        }
+        s.describe(command: c.line, automatic: automaticInput, route: c.mode.flatMap(InputMode.init(rawValue:)))
         if let w = confirmStarted.removeValue(forKey: c.cmd_id) { s.waitedMs = Date().timeIntervalSince(w) * 1000 }
         TaskBook.record(s, session: brainSession, in: &tasks)
     }
@@ -1871,29 +1982,24 @@ final class AppState: ObservableObject {
 }
 
 extension Step {
-    /// Plain words for a command line ("click 712 116" -> "Clicked").
-    static func words(for line: String) -> String {
-        guard let c = CommandParser.parse(line)?.command else { return line }
-        switch c {
-        case .type(let t): return "Typed \"\(t)\""
-        case .click: return "Clicked"
-        case .double: return "Double-clicked"
-        case .press(let k): return "Pressed \(k.joined(separator: "+"))"
-        case .scroll: return "Scrolled"
-        case .drag: return "Dragged"
-        case .move: return "Moved"
-        case .wait(let ms): return "Waited \(ms) ms"
-        case .say(let t): return "Said \"\(t)\""
-        case .done(let t): return t.isEmpty ? "Done" : t
-        case .inspect: return "Looked closer"
-        case .pressElement: return "Pressed"
-        case .typeElement(_, let t): return "Typed \"\(t)\""
-        case .focusElement: return "Focused"
-        case .open(let name): return "Opened \(name)"
-        case .pointAt(_, _, let l), .pointElement(_, let l): return l.isEmpty ? "Pointed" : "Pointed at \"\(l)\""
-        case .draw(let d): return DrawWords.done(d)
-        case .clearInk: return "Cleared the drawings"
-        default: return line
+    /// Translate only app-owned labels. Keep model answers and task titles
+    /// verbatim. Neither automatic routing nor typed payloads need raw history.
+    mutating func describe(command line: String, automatic: Bool, route: InputMode?) {
+        let parsed = CommandParser.parse(line)?.command
+        func label() -> String {
+            let action = parsed?.activityLabel ?? ECUL10n.text("桌面操作")
+            if automatic, let route { return "\(route.title) · \(action)" }
+            return action
+        }
+        let labels = Activity(zh: ECUL10n.withLanguage(.zhHans, perform: label),
+                              en: ECUL10n.withLanguage(.english, perform: label))
+        activity = labels
+        text = labels.display
+        switch parsed {
+        case .type, .typeElement, .none:
+            self.line = ""
+        default:
+            if automatic { self.line = "" }
         }
     }
 }

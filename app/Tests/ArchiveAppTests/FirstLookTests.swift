@@ -4,7 +4,7 @@ import Testing
 @testable import ArchiveClient
 @testable import ArchiveCore
 
-/// X, 16 Dec: OpenDive "works out of the box". Ex C-use asked for an agent, a
+/// X, 16 Dec: OpenDive "works out of the box". Wingpin asked for an agent, a
 /// consent, three permissions and a voice model before a new user saw it do
 /// anything. The agent page now offers "scroll down" as a dry run first: an
 /// instant command (no model call) on a brain the app starts with the Demo

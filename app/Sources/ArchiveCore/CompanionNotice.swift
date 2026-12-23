@@ -102,26 +102,26 @@ public struct CompanionNotice: Equatable, Sendable {
 
     // MARK: - The connection to the brain
 
-    /// Lost the connection; Ex C-use is trying again by itself.
+    /// Lost the connection; Wingpin is trying again by itself.
     public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
             short: "连接断开，正在重连",
-            full: "Ex C-use 与本地服务断开连接" + (why.isEmpty ? "" : "（\(why)）")
+            full: "Wingpin 与本地服务断开连接" + (why.isEmpty ? "" : "（\(why)）")
                 + "。正在自动重连（第 \(attempt)/\(total) 次），恢复前不会执行操作。")
     }
 
     /// Back after a lost connection.
     public static let reconnected = CompanionNotice(
         short: "已恢复连接",
-        full: "Ex C-use 已重新连接本地服务。断连时正在进行的任务已停止，如需继续请重新发起。")
+        full: "Wingpin 已重新连接本地服务。断连时正在进行的任务已停止，如需继续请重新发起。")
 
     /// Every try failed: the user decides what next.
     public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
             short: "无法连接本地服务",
-            full: "Ex C-use 重试 \(tries) 次后仍无法连接本地服务" + (why.isEmpty ? "" : "（\(why)）")
+            full: "Wingpin 重试 \(tries) 次后仍无法连接本地服务" + (why.isEmpty ? "" : "（\(why)）")
                 + "。请检查设置中的服务配置，或稍后再试。")
     }
 

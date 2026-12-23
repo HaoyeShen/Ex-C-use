@@ -41,6 +41,8 @@ public final class LocalVideoReceiver: @unchecked Sendable {
     public var onEnded: (() -> Void)?
     private var pendingFrames: [(timestamp: Int64, pixels: CVPixelBuffer)] = []
     private var activeEpoch: String?
+    private var canvas: RealtimeVideoCanvas?
+    private var stopped = false
     private var revokedEpochs: Set<String> = []
     private let frameLock = NSLock()
 
@@ -74,11 +76,13 @@ public final class LocalVideoReceiver: @unchecked Sendable {
         peer.onMessage = { [weak self] data in self?.onMessage?(data) }
         peer.onFrame = { [weak self] pixels, ts in
             guard let self else { return }
-            self.frameLock.withLock {
+            let accepted = self.frameLock.withLock {
+                guard self.activeEpoch != nil, self.canvas?.matches(pixels) == true else { return false }
                 self.pendingFrames.append((ts, pixels))
                 if self.pendingFrames.count > 12 { self.pendingFrames.removeFirst(self.pendingFrames.count - 12) }
+                return true
             }
-            self.onVideo?(pixels)
+            if accepted { self.onVideo?(pixels) }
         }
         peer.onFrameSequence = { [weak self] sequence, ts in
             guard let self else { return }
@@ -90,8 +94,9 @@ public final class LocalVideoReceiver: @unchecked Sendable {
                 }
                 return nil
             }
+            guard let matched else { return }
             self.onDecodedSequence?(sequence)
-            if let matched { self.onMatchedVideo?(sequence, matched) }
+            self.onMatchedVideo?(sequence, matched)
         }
         peer.onEnded = { [weak self] in self?.onEnded?() }
         Self.registryLock.withLock { Self.registry[self.path] = WeakBox(self) }
@@ -103,7 +108,9 @@ public final class LocalVideoReceiver: @unchecked Sendable {
 
     func deliverZeroCopy(epoch: String, sequence: UInt32, pixels: CVPixelBuffer) -> Bool {
         guard allowZeroCopy, sequence > 0 else { return false }
-        let allowed = frameLock.withLock { activeEpoch == epoch && !revokedEpochs.contains(epoch) }
+        let allowed = frameLock.withLock {
+            activeEpoch == epoch && !revokedEpochs.contains(epoch) && canvas?.matches(pixels) == true
+        }
         guard allowed else { return false }
         onVideo?(pixels)
         onDecodedSequence?(sequence)
@@ -124,6 +131,7 @@ public final class LocalVideoReceiver: @unchecked Sendable {
     public func stop() {
         _ = Self.registryLock.withLock { Self.registry.removeValue(forKey: path) }
         frameLock.withLock {
+            stopped = true
             if let activeEpoch { revokedEpochs.insert(activeEpoch) }
             activeEpoch = nil
             pendingFrames.removeAll()
@@ -164,7 +172,7 @@ public final class LocalVideoReceiver: @unchecked Sendable {
         }
     }
 
-    /// Handles only the one HTTP request used by ECU, with a bounded body
+    /// Handles only the one HTTP request used by WPin, with a bounded body
     /// and an unguessable endpoint printed by the process that requested it.
     private func parse(_ conn: NWConnection) -> Bool {
         let bad = "400 Bad Request"
@@ -192,23 +200,27 @@ public final class LocalVideoReceiver: @unchecked Sendable {
         guard body.count == length,
               let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
               object["protocol"] as? String == "ecu-video/1", let epoch = object["session_epoch"] as? String,
-              UUID(uuidString: epoch) != nil, let offer = object["sdp"] as? String else {
+              UUID(uuidString: epoch) != nil, let offer = object["sdp"] as? String,
+              let canvas = RealtimeVideoCanvas(signal: object["video_canvas"]),
+              peer.expectVideo(width: canvas.width, height: canvas.height) else {
             reply(conn, status: bad)
             return true
         }
         offered = true
-        let acceptZeroCopy = frameLock.withLock { () -> Bool in
-            guard !revokedEpochs.contains(epoch) else { return false }
+        let negotiated = frameLock.withLock { () -> Bool? in
+            guard !stopped, !revokedEpochs.contains(epoch) else { return nil }
             activeEpoch = epoch
+            self.canvas = canvas
             return allowZeroCopy
         }
+        guard let acceptZeroCopy = negotiated else { finish(conn); return true }
         peer.makeAnswer(offer) { [weak self, weak conn] answer, _ in
             guard let self, let conn else { return }
             self.queue.async {
                 guard self.connection === conn else { return }
                 guard let answer, let response = try? JSONSerialization.data(withJSONObject: [
                     "protocol": "ecu-video/1", "session_epoch": epoch, "sdp": answer,
-                    "zero_copy": acceptZeroCopy,
+                    "zero_copy": acceptZeroCopy, "video_canvas": canvas.dimensions,
                 ]) else {
                     self.reply(conn, status: "422 Unprocessable Content")
                     return

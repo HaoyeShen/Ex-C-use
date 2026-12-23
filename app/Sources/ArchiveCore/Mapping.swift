@@ -84,6 +84,8 @@ public enum CaptureQuality: String, CaseIterable, Codable, Sendable {
 
     public static let defaultQuality: Self = .balanced
 
+    public var localizedTitle: String { ECUL10n.text(titleCN) }
+
     public var titleCN: String {
         switch self {
         case .smooth: return "流畅 960p"

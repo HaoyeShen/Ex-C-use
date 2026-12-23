@@ -39,6 +39,29 @@ private final class DecisionFixtureProtocol: URLProtocol, @unchecked Sendable {
         }
     }
 
+    @Test func customEndpointsAreScopedToTheirOwnProviderAndValidatedBeforeKeyLookup() {
+        #expect(RealtimeVisionModel.chatEndpoint(base: "https://vision.invalid/v1/")?.absoluteString ==
+                "https://vision.invalid/v1/chat/completions")
+        for base in ["http://remote.invalid", "https://name:pass@vision.invalid", "https://vision.invalid?api-key=a",
+                     "https://vision.invalid:99999", "https://vision.invalid/#fragment", "https://vision.invalid/../v1"] {
+            #expect(RealtimeVisionModel.chatEndpoint(base: base) == nil)
+        }
+        let channel = connection()
+        defer { channel.close() }
+        var keyRead = false
+        let env = ["OPENAI_BASE_URL": "https://ecu.invalid", "OPENROUTER_BASE_URL": "http://remote.invalid",
+                   "DEEPSEEK_BASE_URL": "http://remote.invalid"]
+        for vendor in ["openrouter", "deepseek", "openai-compatible"] {
+            let response = RealtimeVisionModel.requestDecision(
+                connection: channel, modelSpec: vendor + ":fixture", task: "fixture", historyNotes: [],
+                jpegData: Data([0]), width: 10, height: 10,
+                apiKeyProvider: { _ in keyRead = true; return nil },
+                timeoutSeconds: 1, environment: vendor == "openai-compatible" ? [:] : env)
+            guard case .failure(let e) = response else { Issue.record("无效地址却已接受"); continue }
+            #expect(e.code == 3 && !keyRead)
+        }
+    }
+
     @Test func neverPickOneCommandFromAnAmbiguousReply() {
         for reply in ["observe", "observe\nclick 10 10", "click 1 2\nDONE", "click 1 2 3",
                       "click 1 2\nclick 3 4", "double 10 22 later", "doner", "DONEx", ""] {

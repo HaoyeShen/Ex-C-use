@@ -35,57 +35,77 @@ struct ModeSegments: View {
     var driveAllowed: Bool
     var body: some View {
         let modes = ControlChoice.choices
-        let idx=modes.firstIndex(of:mode) ?? 0
-        ZStack {
-            GeometryReader { geo in
-                let width=geo.size.width / CGFloat(modes.count)
-                Slant(cut:6).fill(paint(0x83DDFF))
-                    .frame(width:width,height:geo.size.height)
-                    .offset(x:CGFloat(idx)*width)
-                    .animation(Theme.Motion.snappy,value:idx)
+        let english = ECUL10n.isEnglish
+        let idx = modes.firstIndex(of:mode) ?? 0
+        // Reserve real space for "Background" and "Foreground". The selection
+        // highlight and the hit rectangles must share the exact same geometry.
+        let weights: [CGFloat] = modes.map { item in
+            guard english else { return 1 }
+            switch item {
+            case .automatic: return 0.74
+            case .fixed(.background), .fixed(.drive): return 1.24
+            case .fixed(.guide): return 0.80
+            default: return 0.98
             }
-            HStack(spacing:0) {
-                ForEach(modes,id:\.self) { m in
-                    let disabled = m == .fixed(.drive) && !driveAllowed
-                    let locked = disabled || (m == .automatic && !driveAllowed)
-                    let active = mode == m
-                    Button { mode=m } label: {
-                        HStack(spacing:4) {
-                            Image(systemName:locked ? "lock.fill":m.icon).font(.system(size:11,weight:.semibold))
-                                .accessibilityHidden(true)
-                            Text(m.title).font(.system(size:13,weight:active ? .bold:.medium)).lineLimit(1)
+        }
+        GeometryReader { geo in
+            let unit = geo.size.width / weights.reduce(0, +)
+            ZStack(alignment: .leading) {
+                Slant(cut:6).fill(paint(0x83DDFF))
+                    .frame(width:weights[idx] * unit, height:geo.size.height)
+                    .offset(x:weights.prefix(idx).reduce(0,+) * unit)
+                    .animation(Theme.Motion.snappy,value:idx)
+                    .allowsHitTesting(false)
+                HStack(spacing:0) {
+                    ForEach(modes.indices, id:\.self) { i in
+                        let m = modes[i]
+                        let disabled = m == .fixed(.drive) && !driveAllowed
+                        let locked = disabled || (m == .automatic && !driveAllowed)
+                        let active = mode == m
+                        Button { mode=m } label: {
+                            let layout = english ? AnyLayout(VStackLayout(spacing: 3))
+                                                 : AnyLayout(HStackLayout(spacing: 4))
+                            layout {
+                                Image(systemName:locked ? "lock.fill":m.icon)
+                                    .font(.system(size: english ? 12 : 11, weight:.semibold))
+                                    .accessibilityHidden(true)
+                                Text(m.title)
+                                    .font(.system(size:english ? 11 : 13,weight:active ? .bold:.medium))
+                                    .lineLimit(1).minimumScaleFactor(0.9)
+                            }
+                            .foregroundStyle(active ? ink:(disabled ? P.ink3:P.ink))
+                            .frame(width: weights[i] * unit, height: geo.size.height)
+                            .contentShape(Rectangle())
                         }
-                        .foregroundStyle(active ? ink:(disabled ? P.ink3:P.ink))
-                        .frame(maxWidth:.infinity,maxHeight:.infinity)
-                        .contentShape(Rectangle())
+                        .buttonStyle(PressStyle()).disabled(disabled)
+                        .help(disabled ? ECUL10n.text("在设置中允许前台控制后可用"):m.note)
+                        .accessibilityLabel(m.title)
+                        .accessibilityAddTraits(active ? .isSelected:[])
                     }
-                    .buttonStyle(PressStyle()).disabled(disabled)
-                    .help(disabled ? "在设置中允许前台控制后可用":m.note)
-                    .accessibilityAddTraits(active ? .isSelected:[])
                 }
             }
         }
-        .frame(height:32)
+        .frame(height: english ? 44 : 32)
         .padding(3)
         .background(P.canopySoft,in:RoundedRectangle(cornerRadius:9))
     }
 }
 
 extension ControlChoice {
-    var title: String { self == .automatic ? "自动" : initialMode.title }
+    var title: String { self == .automatic ? ECUL10n.text("自动") : initialMode.title }
     var icon: String { self == .automatic ? "arrow.triangle.2.circlepath" : initialMode.archiveIcon }
     var note: String {
-        self == .automatic ? "由模型逐步选择后台或前台，优先使用后台" : initialMode.note
+        self == .automatic ? ECUL10n.text("由模型逐步选择后台或前台，优先使用后台") : initialMode.note
     }
 }
 
 extension InputMode {
     var title:String {
         switch self {
-        case .dryRun:return "模拟"
-        case .background:return "后台"
-        case .drive:return "前台"
-        case .guide:return "引导"
+        case .dryRun:return ECUL10n.text("模拟")
+        case .background:return ECUL10n.text("后台")
+        case .drive:return ECUL10n.text("前台")
+        case .guide:return ECUL10n.text("引导")
         }
     }
     var archiveIcon:String {
@@ -98,10 +118,10 @@ extension InputMode {
     }
     var note:String {
         switch self {
-        case .dryRun:return "只预演，不点击"
-        case .background:return "在应用内操作，你可以继续使用自己的鼠标"
-        case .drive:return "使用系统鼠标和键盘，移动鼠标可接管"
-        case .guide:return "标出位置，由你点击"
+        case .dryRun:return ECUL10n.text("只预演，不点击")
+        case .background:return ECUL10n.text("在应用内操作，你可以继续使用自己的鼠标")
+        case .drive:return ECUL10n.text("使用系统鼠标和键盘，移动鼠标可接管")
+        case .guide:return ECUL10n.text("标出位置，由你点击")
         }
     }
 }
@@ -155,6 +175,7 @@ struct PrimaryButton: ButtonStyle {
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button)
                 .fill(configuration.isPressed ? P.canopyDeep : P.canopy))
+            .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: Theme.Radius.button, tint: .white))
     }
 }
 
@@ -167,14 +188,15 @@ struct SecondaryButton: ButtonStyle {
             .frame(height: 28)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.hairlineStrong, lineWidth: 0.5))
-            .opacity(configuration.isPressed ? 0.7 : 1)
+            .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: Theme.Radius.button))
     }
 }
 
 struct LinkButton: ButtonStyle {
     var color: Color = P.ink2
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(T.callout).foregroundStyle(color).opacity(configuration.isPressed ? 0.6 : 1)
+        configuration.label.font(T.callout).foregroundStyle(color)
+            .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: 6))
     }
 }
 

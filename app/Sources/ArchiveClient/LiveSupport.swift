@@ -46,58 +46,179 @@ public enum AXSearch {
     }
 
     public static func elements(of a: NSRunningApplication?, mapping: Mapping?, limit: Int = 300, maxNodes: Int = 4000) -> (String?, [AXElementInfo]) {
-        let (name, found) = collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes)
+        guard let (name, found) = try? collect(of: a, mapping: mapping, limit: limit, maxNodes: maxNodes) else { return (nil, []) }
         return (name, found.map(\.1))
     }
 
-    /// The walk behind `elements` and the element table (`ElementReader`):
-    /// each listed element with its AX handle.
-    static func matchingWindowCount(of app: NSRunningApplication, frame: CGRect) -> Int {
-        AXNode.application(pid: app.processIdentifier).allWindows.filter {
-            $0.frame.map { NativeWindows.sameFrame($0, frame) } == true
-        }.count
+    /// A native table is an atomic, window-scoped snapshot. A protected or
+    /// incomplete walk must not yield even the ordinary controls seen earlier.
+    /// This does not hold the independently masked video stream.
+    enum TableFailure: String, Error {
+        case protected = "secure_field: 控件列表含受保护的输入框，已停止返回。"
+        case incomplete = "native_table_incomplete: 无法完整核验控件列表，已停止返回。"
+        case unavailable = "window_accessibility_unavailable"
     }
 
+    struct TableAudit {
+        // Leave time for frame validation and the reply inside the Hub's 240 ms.
+        let deadline: Double
+        init(deadline: Double = ProcessInfo.processInfo.systemUptime + 0.18) { self.deadline = deadline }
+
+        func check(pending: Int = 0, remaining: Int = 0) throws {
+            guard ProcessInfo.processInfo.systemUptime < deadline, pending <= remaining else {
+                throw TableFailure.incomplete
+            }
+        }
+
+        /// Reuse the masker's distinction between an absent optional AX
+        /// attribute and a timed-out, malformed or otherwise failed read.
+        func inspect<Node>(_ role: SecureFieldMask.AXRead<String>, _ subrole: SecureFieldMask.AXRead<String>,
+                           children: @autoclosure () -> SecureFieldMask.AXRead<[Node]>) throws -> (String, String, [Node]) {
+            try check()
+            guard case .value(let kind) = role, !kind.isEmpty, kind != "AXUnknown" else {
+                throw TableFailure.incomplete
+            }
+            let sub: String
+            switch subrole {
+            case .value(let s): sub = s
+            case .absent: sub = ""
+            case .failed: throw TableFailure.incomplete
+            }
+            guard !AXSearch.isSecure(role: kind, subrole: sub) else { throw TableFailure.protected }
+            switch children() {
+            case .value(let items):
+                guard !items.isEmpty || (kind != "AXWebArea" && kind != "AXWindow") else { throw TableFailure.incomplete }
+                return (kind, sub, items)
+            case .absent where AXNode.textRoles.contains(kind) || AXNode.pressRoles.contains(kind) ||
+                               kind == "AXStaticText" || kind == "AXImage":
+                return (kind, sub, [])
+            default: throw TableFailure.incomplete
+            }
+        }
+
+        /// Batch only classification and geometry. Never fetch a field's
+        /// title, value, or descendants before checking role and subrole.
+        func read(_ element: AXUIElement) throws -> (String, String, [AXUIElement], CGRect?) {
+            let ax = SecureFieldMask.liveAX
+            ax.setTimeout(element)
+            let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute]
+            var raw: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &raw) == .success,
+                  let row = raw as? [AnyObject], row.count == names.count, let role = row[0] as? String else {
+                throw TableFailure.incomplete
+            }
+            let subrole: SecureFieldMask.AXRead<String>
+            if let s = row[1] as? String {
+                subrole = .value(s)
+            } else if CFGetTypeID(row[1]) == AXValueGetTypeID() {
+                var code = AXError.failure
+                guard AXValueGetValue(row[1] as! AXValue, .axError, &code) else { throw TableFailure.incomplete }
+                subrole = .init(code, nil)
+            } else if CFGetTypeID(row[1]) == CFNullGetTypeID() {
+                // CFNull gives no error class. Require a conclusive single read.
+                subrole = ax.subrole(element)
+            } else {
+                throw TableFailure.incomplete
+            }
+            let (kind, sub, children) = try inspect(.value(role), subrole, children: ax.children(element))
+            var point = CGPoint.zero, size = CGSize.zero
+            guard CFGetTypeID(row[2]) == AXValueGetTypeID(), CFGetTypeID(row[3]) == AXValueGetTypeID(),
+                  AXValueGetValue(row[2] as! AXValue, .cgPoint, &point),
+                  AXValueGetValue(row[3] as! AXValue, .cgSize, &size) else { return (kind, sub, children, nil) }
+            return (kind, sub, children, CGRect(origin: point, size: size))
+        }
+
+        func window(in app: AXNode, matching frame: CGRect) throws -> AXNode {
+            try check()
+            SecureFieldMask.liveAX.setTimeout(app.element)
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app.element, kAXWindowsAttribute as CFString, &raw) == .success,
+                  let list = raw as? [AXUIElement] else { throw TableFailure.incomplete }
+            var match: AXNode?
+            for element in list {
+                try check()
+                SecureFieldMask.liveAX.setTimeout(element)
+                guard case .value(let candidate) = SecureFieldMask.frame(element) else { throw TableFailure.incomplete }
+                if NativeWindows.sameFrame(candidate, frame) {
+                    guard match == nil else { throw TableFailure.incomplete }
+                    match = AXNode(element)
+                }
+            }
+            try check()
+            guard let match else { throw TableFailure.unavailable }
+            return match
+        }
+    }
+
+    /// Strict traversal only applies to native window tables. Regular search
+    /// and Guide retain their original filtered, bounded results.
     static func collect(of a: NSRunningApplication?, mapping: Mapping?, limit: Int, maxNodes: Int,
-                        window: CGRect? = nil) -> (String?, [(AXNode, AXElementInfo)]) {
-        guard let a, let m = mapping else { return (nil, []) }
+                        window: CGRect? = nil, audit: TableAudit? = nil) throws -> (String?, [(AXNode, AXElementInfo)]) {
+        guard let a, let m = mapping else {
+            if window != nil { throw TableFailure.incomplete }
+            return (nil, [])
+        }
         let root = AXNode.application(pid: a.processIdentifier)
         var out: [(AXNode, AXElementInfo)] = []
-        // Native queries use precisely one on-screen window. A different
-        // window of the same application must never contribute controls.
-        let windows = root.allWindows.filter { n in
-            guard let window else { return true }
-            return n.frame.map { NativeWindows.sameFrame($0, window) } == true
-        }
+        let windows: [AXNode]
+        if let window {
+            guard let audit else { throw TableFailure.incomplete }
+            windows = [try audit.window(in: root, matching: window)]
+        } else { windows = root.allWindows }
         // Open menus, popovers, sheets and dialogs are walked first, so the
         // node and element caps never cut them for controls behind them.
         // Only this app's tree: the same root, the same secure-field rule.
-        let transient: [(node: AXNode, layer: String)] = (window != nil && windows.isEmpty) ? [] :
-            transientRoots(root, windows: windows).filter { item in
-                guard let window else { return true }
-                return belongs(item.node, to: window)
-            }
+        let transient = try transientRoots(root, windows: windows, audit: audit).filter { item in
+            try audit?.check()
+            guard let window else { return true }
+            return belongs(item.node, to: window)
+        }
         // Each node with the nearest named ancestor and the dialog text it
         // inherits (ElementContext), for the brain's safety gate, and the
         // open container it sits in (`layer`).
         // The last field is true only for an open container's own entry.
-        var stack: [(AXNode, String, String, String?, Bool)] = windows.map { ($0, "", "", nil, false) }
+        // The final bit marks a subtree audited for privacy only. In
+        // particular, descendants of text fields must never be exposed.
+        var stack: [(AXNode, String, String, String?, Bool, Bool)] = windows.map { ($0, "", "", nil, false, false) }
         // An open container starts with the dialog text of the dialog it sits
         // in (a popover in a "Delete account?" dialog window), as it would
         // have had walked from its window: the gate reads it.
-        stack += transient.reversed().map { ($0.node, "", ElementContext.inheritedDialogText($0.node), $0.layer, true) }
+        for item in transient.reversed() {
+            try audit?.check()
+            stack.append((item.node, "", ElementContext.inheritedDialogText(item.node), item.layer, true, false))
+        }
         var seen = 0
-        while let (n, ancestor, dialog, inherited, isRoot) = stack.popLast(), seen < maxNodes, out.count < limit {
+        while seen < maxNodes, out.count < limit, let (n, ancestor, dialog, inherited, isRoot, auditOnly) = stack.popLast() {
             seen += 1
+            try audit?.check()
             // An open container is walked once, from its own entry: not again
             // from its window, nor from a dialog window it sits in (a popover
             // or sheet inside a dialog).
             if !isRoot, transient.contains(where: { CFEqual($0.node.element, n.element) }) { continue }
-            let role = n.role, subrole = n.subrole
-            if isSecure(role: role, subrole: subrole) { continue }  // and nothing under it
+            let role: String, subrole: String
+            var checkedChildren: [AXNode]?
+            var checkedFrame: CGRect?
+            if let audit {
+                guard n.pid == a.processIdentifier else { throw TableFailure.incomplete }
+                let (kind, sub, children, frame) = try audit.read(n.element)
+                checkedFrame = frame
+                try audit.check(pending: stack.count + children.count, remaining: maxNodes - seen)
+                role = kind
+                subrole = sub
+                checkedChildren = children.map(AXNode.init)
+                if auditOnly || AXNode.textRoles.contains(role) {
+                    stack += children.reversed().map { (AXNode($0), "", "", nil, false, true) }
+                    if auditOnly { continue }
+                }
+            } else {
+                role = n.role
+                subrole = n.subrole
+                if isSecure(role: role, subrole: subrole) { continue }
+            }
             let layer = ElementContext.layer(role: role, subrole: subrole) ?? inherited
-            let title = n.title, label = n.label
-            if roles.contains(role), let f = n.frame, f.width > 1, f.height > 1,
+            lazy var title = n.title
+            lazy var label = n.label
+            if roles.contains(role), let f = audit == nil ? n.frame : checkedFrame, f.width > 1, f.height > 1,
                let p0 = m.toShot(f.minX, f.minY), let p1 = m.toShot(min(f.maxX, m.display.x + m.display.widthPt - 0.5),
                                                                      min(f.maxY, m.display.y + m.display.heightPt - 0.5))
             {
@@ -116,13 +237,14 @@ public enum AXSearch {
                 }
             }
             // Text fields and buttons rarely hold more actionable children.
-            if !AXNode.textRoles.contains(role) {
+            if !AXNode.textRoles.contains(role), checkedChildren?.isEmpty != true {
                 let own = title.isEmpty ? label : title
                 let childAncestor = ElementContext.ancestor(role: role, ownName: own, inherited: ancestor)
                 let childDialog = ElementContext.isDialog(role: role, subrole: subrole, title: own) ? dialogText(n, title: own) : dialog
-                stack.append(contentsOf: n.children.reversed().map { ($0, childAncestor, childDialog, layer, false) })
+                stack.append(contentsOf: (checkedChildren ?? n.children).reversed().map { ($0, childAncestor, childDialog, layer, false, false) })
             }
         }
+        try audit?.check(pending: stack.count)
         return (a.localizedName, out)
     }
 
@@ -149,30 +271,38 @@ public enum AXSearch {
     /// app (context and pop-up menus), the open menu of the menu bar, and
     /// the container the focused element sits in. Closed menus have no
     /// frame and are left out. Never another app: everything comes from `root`.
-    static func transientRoots(_ root: AXNode, windows: [AXNode]) -> [(node: AXNode, layer: String)] {
+    static func transientRoots(_ root: AXNode, windows: [AXNode], audit: TableAudit? = nil) throws -> [(node: AXNode, layer: String)] {
         var out: [(node: AXNode, layer: String)] = []
-        func add(_ n: AXNode) {
+        func add(_ n: AXNode) throws {
+            if let audit {
+                try audit.check()
+                SecureFieldMask.liveAX.setTimeout(n.element)
+            }
             guard let layer = ElementContext.layer(role: n.role, subrole: n.subrole) else { return }
             guard let f = n.frame, f.width > 1, f.height > 1 else { return }
             if out.contains(where: { CFEqual($0.node.element, n.element) }) { return }
             out.append((n, layer))
         }
-        root.children.forEach(add)  // context and pop-up menus
+        try root.children.forEach(add)  // context and pop-up menus
         for w in windows {
-            add(w)  // a dialog or alert window
-            w.children.forEach(add)  // its sheet or popover
+            try add(w)  // a dialog or alert window
+            try w.children.forEach(add)  // its sheet or popover
         }
         // An open menu bar menu hangs off its selected item.
         if let bar = root.node(kAXMenuBarAttribute) {
-            for item in bar.children where (item.attr(kAXSelectedAttribute) as? Bool) == true { item.children.forEach(add) }
+            for item in bar.children {
+                try audit?.check()
+                if (item.attr(kAXSelectedAttribute) as? Bool) == true { try item.children.forEach(add) }
+            }
         }
         // Focus sits in what just opened (a menu item, a popover's field).
         var p = root.focused
         for _ in 0..<16 {
             guard let n = p else { break }
+            try audit?.check()
             let role = n.role
             if ElementContext.layer(role: role, subrole: n.subrole) != nil {
-                add(n)
+                try add(n)
                 break
             }
             if role == "AXApplication" || role == "AXWindow" { break }

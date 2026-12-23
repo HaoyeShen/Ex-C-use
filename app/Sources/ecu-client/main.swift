@@ -2,7 +2,7 @@ import AppKit
 import ArchiveClient
 import ArchiveCore
 
-// ecu-client: headless Ex C-use client. Same stack as the app, no menu-bar UI.
+// ecu-client: headless Wingpin client. Same stack as the app, no menu-bar UI.
 //
 //   ecu-client connect [--brain URL] [--mode background|dry-run|drive|guide] [--target-app NAME] [--capture screen|app]
 //               [--confirmations on|off] [--fps 4] [--text "task"] [--overlay] [--drive-consent] [--once SECONDS]

@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import ArchiveCore
 
-/// Input Ex C-use posts itself, so nothing it posts can answer its own
+/// Input Wingpin posts itself, so nothing it posts can answer its own
 /// question (the confirmation pill): events carry `ExCUse.eventTag`, and
 /// the executor marks the time it spends acting, plus a short grace for
 /// events still in flight once it returns.
@@ -38,7 +38,7 @@ public final class InjectedInput: @unchecked Sendable {
         return active > 0 || clock() - lastEnd < Self.grace
     }
 
-    /// An event Ex C-use posted (kCGEventSourceUserData is its tag).
+    /// An event Wingpin posted (kCGEventSourceUserData is its tag).
     public static func isOurs(_ event: CGEvent?) -> Bool {
         event?.getIntegerValueField(.eventSourceUserData) == ExCUse.eventTag
     }

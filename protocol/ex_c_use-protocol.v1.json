@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:ex_c_use:protocol:v1",
-  "title": "Ex C-use client-brain protocol v1",
+  "title": "Wingpin client-brain protocol v1",
   "description": "One WebSocket per session. JSON envelopes carry control messages. Binary frames carry media.",
   "x-version": 1,
   "x-endpoint": {
@@ -48,6 +48,8 @@
     "ax.query",
     "ax.elements",
     "native.accessibility",
+    "input.auto",
+    "browser.address-guard",
     "live",
     "voice.out",
     "draw",
@@ -129,6 +131,7 @@
         "type": {
           "enum": [
             "session.create",
+            "session.settings",
             "input.text.append",
             "input.audio.end",
             "computer.command.results",
@@ -202,6 +205,22 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/SessionCreate"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "session.settings"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/SessionSettings"
               }
             }
           }
@@ -828,6 +847,25 @@
       "minimum": 0,
       "maximum": 4294967295
     },
+    "RefusalLimit": {
+      "description": "Owner only. Limit on consecutive refusals before dispatch. An interrupted action of unknown outcome always pauses immediately.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30,
+      "default": 8
+    },
+    "SessionSettings": {
+      "x-events": ["session.settings"],
+      "x-direction": "client-to-brain",
+      "description": "Update the active session without reconnecting. The hub ignores updates from non-owners.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["max_consecutive_refusals"],
+      "properties": {
+        "max_consecutive_refusals": { "$ref": "#/$defs/RefusalLimit" }
+      },
+      "examples": [{ "max_consecutive_refusals": 3 }]
+    },
     "SessionCreate": {
       "x-events": [
         "session.create"
@@ -911,6 +949,7 @@
         "app_notes": {
           "type": "boolean"
         },
+        "max_consecutive_refusals": { "$ref": "#/$defs/RefusalLimit" },
         "owner_nonce": {
           "type": "string",
           "pattern": "^[A-Za-z0-9]{32,128}$",
@@ -924,7 +963,7 @@
       },
       "examples": [
         {
-          "client": "Ex C-use.app/0.3",
+          "client": "Wingpin.app/0.3",
           "displays": [
             {
               "id": 1,
@@ -2083,6 +2122,10 @@
       "maxLength": 64
     },
     "WireCommand": {
+      "dependentRequired": {
+        "browser_guard": ["browser_url"],
+        "browser_url": ["browser_guard"]
+      },
       "x-swift": "WireCommand",
       "x-direction": "brain-to-client",
       "type": "object",
@@ -2191,6 +2234,15 @@
           "minimum": 24,
           "maximum": 240,
           "description": "Optional target input sampling frequency for drag endpoints. Omit for immediate event dispatch."
+        },
+        "browser_guard": {
+          "description": "Only for a negotiated browser.address-guard session. Both fields require matching native address bar state. Never retry uncertain submissions.",
+          "enum": ["fill", "submit"]
+        },
+        "browser_url": {
+          "type": "string",
+          "pattern": "^https?://",
+          "maxLength": 1024
         },
         "feedback_frame": {
           "type": "boolean"

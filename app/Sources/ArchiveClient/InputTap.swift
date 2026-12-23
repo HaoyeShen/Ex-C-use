@@ -4,7 +4,7 @@ import ArchiveCore
 
 /// Listen-only CGEventTap: tells the session when the user touches the mouse
 /// or keyboard (stop, NACK) and when Esc is pressed twice (stop everything).
-/// It never modifies or blocks events. Events Ex C-use posts carry
+/// It never modifies or blocks events. Events Wingpin posts carry
 /// `ExCUse.eventTag` and are ignored.
 public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?

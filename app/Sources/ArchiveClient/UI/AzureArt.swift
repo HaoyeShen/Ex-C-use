@@ -60,156 +60,199 @@ private enum A {
 }
 
 public enum AzureArtwork {
-    public static var pointerPath:CGPath {AzurePointer.arrow.cgPath}
+    /// The same silhouette drives the cursor, icon and labels. In the 100-unit
+    /// miniature, slightly heavier arcs and a larger dot survive 1× displays.
+    public static var pointerPath: CGPath { wing.cgPath }
+    public static let wing: Path = {
+        var p = Path()
+        p.move(to: .init(x: 3.00, y: 8.14))
+        p.addCurve(to: .init(x: 8.14, y: 3.00), control1: .init(x: 2.42, y: 3.80), control2: .init(x: 3.80, y: 2.42))
+        p.addCurve(to: .init(x: 23.84, y: 12.42), control1: .init(x: 14.66, y: 3.52), control2: .init(x: 21.05, y: 6.42))
+        p.addCurve(to: .init(x: 19.39, y: 17.20), control1: .init(x: 25.44, y: 15.95), control2: .init(x: 22.83, y: 18.95))
+        p.addLine(to: .init(x: 16.51, y: 15.76))
+        p.addCurve(to: .init(x: 15.76, y: 16.51), control1: .init(x: 15.77, y: 15.39), control2: .init(x: 15.39, y: 15.77))
+        p.addLine(to: .init(x: 17.20, y: 19.39))
+        p.addCurve(to: .init(x: 12.42, y: 23.84), control1: .init(x: 18.95, y: 22.83), control2: .init(x: 15.95, y: 25.44))
+        p.addCurve(to: .init(x: 3.00, y: 8.14), control1: .init(x: 6.42, y: 21.05), control2: .init(x: 3.52, y: 14.66))
+        p.closeSubpath()
+        return p
+    }()
+
+    public static func wingPath(x: CGFloat, y: CGFloat, width: CGFloat) -> CGPath {
+        let scale = width / 21.5
+        var transform = CGAffineTransform(translationX: x - 2.9 * scale, y: y - 2.9 * scale)
+            .scaledBy(x: scale, y: scale)
+        return pointerPath.copy(using: &transform) ?? pointerPath
+    }
+
+    public static func trails(compact: Bool) -> [CGPath] {
+        let trail = CGMutablePath()
+        if compact {
+            trail.move(to: .init(x: 7.6, y: 48))
+            trail.addCurve(to: .init(x: 44, y: 91), control1: .init(x: 8.2, y: 65), control2: .init(x: 23, y: 83))
+            trail.addCurve(to: .init(x: 7.6, y: 48), control1: .init(x: 23.5, y: 94.5), control2: .init(x: 2.3, y: 73))
+        } else {
+            trail.move(to: .init(x: 22, y: 43.7))
+            trail.addCurve(to: .init(x: 44.1, y: 73.5), control1: .init(x: 22.7, y: 56.6), control2: .init(x: 30.9, y: 67.3))
+            trail.addCurve(to: .init(x: 22, y: 43.7), control1: .init(x: 31.7, y: 76), control2: .init(x: 18.6, y: 62.3))
+        }
+        trail.closeSubpath()
+        var swap = CGAffineTransform(a: 0, b: 1, c: 1, d: 0, tx: 0, ty: 0)
+        return [trail, trail.copy(using: &swap) ?? trail]
+    }
+
+    public static let smallMark: CGPath = {
+        let path = CGMutablePath()
+        for trail in trails(compact: true) { path.addPath(trail) }
+        path.addPath(wingPath(x: 19, y: 19, width: 64))
+        return path
+    }()
+    public static let smallDrop = CGPath(ellipseIn: CGRect(x: 68.34, y: 68.34, width: 18.82, height: 18.82), transform: nil)
+
 }
 
-/// Ex C-use vector pointer. The hot spot stays fixed at (3, 3) across all
-/// accessibility modes while matching the canopy blue & floating-surface theme.
+/// All deformation happens around the hotspot, on the existing display clock.
+/// Sampling an old frame never schedules input, timers, or a deferred landing.
+struct CometPose: Equatable {
+    let width: Double
+    let height: Double
+    let dropX: Double
+    let dropY: Double
+    let glow: Double
+
+    static func sample(time: Double, pressAge: Double?, dragging: Bool, travel: Double,
+                       breath: Double, reduced: Bool) -> Self {
+        let still = Self(width: 1, height: 1, dropX: 21.78, dropY: 21.78, glow: 0)
+        guard !reduced, time.isFinite else { return still }
+        var squeeze = 0.0
+        if let age = pressAge, age.isFinite, age >= 0, age < 0.28 {
+            if age < 0.056 {
+                squeeze = sin(age / 0.056 * .pi / 2)
+            } else {
+                let t = (age - 0.056) / 0.224
+                squeeze = (1 - t) * (1 - t) * cos(t * 2.25 * .pi)
+            }
+        }
+        let lift = min(1, max(0, travel.isFinite ? travel : 0))
+        let hold = dragging ? 1.0 : 0.0
+        let breath = min(1, max(0, breath.isFinite ? breath : 0))
+        // Bound overshoot at maximum travel, including the high contrast stroke.
+        let drop = min(23.15, 21.78 - 2.56 * squeeze - 1.4 * hold + 0.63 * lift)
+        return .init(width: 1 - 0.094 * squeeze - 0.048 * hold + 0.033 * lift,
+                     height: 1 - 0.124 * squeeze - 0.065 * hold + 0.018 * lift,
+                     dropX: drop, dropY: drop,
+                     glow: 0.5 * breath + 0.5 * lift)
+    }
+}
+
+/// 双瓣彗星。保持原比例，以饱满的两瓣围住水滴，尾部的水滴承担状态提示，不额外悬挂徽章。
 struct AzurePointer: View {
     let state: BuddyState
     let micLevel: Double
+    var time = 0.0
+    var breath = 0.0
+    var pressAge: Double? = nil
+    var dragging = false
+    var travel = 0.0
 
-    static let arrow: Path = {
-        var path = Path()
-        // Smoothly rounded apex anchored with click hotspot at (3, 3).
-        path.move(to: .init(x: 3.00, y: 4.75))
-        path.addCurve(to: .init(x: 4.65, y: 3.25),
-                      control1: .init(x: 2.52, y: 3.05),
-                      control2: .init(x: 3.00, y: 2.50))
-        // Gently bowed right leading flank to plump rounded wingtip.
-        path.addCurve(to: .init(x: 19.25, y: 12.15),
-                      control1: .init(x: 9.75, y: 5.55),
-                      control2: .init(x: 15.20, y: 8.80))
-        path.addCurve(to: .init(x: 19.35, y: 15.45),
-                      control1: .init(x: 21.25, y: 13.38),
-                      control2: .init(x: 21.10, y: 15.28))
-        // Tangent-continuous underside sweeping into inner right notch.
-        path.addCurve(to: .init(x: 15.10, y: 15.80),
-                      control1: .init(x: 18.00, y: 15.62),
-                      control2: .init(x: 16.35, y: 15.52))
-        path.addCurve(to: .init(x: 14.85, y: 17.55),
-                      control1: .init(x: 14.18, y: 16.02),
-                      control2: .init(x: 14.30, y: 16.45))
-        // Sleek angled stem with semicircular pill endcap.
-        path.addCurve(to: .init(x: 17.15, y: 22.90),
-                      control1: .init(x: 15.65, y: 19.35),
-                      control2: .init(x: 16.55, y: 21.45))
-        path.addCurve(to: .init(x: 14.05, y: 24.30),
-                      control1: .init(x: 17.70, y: 24.08),
-                      control2: .init(x: 14.85, y: 25.40))
-        path.addCurve(to: .init(x: 11.45, y: 18.55),
-                      control1: .init(x: 13.20, y: 22.40),
-                      control2: .init(x: 12.20, y: 20.30))
-        // Continuous inner left notch flowing into rounded left wingtip.
-        path.addCurve(to: .init(x: 6.18, y: 21.25),
-                      control1: .init(x: 10.65, y: 16.95),
-                      control2: .init(x: 8.40, y: 19.05))
-        path.addCurve(to: .init(x: 3.92, y: 20.25),
-                      control1: .init(x: 4.92, y: 22.52),
-                      control2: .init(x: 3.80, y: 22.02))
-        path.addCurve(to: .init(x: 3.00, y: 4.75),
-                      control1: .init(x: 3.45, y: 15.05),
-                      control2: .init(x: 3.08, y: 9.48))
-        path.closeSubpath()
-        return path
-    }()
-
-    /// Left-half specular facet from tip to inner spine for subtle 3D depth.
-    private static let highlightFacet: Path = {
-        var path = Path()
-        path.move(to: .init(x: 3.25, y: 4.85))
-        path.addCurve(to: .init(x: 4.55, y: 3.55),
-                      control1: .init(x: 2.90, y: 3.55),
-                      control2: .init(x: 3.40, y: 3.05))
-        path.addCurve(to: .init(x: 11.15, y: 17.25),
-                      control1: .init(x: 6.75, y: 7.80),
-                      control2: .init(x: 9.35, y: 13.10))
-        path.addCurve(to: .init(x: 6.18, y: 21.25),
-                      control1: .init(x: 10.10, y: 17.65),
-                      control2: .init(x: 8.20, y: 19.25))
-        path.addCurve(to: .init(x: 4.08, y: 20.20),
-                      control1: .init(x: 4.95, y: 22.38),
-                      control2: .init(x: 3.98, y: 21.92))
-        path.addCurve(to: .init(x: 3.25, y: 4.85),
-                      control1: .init(x: 3.62, y: 15.05),
-                      control2: .init(x: 3.28, y: 9.48))
-        path.closeSubpath()
-        return path
-    }()
+    static let wing = AzureArtwork.wing
+    private static let enamel = Gradient(colors: [A.rgb(0xD4FFFF), A.rgb(0x5AE6FE), A.rgb(0x2977F2)])
+    private static let edge = A.rgb(0x112E53)
+    private static let drop = A.disc(3.40)
+    private static let statusDrop = A.disc(4.03)
 
     var body: some View {
         let high = Theme.Accessibility.increaseContrast
         let reduce = Theme.Motion.reduce
         let solid = Theme.Accessibility.reduceTransparency || high
+        let pose = CometPose.sample(time: time, pressAge: pressAge, dragging: dragging,
+                                    travel: travel, breath: breath, reduced: reduce)
         Canvas { ctx, _ in
             ctx.translateBy(x: 4, y: 4)
-            ctx.drawLayer { layer in
-                if !solid {
-                    layer.addFilter(.shadow(color: A.rgb(0x072B54).opacity(0.32), radius: 2.6, x: 0, y: 1.5))
-                }
-                if high {
-                    layer.fill(Self.arrow, with: .color(A.rgb(0x8EE0FF)))
-                } else {
-                    let bodyGrad = Gradient(stops: [
-                        .init(color: A.rgb(0x8CE7FF), location: 0.0),
-                        .init(color: A.rgb(0x2EA8FF), location: 0.45),
-                        .init(color: A.rgb(0x0069CA), location: 1.0),
-                    ])
-                    layer.fill(Self.arrow, with: .linearGradient(bodyGrad, startPoint: .init(x: 3, y: 3), endPoint: .init(x: 18, y: 25)))
-                    let facetGrad = Gradient(stops: [
-                        .init(color: .white.opacity(0.42), location: 0.0),
-                        .init(color: .white.opacity(0.06), location: 1.0),
-                    ])
-                    layer.fill(Self.highlightFacet, with: .linearGradient(facetGrad, startPoint: .init(x: 3, y: 3), endPoint: .init(x: 10, y: 21)))
-                }
-            }
-            if !high {
-                ctx.drawLayer { inner in
-                    inner.clip(to: Self.arrow)
-                    inner.stroke(Self.arrow, with: .color(.white.opacity(0.62)), style: A.pen(1.55))
-                }
-            }
-            ctx.stroke(Self.arrow, with: .color(high ? .black : A.rgb(0x09325E)), style: A.pen(high ? 2.25 : 1.2))
-            // Only exceptions or active listening/paused/done states carry a badge.
-            switch state {
-            case .idle, .working, .thinking: break
-            case .listening, .waiting, .paused, .error, .done:
-                var mark = ctx
-                mark.translateBy(x: 22.3, y: 21.9)
-                let listening = state == .listening
-                let radius = listening ? 2.65 + (reduce ? 0 : min(1, max(0, micLevel)) * 1.15) : 4.7
-                let color: Color
-                switch state {
-                case .done: color = A.rgb(0x1FA971)
-                case .error: color = A.rgb(0xE3365A)
-                case .listening: color = A.rgb(0x017FD6)
-                default: color = A.rgb(0xD48A00)
-                }
-                if !solid {
-                    mark.addFilter(.shadow(color: .black.opacity(0.22), radius: 1.5, x: 0, y: 0.8))
-                }
-                mark.fill(A.disc(radius), with: .color(color))
-                mark.stroke(A.disc(radius), with: .color(.white), lineWidth: 1.15)
-                if state == .done {
-                    mark.stroke(A.line([.init(x: -2.19, y: 0), .init(x: -0.72, y: 1.58), .init(x: 2.15, y: -1.39)]),
-                                with: .color(.white), style: A.pen(1.3))
-                } else if state == .error {
-                    mark.stroke(A.line([.init(x: 0, y: -2.1), .init(x: 0, y: 0.45)]), with: .color(.white), style: A.pen(1.4))
-                    mark.translateBy(x: 0, y: 2.1)
-                    mark.fill(A.disc(0.71), with: .color(.white))
-                } else if !listening {
-                    for x in [-1.25, 1.25] {
-                        mark.stroke(A.line([.init(x: x, y: -1.65), .init(x: x, y: 1.65)]), with: .color(.white), style: A.pen(1.3))
-                    }
-                }
-            }
+            var wing = ctx
+            wing.translateBy(x: 3, y: 3)
+            wing.scaleBy(x: pose.width, y: pose.height)
+            wing.translateBy(x: -3, y: -3)
+            var inside = wing
+            let outline = wing
+            if !solid { wing.addFilter(.shadow(color: .black.opacity(0.24), radius: 1.45, x: 0, y: 0.9)) }
+            wing.fill(Self.wing, with: high ? .color(A.rgb(0x8EEAFF)) :
+                .linearGradient(Self.enamel, startPoint: .init(x: 16, y: 6), endPoint: .init(x: 9, y: 21)))
+            inside.clip(to: Self.wing)
+            inside.stroke(Self.wing, with: .color(.white.opacity(solid ? 1 : 0.81 + pose.glow * 0.16)),
+                          style: A.pen(high ? 3.3 : 2.12))
+            outline.stroke(Self.wing, with: .color(high ? .black : Self.edge), style: A.pen(high ? 1.8 : 0.84))
+            ctx.translateBy(x: pose.dropX, y: pose.dropY)
+            paintStatus(&ctx, pose: pose, high: high, reduce: reduce, solid: solid)
         }
         .frame(width: 36, height: 36)
         .frame(width: 28, height: 28)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+
+    private func paintStatus(_ ctx: inout GraphicsContext, pose: CometPose,
+                             high: Bool, reduce: Bool, solid: Bool) {
+        let ink = high ? Color.black : Self.edge
+        let symbol = state == .waiting || state == .paused || state == .done || state == .error
+        let drop = symbol ? Self.statusDrop : Self.drop
+        let fill: Color
+        switch state {
+        case .idle: fill = A.rgb(0xD7E5F5)
+        case .working: fill = dragging ? A.rgb(0x2AEECC) : A.rgb(0x91ECFF)
+        case .thinking: fill = A.rgb(0x9281FF)
+        case .listening: fill = A.rgb(0x39ECCA)
+        case .waiting: fill = A.rgb(0xFFBF41)
+        case .paused: fill = A.rgb(0xD4DCEA)
+        case .done: fill = A.rgb(0x52EBA3)
+        case .error: fill = A.rgb(0xFF7685)
+        }
+        if !reduce && state == .listening {
+            let scale = 0.9 + 0.32 * min(1, max(0, micLevel.isFinite ? micLevel : 0))
+            ctx.scaleBy(x: scale, y: scale)
+        }
+        ctx.fill(drop, with: .color(high ? .white : fill))
+        if !solid {
+            var inner = ctx
+            inner.clip(to: drop)
+            inner.stroke(drop, with: .color(.white.opacity(0.68)), style: A.pen(1.95))
+        }
+        ctx.stroke(drop, with: .color(ink), style: A.pen(high ? 1.55 : 1.05))
+        let pen = A.pen(high ? 1.48 : 1.16)
+        switch state {
+        case .thinking:
+            var arc = Path()
+            arc.addArc(center: .zero, radius: 1.72, startAngle: .degrees(-135), endAngle: .degrees(70), clockwise: false)
+            if !reduce && time.isFinite { ctx.rotate(by: .radians(time.truncatingRemainder(dividingBy: 1.1) * 2 * .pi / 1.1)) }
+            ctx.stroke(arc, with: .color(high ? ink : .white), style: pen)
+        case .paused:
+            for x in [-1.05, 1.05] {
+                ctx.stroke(A.line([.init(x: x, y: -1.65), .init(x: x, y: 1.65)]), with: .color(ink), style: pen)
+            }
+        case .done:
+            ctx.stroke(A.line([.init(x: -2.02, y: 0), .init(x: -0.62, y: 1.39), .init(x: 1.99, y: -1.44)]),
+                       with: .color(ink), style: pen)
+        case .error:
+            for x in [-1.45, 1.45] {
+                ctx.stroke(A.line([.init(x: x, y: -1.45), .init(x: -x, y: 1.45)]), with: .color(ink), style: pen)
+            }
+        case .waiting:
+            ctx.stroke(A.line([.init(x: 0, y: -1.95), .init(x: 0, y: 0.27)]), with: .color(ink), style: pen)
+            ctx.translateBy(x: 0, y: 1.96)
+            ctx.fill(A.disc(0.68), with: .color(ink))
+        case .listening:
+            for x in [-1.34, 0.0, 1.34] {
+                let y = x == 0 ? 1.62 : 0.65
+                ctx.stroke(A.line([.init(x: x, y: -y), .init(x: x, y: y)]), with: .color(ink), style: A.pen(0.79))
+            }
+        case .working:
+            ctx.translateBy(x: -0.55, y: -0.56)
+            ctx.fill(A.disc(0.85 + 0.32 * pose.glow), with: .color(high ? ink : .white))
+        case .idle: break
+        }
+    }
 }
+
 
 /// Geometry is seeded once per click. Rendering uses elapsed time, never frame count.
 /// A second press can overlap the outgoing ring without restarting its animation.

@@ -1,0 +1,6 @@
+"NSScreenCaptureUsageDescription" = "Wingpin 需要查看你共享的屏幕或窗口，以定位目标和核对操作。";
+"NSMicrophoneUsageDescription" = "Wingpin 仅在你按住语音键或使用实时语音时聆听。";
+"NSSpeechRecognitionUsageDescription" = "当所选语音服务不可用时，Wingpin 会使用本机 Apple 语音识别，不会上传音频。";
+"NSAppleEventsUsageDescription" = "Wingpin 需要按你的指示操作你选择的应用。";
+"NSAccessibilityUsageDescription" = "Wingpin 需要控制权限以点击和输入，并在你操作鼠标或键盘时立即停止。";
+"NSHumanReadableCopyright" = "MIT 许可协议";

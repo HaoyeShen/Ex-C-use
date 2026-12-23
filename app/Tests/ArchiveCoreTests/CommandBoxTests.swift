@@ -176,7 +176,7 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
 @Test func everyArchiveShortcutNeedsItsOwnKeys() {
     let c = ShortcutRules.conflict(Shortcut.defaultTalk, others: [Shortcut.defaultTalk])
     #expect(c?.blocking == true)
-    #expect(c?.message.contains("Ex C-use 已在使用") == true)
+    #expect(c?.message.contains("Wingpin 已在使用") == true)
     #expect(!ShortcutRules.allowed(Shortcut(keyCode: 53, modifiers: [.control]), others: []))  // Esc
     #expect(!ShortcutRules.allowed(Shortcut("cmd+space")!, others: []))  // Spotlight
 }

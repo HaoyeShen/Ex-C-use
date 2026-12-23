@@ -18,12 +18,12 @@ struct HarnessEntry: Codable, Identifiable, Equatable {
     var supportsModel: Bool { !planner.isEmpty && BrainLaunch.providers.contains { $0.name == planner } }
     var toolLabel: String {
         switch state {
-        case "loaded": return "已加载"
-        case "configured": return "待重载"
-        case "conflict": return "配置冲突"
-        case "partial": return "补全技能"
-        case "unsupported": return id == "togedoc" ? "未开放接口" : "—"
-        default: return ArchiveInstall.installed ? "接入" : "安装并接入"
+        case "loaded": return ECUL10n.text("已加载")
+        case "configured": return ECUL10n.text("待重载")
+        case "conflict": return ECUL10n.text("配置冲突")
+        case "partial": return ECUL10n.text("补全技能")
+        case "unsupported": return id == "togedoc" ? ECUL10n.text("未开放接口") : "—"
+        default: return ArchiveInstall.installed ? ECUL10n.text("接入") : ECUL10n.text("安装并接入")
         }
     }
 }
@@ -40,23 +40,23 @@ enum HarnessIO {
         try task.run()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
-        guard task.terminationStatus == 0 else { throw SwapError("无法读取本机应用列表") }
+        guard task.terminationStatus == 0 else { throw SwapError(ECUL10n.text("无法读取本机应用列表")) }
         return try JSONDecoder().decode([HarnessEntry].self, from:data)
     }
 
     static func change(_ id:String, remove:Bool) throws {
         let destination = ArchiveInstall.target
         if !ArchiveInstall.installed {
-            guard !remove else { throw SwapError("未找到安装版") }
+            guard !remove else { throw SwapError(ECUL10n.text("未找到安装版")) }
             try ArchiveInstall.copy(source:Bundle.main.bundleURL,to:destination)
         }
         try ArchiveInstall.verify(destination)
         let connector = destination.appendingPathComponent("Contents/MacOS/ecu-connect")
         let status = try ArchiveInstall.run(connector, [remove ? "--disconnect" : "--connect", id])
-        guard status == 0 else { throw SwapError("连接未更新，请检查同名配置和文件权限。") }
+        guard status == 0 else { throw SwapError(ECUL10n.text("连接未更新，请检查同名配置和文件权限。")) }
         let rows = try inspect(at:destination)
         guard let item = rows.first(where:{$0.id == id}), item.installed == !remove else {
-            throw SwapError("配置尚未生效，请刷新查看。")
+            throw SwapError(ECUL10n.text("配置尚未生效，请刷新查看。"))
         }
     }
 }
@@ -100,7 +100,7 @@ final class HarnessInventory: ObservableObject {
                 self.scanning = false
                 if let data {
                     if self.rows != data { self.rows = data }
-                } else if !quiet { self.message("暂时无法读取本机应用",problem:true) }
+                } else if !quiet { self.message(ECUL10n.text("暂时无法读取本机应用"),problem:true) }
             }
         }
     }
@@ -118,7 +118,7 @@ final class HarnessInventory: ObservableObject {
             do {
                 try HarnessIO.change(item.id,remove:remove)
                 failure = nil
-            } catch { failure = (error as? SwapError)?.detail ?? "无法更新连接，请检查应用程序目录的权限。" }
+            } catch { failure = (error as? SwapError)?.detail ?? ECUL10n.text("无法更新连接，请检查应用程序目录的权限。") }
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.busy = nil
@@ -126,7 +126,7 @@ final class HarnessInventory: ObservableObject {
                 swap?.installed = ArchiveInstall.installed
                 if let failure { self.message(failure,problem:true) }
                 else {
-                    self.message(remove ? "已移除连接，请重启 \(item.title)" : "配置完成，请重启 \(item.title) 或刷新工具")
+                    self.message(remove ? ECUL10n.choose("已移除连接，请重启 \(item.title)", "Disconnected. Restart \(item.title).") : ECUL10n.choose("配置完成，请重启 \(item.title) 或刷新工具", "Connected. Restart \(item.title) or refresh its tools."))
                     if shouldLaunch {
                         swap?.launchInstalled()
                     }

@@ -1,4 +1,5 @@
 import AppKit
+import ArchiveCore
 import SwiftUI
 
 /// The companion body with its state effects. 28 x 28, tip at (3, 3).
@@ -9,21 +10,33 @@ public struct BuddyView: View {
     public var breath: Double = 0
     public var burst: Double? = nil  // seconds since a done burst started
     public let skin: PointerSkin
+    let pressAge: Double?
+    let dragging: Bool
+    let travel: Double
 
-    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil, skin: PointerSkin = .azure) {
+    public init(state: BuddyState, micLevel: Double = 0, time: Double = 0, breath: Double = 0, burst: Double? = nil,
+                skin: PointerSkin = .azure, pressAge: Double? = nil, dragging: Bool = false, travel: Double = 0) {
         self.skin = skin
         self.state = state
         self.micLevel = micLevel
         self.time = time
         self.breath = breath
         self.burst = burst
+        self.pressAge = pressAge
+        self.dragging = dragging
+        self.travel = travel
     }
 
-    public var body: some View { AzurePointer(state:state,micLevel:micLevel) }
+    public var body: some View {
+        AzurePointer(state: state, micLevel: micLevel, time: time, breath: breath,
+                     pressAge: pressAge, dragging: dragging, travel: travel)
+    }
 }
 
 /// Capsule under the buddy: state dot, word, stop button.
 public struct LabelPill: View {
+    @ObservedObject private var language = OverlayLanguage.shared
+    private var shown: String { OverlayCopy.label(state, text) }
     public let state: BuddyState
     public let text: String
     public var time: Double = 0
@@ -58,7 +71,7 @@ public struct LabelPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("停止任务")
+            .accessibilityLabel(ECUL10n.text("停止任务"))
         }
         .padding(.leading, 10)
         .padding(.trailing, 4)
@@ -70,11 +83,11 @@ public struct LabelPill: View {
         }
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Ex C-use，\(text)")
+        .accessibilityLabel(ECUL10n.choose("Wingpin，\(shown)", "Wingpin, \(shown)"))
     }
 
     @ViewBuilder var labelText: some View {
-        let t = Text(text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+        let t = Text(verbatim: shown).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
         if state == .thinking && !Theme.Motion.reduce {
             let phase = time.truncatingRemainder(dividingBy: 1.1) / 1.1
             t.overlay(
@@ -92,6 +105,7 @@ public struct LabelPill: View {
 
 /// Countdown ring + summary + 取消 / Now. Replaces the label pill.
 public struct ConfirmPill: View {
+    @ObservedObject private var language = OverlayLanguage.shared
     public let summary: String
     public let remaining: Double
     public let total: Double
@@ -112,6 +126,8 @@ public struct ConfirmPill: View {
 
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
+        let shown = OverlayCopy.confirmation(summary)
+        let countdown = ECUL10n.choose("剩余 \(secs) 秒", "\(secs) \(secs == 1 ? "second" : "seconds") left")
         HStack(spacing: 8) {
             ZStack {
                 Circle().stroke(hovering ? Theme.Palette.hold.opacity(0.2) : Theme.Palette.ink.opacity(0.12), lineWidth: 2.2)
@@ -121,15 +137,15 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("剩余 \(secs) 秒").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text(verbatim: shown).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            Text(ECUL10n.choose(countdown, "\(secs)s left")).font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 0.5, height: 18)
-            Button("取消", action: onCancel)
+            Button(ECUL10n.text("取消"), action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
                 .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("允许") { onApprove(Self.buttonSource()) }
+            Button(ECUL10n.text("允许")) { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.canopy, filled: false))
         }
         .padding(.leading, 6)
@@ -138,9 +154,10 @@ public struct ConfirmPill: View {
         .floatingSurface(Capsule(), material: .ultraThinMaterial)
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Ex C-use 请求 \(summary)，剩余 \(secs) 秒")
-        .accessibilityAction(named: "取消", onCancel)
-        .accessibilityAction(named: "确认执行") { onApprove(.accessibility) }
+        .accessibilityLabel(ECUL10n.choose("Wingpin 请求 \(shown)，\(countdown)",
+                                            "Wingpin requests \(shown). \(countdown)."))
+        .accessibilityAction(named: Text(ECUL10n.text("取消")), onCancel)
+        .accessibilityAction(named: Text(ECUL10n.text("确认执行"))) { onApprove(.accessibility) }
     }
 
     /// A click, or a key on the focused button (full keyboard access).

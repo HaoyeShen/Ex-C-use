@@ -1,12 +1,12 @@
 import Foundation
 
-/// What stops a typed or spoken request before Ex C-use can act on it,
+/// What stops a typed or spoken request before Wingpin can act on it,
 /// checked when the request is made, so a missing permission is named in the
 /// answer card instead of the request going nowhere.
 ///
 /// The usual case is an install done by someone else (or by an AI agent in a
-/// terminal): the permissions end up on the terminal, not on Ex C-use.app,
-/// and Ex C-use "does not take input". Each problem says it is Ex C-use that
+/// terminal): the permissions end up on the terminal, not on Wingpin.app,
+/// and Wingpin "does not take input". Each problem says it is Wingpin that
 /// needs the switch, where the switch is, and what to do after.
 public enum InputReadiness {
     public enum Input: Sendable { case typed, spoken }
@@ -62,33 +62,33 @@ public enum InputReadiness {
         public let full: String
     }
 
-    static let settings = "系统设置 → 隐私与安全性"
+    static var settings: String { ECUL10n.text("系统设置 → 隐私与安全性") }
 
     public static func screenRecording() -> Problem {
-        Problem(id: "screen-recording", short: "请为 Ex C-use 开启屏幕录制",
-                full: "Ex C-use 无法查看屏幕：尚未获得屏幕录制权限。请打开 \(settings) → "
-                    + "屏幕录制，开启 Ex C-use（不是终端），然后退出并重开应用。"
-                    + "若已开启但仍提示，请先用「-」移除再用「+」重新添加。")
+        Problem(id: "screen-recording", short: ECUL10n.text("请为 Wingpin 开启屏幕录制"),
+                full: ECUL10n.choose("Wingpin 无法查看屏幕：尚未获得屏幕录制权限。请打开 \(settings) → ", "Wingpin needs screen recording access. Go to \(settings) → ")
+                    + ECUL10n.text("屏幕录制，开启 Wingpin（不是终端），然后退出并重开应用。")
+                    + ECUL10n.text("若已开启但仍提示，请先用「-」移除再用「+」重新添加。"))
     }
 
     /// Settings note for a switch that is on in System Settings but does not
-    /// hold for this copy of Ex C-use: macOS keeps the grant of an older build
+    /// hold for this copy of Wingpin: macOS keeps the grant of an older build
     /// (an update or a rebuild changes the signature). Nil when nothing is off.
     public static func staleGrantNote(_ p: Permissions, controlName: String = ControlPermission.name()) -> String? {
         var off: [String] = []
-        if !p.screenRecordingWorks { off.append("屏幕录制") }
-        if !p.accessibility { off.append(controlName == "Accessibility" ? "辅助功能" : controlName) }
+        if !p.screenRecordingWorks { off.append(ECUL10n.text("屏幕录制")) }
+        if !p.accessibility { off.append(controlName == "Accessibility" ? ECUL10n.text("辅助功能") : controlName) }
         guard !off.isEmpty else { return nil }
-        return "系统设置中已开启？更新或重签后 macOS 可能保留了旧版授权记录。请在 \(off.joined(separator: "、")) 中选中 Ex C-use，"
-            + "用「-」移除并用「+」重新添加当前应用，然后退出重开。"
+        return ECUL10n.choose("系统设置中已开启？更新或重签后 macOS 可能保留了旧版授权记录。请在 \(off.joined(separator: "、")) 中选中 Wingpin，", "Already enabled? macOS can retain old permissions after an update. Select Wingpin under \(off.joined(separator: " and ")). ")
+            + ECUL10n.text("用「-」移除并用「+」重新添加当前应用，然后退出重开。")
     }
 
     public static func accessibility(controlName: String = ControlPermission.name()) -> Problem {
-        let localName = controlName == "Accessibility" ? "辅助功能" : controlName
+        let localName = controlName == "Accessibility" ? ECUL10n.text("辅助功能") : controlName
         return Problem(id: "accessibility",
-                short: controlName == "Accessibility" ? "请为 Ex C-use 开启辅助功能" : "请在保护覆盖中允许 Ex C-use",
-                full: "Ex C-use 无法读取或操作其他应用：尚未获得\(localName)权限。请打开 \(settings) → \(localName)，"
-                    + "开启 Ex C-use（不是终端）。若已开启，请关闭后再开，或移除后重新添加当前应用。")
+                short: controlName == "Accessibility" ? ECUL10n.text("请为 Wingpin 开启辅助功能") : ECUL10n.text("请在保护覆盖中允许 Wingpin"),
+                full: ECUL10n.choose("Wingpin 无法读取或操作其他应用：尚未获得\(localName)权限。请打开 \(settings) → \(localName)，", "Wingpin needs \(localName) permission to read or control other apps. Go to \(settings) → \(localName). ")
+                    + ECUL10n.text("开启 Wingpin（不是终端）。若已开启，请关闭后再开，或移除后重新添加当前应用。"))
     }
 
     public static func microphone(_ state: Microphone) -> Problem? {
@@ -96,11 +96,11 @@ public enum InputReadiness {
         case .allowed, .notAsked:
             return nil  // not asked yet: starting the mic asks macOS
         case .denied:
-            return Problem(id: "microphone", short: "请为 Ex C-use 开启麦克风",
-                           full: "Ex C-use 无法接收语音：麦克风权限已关闭。请打开 \(settings) → 麦克风开启 Ex C-use，或直接输入文字。")
+            return Problem(id: "microphone", short: ECUL10n.text("请为 Wingpin 开启麦克风"),
+                           full: ECUL10n.choose("Wingpin 无法接收语音：麦克风权限已关闭。请打开 \(settings) → 麦克风开启 Wingpin，或直接输入文字。", "Microphone access is off. Enable Wingpin under \(settings) → Microphone or enter a task using the keyboard."))
         case .restricted:
-            return Problem(id: "microphone", short: "当前设备限制了麦克风",
-                           full: "Ex C-use 无法接收语音：麦克风受系统策略或屏幕使用时间限制，请改用文字输入。")
+            return Problem(id: "microphone", short: ECUL10n.text("当前设备限制了麦克风"),
+                           full: ECUL10n.text("Wingpin 无法接收语音：麦克风受系统策略或屏幕使用时间限制，请改用文字输入。"))
         }
     }
 
@@ -126,7 +126,7 @@ public enum InputReadiness {
 
     /// What the app found, written to Application Support so `ecu-client doctor`
     /// (run in a terminal, whose own permissions are a different app's) can
-    /// say what Ex C-use.app itself is missing. No keys, no text, no paths
+    /// say what Wingpin.app itself is missing. No keys, no text, no paths
     /// other than the app's own.
     public struct Status: Codable, Equatable, Sendable {
         public var version = 1

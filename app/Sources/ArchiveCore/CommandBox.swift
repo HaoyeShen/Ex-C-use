@@ -4,9 +4,9 @@ import Foundation
 /// Where the command box (the popover with the ask field) opens.
 ///
 /// On a MacBook with a camera notch and a full menu bar, macOS can put the
-/// Ex C-use icon behind the notch or drop it, and then the popover has
+/// Wingpin icon behind the notch or drop it, and then the popover has
 /// nothing to hang from. The command box then opens as a floating window
-/// instead. It also opens from the global shortcut and when Ex C-use is
+/// instead. It also opens from the global shortcut and when Wingpin is
 /// opened again from the Dock, Finder or Spotlight.
 public enum CommandBox {
     public enum Presentation: Equatable, Sendable { case popover, floating }
@@ -36,11 +36,11 @@ public enum CommandBox {
     public static func openShortcutProblem(open: Shortcut?, talk: Shortcut, stop: Shortcut?,
                                            systemHeld: Bool, registered: Bool = true) -> String? {
         guard let open else { return nil }
-        let fix = "请在「操作体验 → 快捷键 → 打开控制台」中更换组合键。"
-        if open == talk { return "\(open.display) 已用于按住说话。\(fix)" }
-        if open == stop { return "\(open.display) 已用于快速停止。\(fix)" }
-        if systemHeld { return "\(open.display) 会切换本机输入法。\(fix)" }
-        if !registered { return "\(open.display) 已被其他应用占用。\(fix)" }
+        let fix = ECUL10n.text("请在「操作体验 → 快捷键 → 打开控制台」中更换组合键。")
+        if open == talk { return ECUL10n.choose("\(open.display) 已用于按住说话。\(fix)", "\(open.display) is used for push to talk. \(fix)") }
+        if open == stop { return ECUL10n.choose("\(open.display) 已用于快速停止。\(fix)", "\(open.display) is used for emergency stop. \(fix)") }
+        if systemHeld { return ECUL10n.choose("\(open.display) 会切换本机输入法。\(fix)", "\(open.display) changes the keyboard input source. \(fix)") }
+        if !registered { return ECUL10n.choose("\(open.display) 已被其他应用占用。\(fix)", "\(open.display) is in use by another app. \(fix)") }
         return nil
     }
 

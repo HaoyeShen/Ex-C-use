@@ -2,15 +2,56 @@ import ArchiveCore
 import Foundation
 
 public enum RealtimeVideoReceiver {
-    /// Explicit loopback receiver using the ECU video and control protocol.
+    /// Explicit loopback receiver using the WPin video and control protocol.
     case local(URL)
     /// Public GPT-Live 1.2 video track. Native delegation and audio are
-    /// handled separately from the ECU coordinate-control protocol.
+    /// handled separately from the WPin coordinate-control protocol.
     case gptLive(apiKey: String)
 }
 
 #if canImport(ECUWebRTC)
 import ECUWebRTC
+import CoreVideo
+
+/// The shared app's content may move or resize, but a single peer/epoch always
+/// has one negotiated output canvas. Missing dimensions indicate a legacy peer.
+struct RealtimeVideoCanvas: Equatable, Sendable {
+    let width: Int
+    let height: Int
+
+    init?(width: Int, height: Int) {
+        guard CaptureQuality.allCases.contains(where: {
+            $0.videoWidth == width && $0.videoHeight == height
+        }) else { return nil }
+        self.width = width
+        self.height = height
+    }
+
+    init?(signal: Any?) {
+        guard let signal else {
+            self.init(width: ScreenVideoRenderer.width, height: ScreenVideoRenderer.height)
+            return
+        }
+        guard let pair = signal as? [Int], pair.count == 2 else { return nil }
+        self.init(width: pair[0], height: pair[1])
+    }
+
+    var dimensions: [Int] { [width, height] }
+
+    func matches(_ pixels: CVPixelBuffer) -> Bool {
+        CVPixelBufferGetWidth(pixels) == width && CVPixelBufferGetHeight(pixels) == height
+    }
+
+    /// The renderer centers the redacted window above the reserved marker band.
+    /// Its bounds can change, but must always describe this exact canvas.
+    func accepts(_ frame: ScreenVideoFrame, marked: Bool) -> Bool {
+        let rect = frame.content
+        let band = marked ? ScreenVideoRenderer.sequenceBandHeight : 0
+        return matches(frame.pixels) && frame.sequence > 0 && frame.sequence <= UInt32.max &&
+            rect.size.width > 0 && rect.size.height > 0 && rect.minX >= 0 && rect.minY >= 0 &&
+            rect.minX + rect.maxX == CGFloat(width) && rect.minY + rect.maxY == CGFloat(height - band)
+    }
+}
 
 struct VideoControlRequest: Decodable {
     static let maxID = 1_000_000_000
@@ -79,6 +120,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
     let receiver: RealtimeVideoReceiver
     let referenceMaxAge: Double
     private let peer: ECURTCPeer
+    private let canvas: RealtimeVideoCanvas
     private let clock: SessionClock
     private let http: URLSession
     private let onEvent: (Event) -> Void
@@ -122,6 +164,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
 
     init?(epoch: String, receiver: RealtimeVideoReceiver, clock: SessionClock, allowControl: Bool,
           maxBitrate: Int = RealtimeVideoSession.defaultRate,
+          videoWidth: Int = ScreenVideoRenderer.width, videoHeight: Int = ScreenVideoRenderer.height,
           referenceMaxAge: Double = 15.0, protocols: [AnyClass]? = nil,
           onDiagnostic: ((String) -> Void)? = nil, onEvent: @escaping (Event) -> Void) {
         let config = URLSessionConfiguration.ephemeral
@@ -138,8 +181,10 @@ final class RealtimeVideoSession: @unchecked Sendable {
             guard !key.isEmpty, !allowControl else { return nil }
             local = false
         }
-        guard let peer = ECURTCPeer(loopbackOnly: local || protocols != nil, publisher: true, audio: !local,
-                                   label: local ? "ecu-control" : "oai-events") else { return nil }
+        guard let canvas = RealtimeVideoCanvas(width: videoWidth, height: videoHeight),
+              let peer = ECURTCPeer(loopbackOnly: local || protocols != nil, publisher: true, audio: !local,
+                                    label: local ? "ecu-control" : "oai-events") else { return nil }
+        self.canvas = canvas
         self.epoch = epoch
         self.receiver = receiver
         self.maxRate = max(Self.minRate, maxBitrate)
@@ -178,7 +223,8 @@ final class RealtimeVideoSession: @unchecked Sendable {
         switch receiver {
         case .local(let address):
             request = URLRequest(url: address)
-            message = ["protocol": "ecu-video/1", "session_epoch": epoch, "sdp": sdp]
+            message = ["protocol": "ecu-video/1", "session_epoch": epoch, "sdp": sdp,
+                       "video_canvas": canvas.dimensions]
         case .gptLive(let key):
             request = URLRequest(url: URL(string: "https://api.openai.com/v1/live/sessions")!)
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -210,6 +256,10 @@ final class RealtimeVideoSession: @unchecked Sendable {
             let answer: String?
             if self.local, httpResponse.statusCode == 200, body["protocol"] as? String == "ecu-video/1",
                body["session_epoch"] as? String == self.epoch {
+                guard RealtimeVideoCanvas(signal: body["video_canvas"]) == self.canvas else {
+                    self.stop(.transport)
+                    return
+                }
                 answer = body["sdp"] as? String
                 if self.allowControl, body["zero_copy"] as? Bool == true,
                    case .local(let address) = self.receiver,
@@ -264,6 +314,10 @@ final class RealtimeVideoSession: @unchecked Sendable {
 
     private func publish(_ frame: ScreenVideoFrame) {
         guard feed.active, isActive else { return }
+        if local && !canvas.accepts(frame, marked: allowControl) {
+            stop(.target)
+            return
+        }
         let now = clock.now()
         let buffered = peer.bufferedAmount
         // A congested channel should not accumulate visual metadata or obsolete pixels.
@@ -316,7 +370,7 @@ final class RealtimeVideoSession: @unchecked Sendable {
             if !toldProviderVideoIsLive {
                 toldProviderVideoIsLive = true
                 if !send(["type": "session.thinking.append", "event_id": UUID().uuidString,
-                          "delegation_id": NSNull(), "content": "已开始共享一个应用的实时画面。"]) {
+                          "delegation_id": NSNull(), "content": ECUL10n.text("已开始共享一个应用的实时画面。")]) {
                     stop(.transport)
                 }
             }

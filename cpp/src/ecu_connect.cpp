@@ -24,7 +24,7 @@ using std::string_view;
 using std::vector;
 using json::Value;
 
-const fs::path target = "/Applications/Ex C-use.app";
+const fs::path target = "/Applications/Wingpin.app";
 const fs::path support = "Library/Application Support";
 const fs::path codex_api = support / "Codex API Key";
 const fs::path claude = support / "Claude";
@@ -46,7 +46,7 @@ void require(bool ok) {
     if (!ok) throw std::runtime_error("接入校验失败。");
 }
 
-bool stock_skill(const string& data) {
+bool stock_skill(const string& rel, const string& data) {
     static const std::set<string> known = {
         "d5b5fdd2eadab34b1b06ca207e4006115c5e4a22f1305cfd348a621c7aa09899",
         "8da8cc0981510b4473c6e1872dcda022d0d2e7580ef0ac5f9531d5b5c62f2c58",
@@ -64,7 +64,12 @@ bool stock_skill(const string& data) {
         hex += digits[c >> 4];
         hex += digits[c & 15];
     }
-    return known.contains(hex);
+    // Only recognize the exact vendor-supplied metadata. The new name
+    // must not turn a user-edited skill into a replaceable one.
+    if (rel == "agents/openai.yaml") {
+        return hex == "6d2997783a29244b7c3cc247fb0b33225665e73b11533f4805b5f74453256817"; // 1.3.20
+    }
+    return rel == "SKILL.md" && known.contains(hex);
 }
 
 bool directory(const fs::path& path) {
@@ -184,7 +189,7 @@ struct Connector {
             const string data(std::istreambuf_iterator<char>{input}, {});
             require(!data.empty() && !input.bad());
             auto raw = read_profile(home, dest);
-            if (raw && raw->data != data) require(rel == "SKILL.md" && stock_skill(raw->data));
+            if (raw && raw->data != data) require(stock_skill(rel, raw->data));
             out.skill &= raw && raw->data == data;
             out.add(dest, std::move(raw), remove ? std::nullopt : std::optional(data));
         }
@@ -311,6 +316,18 @@ void rehearse(const fs::path& app, const fs::path& resources) {
     require(c.plan("antigravity").registered);
     c.apply({"antigravity"}, true);
     require(read_profile(c.home, legacy)->data == "{\"keep\":1}");
+    // Repoint a recognized 1.3.20 installation without touching unrelated entries.
+    fixture(c.home / legacy, R"({"keep":1,"mcpServers":{"ex_c_use":{"command":"/Applications/Ex C-use.app/Contents/MacOS/ecu-mcp","args":["--client","antigravity"]}}})");
+    c.apply({"antigravity"});
+    require(c.plan("antigravity").registered);
+    require(read_profile(c.home, legacy)->data.find("Ex C-use.app") == string::npos);
+    c.apply({"antigravity"}, true);
+    require(read_profile(c.home, legacy)->data == "{\"keep\":1}");
+    const auto meta = skills.at("codex") / "ex-c-use/agents/openai.yaml";
+    fixture(c.home / meta, "interface:\n  display_name: \"fixture\"\n");
+    for (bool remove : {true, false}) must_refuse([&] { c.apply({"codex"}, remove); });
+    require(read_profile(c.home, meta)->data == "interface:\n  display_name: \"fixture\"\n");
+    fs::remove(c.home / meta);  // dispose only of the fixture created above
     const auto custom = skills.at("claude-code") / "ex-c-use/SKILL.md";
     fixture(c.home / custom, "个人技能");
     for (bool remove : {true, false}) must_refuse([&] { c.apply({"claude-code"}, remove); });

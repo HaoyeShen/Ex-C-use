@@ -218,7 +218,7 @@ fs::path model_folder(std::string_view spec, bool verify_hashes) {
 
 int run_update(int argc, char** argv) {
     std::string action = "check";
-    std::string current = "1.3.20";
+    std::string current = "1.3.21";
     for (int i = 0; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "check" || a == "download") action = a;

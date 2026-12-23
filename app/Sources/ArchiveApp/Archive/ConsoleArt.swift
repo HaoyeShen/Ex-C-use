@@ -7,18 +7,8 @@ struct ConsoleTitle:View {
     var scale: CGFloat = 1
     var body:some View {
         HStack(spacing:4 * scale) {
-            Canvas { ctx,_ in
-                ctx.scaleBy(x:scale, y:scale)
-                var ring=Path()
-                ring.addArc(center:.init(x:14.5,y:14.5),radius:11.3,startAngle:.degrees(38),endAngle:.degrees(321),clockwise:false)
-                ctx.stroke(ring,with:.color(P.canopy),style:.init(lineWidth:3.15,lineCap:.round))
-                ctx.translateBy(x:8.55,y:6.4)
-                ctx.scaleBy(x:0.70,y:0.70)
-                let arrow=Path(AzureArtwork.pointerPath)
-                ctx.fill(arrow,with:.color(paint(0xA3E2FF)))
-                ctx.stroke(arrow,with:.color(paint(0x143E69)),style:.init(lineWidth:1.9,lineJoin:.round))
-            }.frame(width:29 * scale,height:29 * scale).accessibilityHidden(true)
-            Text("Ex C-use").font(.custom("AvenirNext-BoldItalic",size:18 * scale)).kerning(-0.64 * scale)
+            ArchiveEmblem().frame(width: 29 * scale, height: 29 * scale)
+            WingpinWordmark(size: 18 * scale)
                 .foregroundStyle(Color(nsColor:NSColor(name:nil){ a in
                     a.bestMatch(from:[.darkAqua,.aqua]) == .darkAqua ? NSColor.white:
                     NSColor(srgbRed:0.066,green:0.186,blue:0.326,alpha:1)
@@ -65,21 +55,21 @@ struct ConsoleProgress:View {
                     .animation(Theme.Motion.snappy,value:ratio)
             }
         }.frame(height:3)
-        .accessibilityLabel("已完成 \(complete) 步，共 \(steps.count) 步")
+        .accessibilityLabel(ECUL10n.choose("已完成 \(complete) 步，共 \(steps.count) 步", "\(complete) of \(steps.count) steps complete"))
     }
 }
 
 extension BuddyState {
     var consoleTitle:String {
         switch self {
-        case .idle: return "就绪"
-        case .working:return "执行中"
-        case .waiting:return "等待确认"
-        case .paused:return "已暂停"
-        case .thinking:return "思考中"
-        case .listening:return "聆听中"
-        case .error:return "异常"
-        case .done:return "已完成"
+        case .idle: return ECUL10n.text("就绪")
+        case .working:return ECUL10n.text("执行中")
+        case .waiting:return ECUL10n.text("等待确认")
+        case .paused:return ECUL10n.text("已暂停")
+        case .thinking:return ECUL10n.text("思考中")
+        case .listening:return ECUL10n.text("聆听中")
+        case .error:return ECUL10n.text("异常")
+        case .done:return ECUL10n.text("已完成")
         }
     }
 }
@@ -109,10 +99,10 @@ final class ConsoleSample: ObservableObject {
         model.status = .connected
         model.label = .working
         model.tasks = [
-            TaskRecord(id:"sample",title:"整理今天的课堂笔记",state:"active",started:Date(),mode:"background",
-                       steps:[Step(id:"1",line:"",text:"已找到笔记",status:.done),Step(id:"2",line:"",text:"提取重点",status:.active),
-                              Step(id:"3",line:"",text:"生成复习清单",status:.todo)]),
-            TaskRecord(id:"last",title:"查找明天的课程",state:"done",started:Date().addingTimeInterval(-16),
+            TaskRecord(id:"sample",title:ECUL10n.text("整理今天的课堂笔记"),state:"active",started:Date(),mode:"background",
+                       steps:[Step(id:"1",line:"",text:ECUL10n.text("已找到笔记"),status:.done),Step(id:"2",line:"",text:ECUL10n.text("提取重点"),status:.active),
+                              Step(id:"3",line:"",text:ECUL10n.text("生成复习清单"),status:.todo)]),
+            TaskRecord(id:"last",title:ECUL10n.text("查找明天的课程"),state:"done",started:Date().addingTimeInterval(-16),
                        ended:Date().addingTimeInterval(-12),mode:"background")]
     }
     func stop() {
@@ -146,7 +136,7 @@ final class ConsoleSample: ObservableObject {
         stop()
         model.draft=""
         model.label = .working
-        let steps = ["读取任务","模拟操作","检查结果"].enumerated().map { idx,name in
+        let steps = [ECUL10n.text("读取任务"),ECUL10n.text("模拟操作"),ECUL10n.text("检查结果")].enumerated().map { idx,name in
             Step(id:String(idx),line:"",text:name,status:idx==0 ? .active:.todo)
         }
         model.tasks.insert(TaskRecord(id:UUID().uuidString,title:title,state:"active",started:Date(),mode:model.mode.rawValue,steps:steps),at:0)

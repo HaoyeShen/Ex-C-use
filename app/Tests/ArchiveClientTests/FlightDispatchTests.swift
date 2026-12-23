@@ -32,8 +32,10 @@ import Testing
         let (s, overlay) = session()
         overlay.model.advance(pointer: .zero)
         var done: [(line: String, out: ExecOutcome, flying: Bool, at: Double)] = []
-        s.events.commandDone = { c, out in done.append((c.line, out, overlay.model.flight != nil, BuddyModel.now)) }
+        let clock = s.clock
+        s.events.commandDone = { c, out in done.append((c.line, out, overlay.model.flight != nil, clock.now())) }
 
+        let sessionStart = s.clock.now()
         let ready = BuddyModel.now
         s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
         s.pump()
@@ -44,10 +46,15 @@ import Testing
         let first = try #require(done.first)
         #expect(first.out.ok && first.out.via == "dry-run")
         #expect(first.flying || Theme.Motion.reduce)
-        #expect(first.at < lands, "acted \(Int((first.at - ready) * 1000)) ms after ready; the flight lands at \(Int((lands - ready) * 1000)) ms")
+        // Compare the event posting timestamp with the landing deadline
+        // separately from delivery of the main-actor notification.
+        let posted = try #require(first.out.postedAt)
+        let deadline = sessionStart + (lands - ready)
+        #expect(posted >= sessionStart && posted < deadline)
+        #expect(first.at >= posted)
         #expect(first.out.planned.filter { $0.kind == .mouseDown }.count == 1)
         #expect(s.executor.postedCount == 0)
-        print("flight dispatch: ready 0 ms, done \(Int((first.at - ready) * 1000)) ms, lands \(Int((lands - ready) * 1000)) ms")
+        print("flight dispatch: executor \((posted - sessionStart) * 1000) ms, UI \((first.at - sessionStart) * 1000) ms, landing \((lands - ready) * 1000) ms")
 
         // The landing (and its ripple) runs nothing a second time.
         overlay.model.advance(pointer: .zero, now: lands + 0.2)

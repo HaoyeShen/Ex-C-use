@@ -55,8 +55,8 @@ PointResult execute_point(const PointRequest& req,
     }
 
     std::string sys =
-        "You are Ex C-use pointer grounding lane. Screen is " + std::to_string(frame.width) + "x" +
-        std::to_string(frame.height) + " px. Output ONLY concrete single-step Ex C-use pointer commands "
+        "You are Wingpin pointer grounding lane. Screen is " + std::to_string(frame.width) + "x" +
+        std::to_string(frame.height) + " px. Output ONLY concrete single-step Wingpin pointer commands "
         "(click X Y, double X Y, right X Y, move X Y, drag X1 Y1 X2 Y2, scroll X Y DX DY). No prose.";
     ecu::json::Value msgs = ecu::json::Value::array();
     ecu::json::Value umsg = ecu::json::Value::object();

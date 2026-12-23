@@ -454,6 +454,9 @@ public enum RealtimeLoopbackHarness {
         dropFrameEveryN: Int = 0,
         bitrateCapBps: Int32? = nil,
         simulateResizeAtStage: Int? = nil,
+        // Explicit injection lets a caller use an approved credential without
+        // placing it in process arguments, the Hub environment or test reports.
+        apiKeyProvider: ((String) -> String?)? = nil,
         scriptedDecision: ((RealtimeVideoAgent.MatchedObservation, Int) -> RealtimeVisionAction)? = nil
     ) throws -> RealtimeVisionRunReport {
         let clock = SessionClock()
@@ -653,7 +656,7 @@ public enum RealtimeLoopbackHarness {
         }
         return agent.run(modelSpec: modelSpec, task: task, maxSteps: maxSteps,
                          expectMinActions: expectMinActions, coordinateSpace: coordinateSpace,
-                         scriptedDecision: wrappedFn)
+                         apiKeyProvider: apiKeyProvider, scriptedDecision: wrappedFn)
     }
 
     public static func defaultScriptedDecision(canvas: MultistepVirtualCanvas) -> (RealtimeVideoAgent.MatchedObservation, Int) -> RealtimeVisionAction {

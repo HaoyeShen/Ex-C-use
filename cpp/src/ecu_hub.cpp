@@ -259,26 +259,29 @@ ecu::json::Value make_val(ecu::json::Value inner) {
 
 }  // namespace
 
-bool Hub::Session::send_envelope(std::string_view type, ecu::json::Value data) {
+bool Hub::Session::send_envelope(std::string_view type, ecu::json::Value data,
+                                 const std::function<bool()>& before_write) {
     ecu::json::Value env = ecu::json::Value::object();
     env["type"] = std::string(type);
     env["id"] = "evt_" + ecu::crypto::random_hex(10);
     if (!session_id.empty()) env["session"] = session_id;
     env["ts"] = steady_now_s();
     env["data"] = std::move(data);
-    return send_ws_json(env);
+    return send_ws_json(env, before_write);
 }
 
-bool Hub::Session::send_ws_json(const ecu::json::Value& msg) {
+bool Hub::Session::send_ws_json(const ecu::json::Value& msg, const std::function<bool()>& before_write) {
     if (!alive.load() || ws_fd < 0) return false;
     const std::string text = ecu::json::dump(msg);
     const std::string frame = ecu::ws::encode_frame(ecu::ws::Opcode::Text, text);
     std::lock_guard<std::mutex> lock(write_mu);
-    return alive.load() && ecu::ws::send_all(ws_fd, frame);
+    // The socket may have been busy while a confirmation or target expired.
+    // Do not take state_mu from this hook (write_mu is already held).
+    return alive.load() && (!before_write || before_write()) && ecu::ws::send_all(ws_fd, frame);
 }
 
 std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, int timeout_ms,
-                                                        double* received_at) {
+                                                        double* received_at, uint64_t* received_seq) {
     std::shared_ptr<PendingReply> slot;
     {
         std::lock_guard<std::mutex> lock(state_mu);
@@ -293,6 +296,7 @@ std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, 
     pending.erase(id);
     if (!ok || !slot->ready || slot->cancelled) return std::nullopt;
     if (received_at) *received_at = slot->received_at;
+    if (received_seq) *received_seq = slot->received_seq;
     return std::move(slot->value);
 }
 
@@ -350,7 +354,7 @@ std::string Hub::Session::privacy_reason_locked() const {
     if (frames_held == "frame held: focused password field has no bounds")
         return "无法遮盖当前密码框。请手动完成输入并移开焦点。";
     if (frames_held == "frame held: Accessibility is off, so password fields cannot be hidden")
-        return "请在系统设置中为 Ex C-use 开启辅助功能权限。";
+        return "请在系统设置中为 Wingpin 开启辅助功能权限。";
     return "无法确认当前输入框是否安全。请将焦点移到普通文本框。";
 }
 
@@ -382,19 +386,37 @@ void Hub::Session::update_privacy_locked(const ecu::json::Value& state) {
     cancel_video_locked();
     drive_channel.clear();
     guide_table.clear();
-    last_native_table.clear();
-    last_native_hold_gen = -1;
+    invalidate_tables_locked();
     last_ax_table.clear();
     last_ax_elements.clear();
     last_ax_diff = json::Value();
     last_ax_hold_gen = -1;
     if (!frames_held.empty()) cancel_waits_locked();
     ring.clear();
+    ++geometry_generation;
+    geometry_pending = true;
     meta_dims.clear();
     meta_changed_rect.clear();
     meta_display.clear();
     meta_captured.clear();
     state_cv.notify_all();
+}
+
+void Hub::Session::note_geometry_locked(const FrameEntry& frame) {
+    const bool complete = frame.width > 0 && frame.height > 0;
+    const bool newest = !ring.empty() && ring.back().seq == frame.seq;
+    // Both binary-first and metadata-first are supported. A late older
+    // metadata record can invalidate a plan but cannot replace current geometry.
+    if (complete && (geometry_width != frame.width || geometry_height != frame.height ||
+                     geometry_display != frame.display)) {
+        ++geometry_generation;
+        if (newest) {
+            geometry_width = frame.width;
+            geometry_height = frame.height;
+            geometry_display = frame.display;
+        }
+    }
+    if (newest) geometry_pending = !complete;
 }
 
 void Hub::Session::resume_if_ready_locked() {
@@ -755,6 +777,12 @@ void Hub::handle_ws_client(int fd) {
                         session->confirmations = false;
                     }
                 }
+                if (session->owner) {
+                    if (const auto* mr = data->get("max_consecutive_refusals"); mr && mr->is_int()) {
+                        session->max_consecutive_refusals =
+                            ecu::planner::clamp_max_consecutive_refusals(mr->as_int());
+                    }
+                }
                 if (const auto* cap = data->get("capture"); cap && cap->is_string()) {
                     session->capture_mode = cap->as_string();
                 } else if (data->get("target_app") && data->get("target_app")->is_string() &&
@@ -786,7 +814,7 @@ void Hub::handle_ws_client(int fd) {
 
                 ecu::json::Value rdata = ecu::json::Value::object();
                 rdata["session"] = session->session_id;
-                rdata["brain"] = "ex_c_use_cpp/1.3.20";
+                rdata["brain"] = "ex_c_use_cpp/1.3.21";
                 rdata["provider"] = cfg_.provider;
                 if (session->automatic_input) rdata["automatic_input"] = true;
                 rdata["decider"] = "local:";
@@ -914,6 +942,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
                 }
                 it->second->value = item;
                 it->second->received_at = received_at;
+                if (!s->ring.empty()) it->second->received_seq = s->ring.back().seq;
                 it->second->ready = true;
             }
         }
@@ -924,7 +953,13 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         const uint64_t seq = static_cast<uint64_t>(seq_v->as_int());
         const int w = data->get("width") ? static_cast<int>(data->get("width")->as_int()) : 0;
         const int h = data->get("height") ? static_cast<int>(data->get("height")->as_int()) : 0;
-        std::string disp = data->get("display") ? ecu::json::dump(*data->get("display")) : "";
+        // A same-size crop can move on the same display. Compare the complete
+        // coordinate mapping, excluding changing contents and capture timestamps.
+        ecu::json::Value geometry = ecu::json::Value::object();
+        for (const auto* key : {"display", "scale", "region"}) {
+            if (const auto* field = data->get(key)) geometry[key] = *field;
+        }
+        const std::string disp = geometry.as_object().empty() ? "" : ecu::json::dump(geometry);
         std::lock_guard<std::mutex> lock(s->state_mu);
         if (!s->frames_held.empty()) return;
         if (w > 0 && h > 0) s->meta_dims[seq] = {w, h};
@@ -956,6 +991,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
                 if (!crect.empty()) f.changed_rect = crect;
                 if (const auto it = s->meta_captured.find(seq); it != s->meta_captured.end())
                     f.captured = std::min(f.captured, it->second);
+                s->note_geometry_locked(f);
                 break;
             }
         }
@@ -1076,6 +1112,14 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             launch([s]() {
                 if (s->live) s->live->stop(true);
             });
+        }
+    } else if (type == "session.settings" && data && data->is_object()) {
+        if (s->owner) {
+            if (const auto* mr = data->get("max_consecutive_refusals"); mr && mr->is_int()) {
+                std::lock_guard<std::mutex> lock(s->state_mu);
+                s->max_consecutive_refusals =
+                    ecu::planner::clamp_max_consecutive_refusals(mr->as_int());
+            }
         }
     } else if (type == "input.text.append" && data && data->is_object()) {
         const auto* tv = data->get("text");
@@ -1332,7 +1376,7 @@ void Hub::stop_session(const std::shared_ptr<Session>& s) {
         s->active_channel.clear();
         s->reset_input_locked();
         s->guide_table.clear();
-        s->last_native_table.clear();
+        s->invalidate_tables_locked();
         s->last_ax_table.clear();
         s->last_ax_elements.clear();
         s->last_ax_diff = json::Value();
@@ -1433,6 +1477,7 @@ void Hub::handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view d
         entry.captured = std::min(entry.captured, it->second);
     }
     s->ring.push_back(std::move(entry));
+    s->note_geometry_locked(s->ring.back());
     while (s->ring.size() > kMaxRingFrames) s->ring.pop_front();
     s->resume_if_ready_locked();
     s->state_cv.notify_all();
@@ -1471,6 +1516,297 @@ void Hub::handle_unix_client(int fd) {
         if (!keep) break;
     }
     if (bound) finish_control(channel_id);
+}
+
+namespace {
+
+std::string sanitize_ax_text(std::string_view input, size_t max_chars = 48) {
+    std::string out;
+    out.reserve(std::min(input.size(), max_chars * 3));
+    size_t chars = 0;
+    for (size_t i = 0; i < input.size() && chars < max_chars; ) {
+        const unsigned char c = static_cast<unsigned char>(input[i]);
+        size_t len = 1;
+        if (c >= 0xF0) len = 4;
+        else if (c >= 0xE0) len = 3;
+        else if (c >= 0xC0) len = 2;
+        if (i + len > input.size()) break;
+        if (len == 1) {
+            if (c < 0x20 || c == 0x7F) {
+                if (!out.empty() && out.back() != ' ') out.push_back(' ');
+            } else if (c == '"') {
+                out.push_back('\'');
+            } else {
+                out.push_back(static_cast<char>(c));
+            }
+        } else {
+            out.append(input.data() + i, len);
+        }
+        i += len;
+        ++chars;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (chars >= max_chars && !out.empty()) out += "…";
+    return out;
+}
+
+bool is_priority_ax_role(std::string_view role) {
+    return role == "AXButton" || role == "AXTextField" || role == "AXTextArea" ||
+           role == "AXSearchField" || role == "AXComboBox" || role == "AXCheckBox" ||
+           role == "AXRadioButton" || role == "AXPopUpButton" || role == "AXMenuItem" ||
+           role == "AXLink" || role == "AXTab" || role == "AXSlider" ||
+           role == "AXDisclosureTriangle" || role == "AXMenuButton" ||
+           role == "AXIncrementor" || role == "AXSwitch";
+}
+
+std::string short_ax_role(std::string_view role) {
+    if (role.starts_with("AX") && role.size() > 2) return std::string(role.substr(2));
+    return std::string(role);
+}
+
+std::string lower_ascii_copy(std::string_view sv) {
+    std::string out(sv);
+    for (char& ch : out) {
+        if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    return out;
+}
+
+std::optional<std::pair<int64_t, std::string>> pick_planner_window(const json::Value& win_reply,
+                                                                   const std::string& target_app) {
+    const auto* arr = win_reply.get("native_windows");
+    if (!arr || !arr->is_array() || arr->as_array().empty()) return std::nullopt;
+    const std::string want = lower_ascii_copy(target_app);
+    for (const auto& w : arr->as_array()) {
+        if (!w.is_object()) continue;
+        const auto* idv = w.get("id");
+        if (!idv || !idv->is_int() || idv->as_int() < 1 || idv->as_int() > UINT32_MAX) continue;
+        const auto app = w.get("app") ? w.get("app")->as_string_or("") : "";
+        const auto bundle = w.get("app_id") ? w.get("app_id")->as_string_or("") : "";
+        // NativeWindows is ordered front to back. Never infer an app from a
+        // substring (e.g. "Chrome" in "Chrome Helper") or an empty name.
+        if (app.empty() && bundle.empty()) continue;
+        if (!want.empty()) {
+            if (lower_ascii_copy(app) != want && lower_ascii_copy(bundle) != want) continue;
+        } else if (app == "Wingpin" || app == "Ex C-use" || app == "C-use Archive" || bundle == "local.ex-c-use") {
+            continue;
+        }
+        return std::make_pair(idv->as_int(), sanitize_ax_text(app.empty() ? bundle : app, 32));
+    }
+    return std::nullopt;
+}
+
+// Some systems list a title-bar accessory ahead of its owning window. Only
+// consider one unambiguous enclosing window in the same bound app, and only
+// after AX has explicitly reported that the accessory has no window.
+std::optional<int64_t> enclosing_native_window(const json::Value& windows, int64_t accessory_id) {
+    const auto* items = windows.get("native_windows");
+    if (!items || !items->is_array()) return std::nullopt;
+    struct Bounds { int64_t x, y, w, h; };
+    auto bounds = [](const json::Value& item) -> std::optional<Bounds> {
+        const auto* b = item.get("bounds");
+        if (!b || !b->is_array() || b->as_array().size() != 4) return std::nullopt;
+        const auto& a = b->as_array();
+        for (const auto& n : a)
+            if (!n.is_int() || n.as_int() < 0 || n.as_int() > INT32_MAX) return std::nullopt;
+        if (!a[2].as_int() || !a[3].as_int()) return std::nullopt;
+        return Bounds{a[0].as_int(), a[1].as_int(), a[2].as_int(), a[3].as_int()};
+    };
+    const auto& list = items->as_array();
+    auto it = std::find_if(list.begin(), list.end(), [accessory_id](const auto& w) {
+        const auto* id = w.get("id");
+        return id && id->is_int() && id->as_int() == accessory_id;
+    });
+    if (it == list.end()) return std::nullopt;
+    auto small = bounds(*it);
+    const auto bundle = it->get("app_id") ? it->get("app_id")->as_string_or("") : "";
+    if (!small || small->h > 96 || small->w > 360 || bundle.empty()) return std::nullopt;
+    std::optional<int64_t> candidate;
+    for (const auto& w : list) {
+        const auto* id = w.get("id");
+        if (!id || !id->is_int() || id->as_int() <= 0 || id->as_int() > UINT32_MAX ||
+            id->as_int() == accessory_id || !w.get("app_id") || w.get("app_id")->as_string_or("") != bundle)
+            continue;
+        auto r = bounds(w);
+        if (!r || r->x > small->x || r->y > small->y || r->h < small->h * 3 ||
+            r->x + r->w < small->x + small->w || r->y + r->h < small->y + small->h) continue;
+        if (candidate) return std::nullopt;
+        candidate = id->as_int();
+    }
+    return candidate;
+}
+
+std::string format_native_controls_for_planner(const json::Value& nt, size_t max_items = 60) {
+    const auto* elems = nt.get("elements");
+    if (!elems || !elems->is_array() || elems->as_array().empty()) return {};
+    std::vector<const json::Value*> primary;
+    std::vector<const json::Value*> secondary;
+    for (const auto& item : elems->as_array()) {
+        if (!item.is_object()) continue;
+        const auto* nv = item.get("n");
+        if (!nv || !nv->is_int() || nv->as_int() < 1) continue;
+        const std::string role = item.get("role") ? item.get("role")->as_string_or("") : "";
+        if (role == "AXSecureTextField") return {};
+        if (is_priority_ax_role(role)) primary.push_back(&item);
+        else secondary.push_back(&item);
+    }
+    auto emit_item = [](std::ostringstream& oss, const json::Value& item) {
+        const int64_t n = item.get("n")->as_int();
+        const std::string role = item.get("role") ? item.get("role")->as_string_or("") : "";
+        std::string label;
+        for (const char* k : {"title", "label", "placeholder"}) {
+            if (const auto* v = item.get(k); v && v->is_string() && !v->as_string().empty()) {
+                label = sanitize_ax_text(v->as_string(), 48);
+                if (!label.empty()) break;
+            }
+        }
+        oss << "#" << n << " " << short_ax_role(role);
+        if (!label.empty()) oss << " \"" << label << "\"";
+        const auto* xv = item.get("x");
+        const auto* yv = item.get("y");
+        const auto* wv = item.get("w");
+        const auto* hv = item.get("h");
+        if (xv && xv->is_number() && yv && yv->is_number() && wv && wv->is_number() && hv && hv->is_number()) {
+            oss << " (" << xv->as_int() << "," << yv->as_int() << "," << wv->as_int() << "x" << hv->as_int() << ")";
+        }
+        if (const auto* ev = item.get("enabled"); ev && ev->is_bool() && !ev->as_bool()) {
+            oss << " [禁用]";
+        }
+        oss << "\n";
+    };
+    std::ostringstream oss;
+    size_t count = 0;
+    for (const auto* item : primary) {
+        if (count >= max_items) break;
+        emit_item(oss, *item);
+        ++count;
+    }
+    for (const auto* item : secondary) {
+        if (count >= max_items) break;
+        emit_item(oss, *item);
+        ++count;
+    }
+    std::string out = oss.str();
+    if (!out.empty() && out.back() == '\n') out.pop_back();
+    return out;
+}
+
+}  // namespace
+
+bool Hub::Session::native_busy_locked() const {
+    // controls can precede a channel's very first step. Prioritize that handoff,
+    // but never strand the planner if the querying MCP client goes away.
+    return !active_channel.empty() || external_table.pending ||
+           (!external_table.id.empty() &&
+            std::chrono::steady_clock::now() - external_table.published < std::chrono::seconds(5));
+}
+
+ecu::json::Value Hub::run_native_query(const std::shared_ptr<Session>& s,
+                                       const std::string& op,
+                                       std::optional<int64_t> wid,
+                                       int timeout_ms,
+                                       const std::atomic_bool* planner_cancel) {
+    if (op == "native_controls" && (!wid || *wid < 1 || *wid > UINT32_MAX)) {
+        return make_err("请选择有效的窗口编号。");
+    }
+    uint64_t frame_seq = 0;
+    int64_t hold_gen = 0;
+    int64_t stop_gen = 0;
+    std::string qid;
+    uint64_t ticket = 0;
+    const bool controls = op == "native_controls";
+    auto& binding = planner_cancel ? s->planner_table : s->external_table;
+    auto inactive = [&] {
+        return planner_cancel && (planner_cancel->load() || s->task_cancel.get() != planner_cancel ||
+                                  s->native_busy_locked());
+    };
+    {
+        std::lock_guard<std::mutex> lock(s->state_mu);
+        if (inactive()) {
+            return make_err("channel_busy");
+        }
+        if (s->privacy_blocked_locked()) {
+            return make_err("capture_held: " + s->privacy_reason_locked());
+        }
+        if (!s->capabilities.contains("native.accessibility"))
+            return make_err("当前客户端不支持原生控件查询。");
+        if (!s->ring.empty()) frame_seq = s->ring.back().seq;
+        hold_gen = s->hold_generation;
+        stop_gen = s->stop_generation;
+        ticket = ++s->query_counter;
+        if (controls) {
+            if (!planner_cancel) s->planner_table = {};
+            binding = {};
+            binding.query = ticket;
+            binding.pending = true;
+        }
+        qid = "q_" + std::to_string(ticket);
+        s->pending[qid] = std::make_shared<PendingReply>();
+        s->pending[qid]->hold_generation = hold_gen;
+    }
+    ecu::json::Value q = ecu::json::Value::object();
+    q["query_id"] = qid;
+    q["kind"] = op;
+    if (frame_seq > 0) q["frame_seq"] = static_cast<int64_t>(frame_seq);
+    if (op == "native_controls") q["window_id"] = *wid;
+    if (!s->send_envelope("ax.query", std::move(q))) {
+        std::lock_guard lock(s->state_mu);
+        s->pending.erase(qid);
+        if (controls && binding.query == ticket) binding.pending = false;
+        return make_err("客户端已断开");
+    }
+    auto reply = s->wait_reply(qid, timeout_ms);
+    {
+        std::lock_guard<std::mutex> lock(s->state_mu);
+        if (controls && binding.query == ticket) binding.pending = false;
+        if (s->privacy_blocked_locked() || s->hold_generation != hold_gen) {
+            return make_err("capture_held: 隐私保护状态变化，请重新查看");
+        }
+        if (s->stop_generation != stop_gen)
+            return make_err("已停止操作，原生窗口查询已作废");
+        if (inactive() || (controls && binding.query != ticket))
+            return make_err("stale_table: 控件查询已被更新的请求取代。");
+        if (!reply) return make_err("原生窗口查询超时");
+        if (const auto* ne = reply->get("native_error"); ne && ne->is_string()) {
+            return make_err(ne->as_string());
+        }
+        auto protected_field = [](const json::Value* elements) {
+            if (!elements || !elements->is_array()) return false;
+            for (const auto& item : elements->as_array()) {
+                for (const auto field : {"role", "subrole"}) {
+                    const auto* role = item.get(field);
+                    if (role && role->as_string_or("") == "AXSecureTextField") return true;
+                }
+            }
+            return false;
+        };
+        const auto* nt = reply->get("native_table");
+        if (protected_field(reply->get("elements")) || (nt && protected_field(nt->get("elements"))))
+            return make_err("控件列表含受保护的输入框，已停止返回。");
+        if (op == "native_controls") {
+            const auto* selected = reply->get("selected_window");
+            const auto* id = selected ? selected->get("id") : nullptr;
+            const auto* table = nt ? nt->get("table") : nullptr;
+            const auto* seq = nt ? nt->get("frame_seq") : nullptr;
+            if (!id || !id->is_int() || id->as_int() != *wid ||
+                !table || !table->is_string() || table->as_string().empty() ||
+                !seq || !seq->is_int() || seq->as_int() < 0 ||
+                !nt->get("elements") || !nt->get("elements")->is_array()) {
+                return make_err("stale_table: 所选窗口或控件列表已变更，请重新查看。");
+            }
+            const auto match = std::find_if(s->ring.rbegin(), s->ring.rend(), [&](const auto& frame) {
+                return frame.seq == static_cast<uint64_t>(seq->as_int()) && frame.hold_generation == hold_gen;
+            });
+            if (match == s->ring.rend() || s->ring.empty() || match->display != s->ring.back().display)
+                return make_err("stale_table: 控件列表已过期，请重新查看。");
+            binding.id = table->as_string();
+            binding.hold_generation = hold_gen;
+            binding.display = match->display;
+            binding.published = std::chrono::steady_clock::now();
+        }
+        s->describe_input_locked(*reply);
+    }
+    return make_val(*reply);
 }
 
 ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
@@ -1569,92 +1905,14 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
 
     if (op == "native_windows" || op == "native_controls") {
         const auto* wid = req.get("window_id");
-        if (op == "native_controls" &&
-            (!wid || !wid->is_int() || wid->as_int() < 1 || wid->as_int() > UINT32_MAX)) {
-            return make_err("请选择有效的窗口编号。");
+        std::optional<int64_t> wid_opt;
+        if (op == "native_controls") {
+            if (!wid || !wid->is_int() || wid->as_int() < 1 || wid->as_int() > UINT32_MAX) {
+                return make_err("请选择有效的窗口编号。");
+            }
+            wid_opt = wid->as_int();
         }
-        uint64_t frame_seq = 0;
-        int64_t hold_gen = 0;
-        int64_t stop_gen = 0;
-        std::string qid;
-        {
-            std::lock_guard<std::mutex> lock(s->state_mu);
-            if (s->privacy_blocked_locked()) {
-                return make_err("capture_held: " + s->privacy_reason_locked());
-            }
-            if (!s->capabilities.contains("native.accessibility"))
-                return make_err("当前客户端不支持原生控件查询。");
-            if (!s->ring.empty()) frame_seq = s->ring.back().seq;
-            if (op == "native_controls") s->last_native_table.clear();
-            hold_gen = s->hold_generation;
-            stop_gen = s->stop_generation;
-            ++s->query_counter;
-            qid = "q_" + std::to_string(s->query_counter);
-            s->pending[qid] = std::make_shared<PendingReply>();
-            s->pending[qid]->hold_generation = hold_gen;
-        }
-        ecu::json::Value q = ecu::json::Value::object();
-        q["query_id"] = qid;
-        q["kind"] = op;
-        if (frame_seq > 0) q["frame_seq"] = static_cast<int64_t>(frame_seq);
-        if (op == "native_controls") q["window_id"] = wid->as_int();
-        if (!s->send_envelope("ax.query", std::move(q))) {
-            std::lock_guard lock(s->state_mu);
-            s->pending.erase(qid);
-            return make_err("客户端已断开");
-        }
-        auto reply = s->wait_reply(qid, 5000);
-        {
-            std::lock_guard<std::mutex> lock(s->state_mu);
-            if (s->privacy_blocked_locked() || s->hold_generation != hold_gen) {
-                s->last_native_table.clear();
-                return make_err("capture_held: 隐私保护状态变化，请重新查看");
-            }
-            if (s->stop_generation != stop_gen) {
-                s->last_native_table.clear();
-                return make_err("已停止操作，原生窗口查询已作废");
-            }
-            if (!reply) return make_err("原生窗口查询超时");
-            if (const auto* ne = reply->get("native_error"); ne && ne->is_string()) {
-                return make_err(ne->as_string());
-            }
-            auto protected_field = [](const json::Value* elements) {
-                if (!elements || !elements->is_array()) return false;
-                for (const auto& item : elements->as_array()) {
-                    for (const auto field : {"role", "subrole"}) {
-                        const auto* role = item.get(field);
-                        if (role && role->as_string_or("") == "AXSecureTextField") return true;
-                    }
-                }
-                return false;
-            };
-            const auto* nt = reply->get("native_table");
-            if (protected_field(reply->get("elements")) || (nt && protected_field(nt->get("elements"))))
-                return make_err("控件列表含受保护的输入框，已停止返回。");
-            if (op == "native_controls") {
-                const auto* selected = reply->get("selected_window");
-                const auto* id = selected ? selected->get("id") : nullptr;
-                const auto* table = nt ? nt->get("table") : nullptr;
-                const auto* seq = nt ? nt->get("frame_seq") : nullptr;
-                if (!id || !id->is_int() || id->as_int() != wid->as_int() ||
-                    !table || !table->is_string() || table->as_string().empty() ||
-                    !seq || !seq->is_int() || seq->as_int() < 0 ||
-                    !nt->get("elements") || !nt->get("elements")->is_array()) {
-                    return make_err("stale_table: 所选窗口或控件列表已变更，请重新查看。");
-                }
-                const auto match = std::find_if(s->ring.rbegin(), s->ring.rend(), [&](const auto& frame) {
-                    return frame.seq == static_cast<uint64_t>(seq->as_int()) && frame.hold_generation == hold_gen;
-                });
-                if (match == s->ring.rend() || match->display != s->ring.back().display)
-                    return make_err("stale_table: 控件列表已过期，请重新查看。");
-                s->last_native_table = table->as_string();
-                s->last_native_hold_gen = hold_gen;
-                s->last_native_table_seq = match->seq;
-                s->last_native_display = match->display;
-            }
-            s->describe_input_locked(*reply);
-        }
-        return make_val(*reply);
+        return run_native_query(s, op, wid_opt, 5000);
     }
 
     if (op == "observe") {
@@ -1764,7 +2022,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             std::lock_guard<std::mutex> lock(s->state_mu);
             if (s->action_busy) return make_err("忙：上一条操作尚未完成");
             if (mode == "drive" && !s->drive_consent) {
-                return make_err("前台控制模式需先在 Ex C-use 内授权");
+                return make_err("前台控制模式需先在 Wingpin 内授权");
             }
             if (s->automatic_input) {
                 if (!continuous) return make_err("请在操作中指定 mode，或使用持续控制连接。");
@@ -1781,10 +2039,10 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                 return make_val(std::move(v));
             }
             if (mode != s->configured_mode && mode != "dry-run")
-                return make_err("当前为固定模式，请先在 Ex C-use 中选择「自动」。");
+                return make_err("当前为固定模式，请先在 Wingpin 中选择「自动」。");
             if (s->mode != mode) {
                 if (!s->reported_held.empty()) return make_err("请先在原模式松开按键或鼠标。");
-                s->last_native_table.clear();
+                s->invalidate_tables_locked();
                 if (!s->active_channel.empty()) {
                     s->active_channel.clear();
                     cleared_active = true;
@@ -1813,7 +2071,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         std::lock_guard lock(s->state_mu);
         if (requested_mode.empty()) requested_mode = s->default_input_locked(channel_id);
         if (!s->allows_input_locked(requested_mode))
-            return make_err("当前模式不允许此操作。请在 Ex C-use 中检查「自动」和前台控制授权。");
+            return make_err("当前模式不允许此操作。请在 Wingpin 中检查「自动」和前台控制授权。");
     }
     if (op == "act" || op == "step") {
         const auto* lines = req.get("lines");
@@ -1884,13 +2142,17 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             auto parsed0 = ecu::commands::parse_line(line_vec[0]);
             if (parsed0 && std::holds_alternative<ecu::commands::ParsedCommand>(*parsed0)) {
                 const auto& pc0 = std::get<ecu::commands::ParsedCommand>(*parsed0);
-                if (pc0.verb == "point_at" || pc0.verb == "point") {
-                    const auto* tv = pc0.args.get("text");
+                if (pc0.verb == "point") {
+                    const auto* tv = pc0.args.get("instruction");
                     const std::string inst = (tv && tv->is_string()) ? tv->as_string() : "";
                     if (!inst.empty()) {
                         std::string oerr;
-                        auto snap = observe_snapshot(s, false, oerr);
+                        PlannedFrame plan;
+                        auto snap = observe_snapshot(s, false, oerr, nullptr, std::chrono::steady_clock::time_point::max(),
+                                                     -1, std::nullopt, &plan);
                         if (!snap) return make_err(oerr.empty() ? "暂无共享画面" : oerr);
+                        if (expected_seq && *expected_seq != snap->seq)
+                            return make_err("stale_frame：画面已更新，请重新观察后再操作");
                         ecu::point::PointRequest preq;
                         preq.instruction = inst;
                         preq.mode = requested_mode;
@@ -1905,7 +2167,9 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                             [&](const std::string& p_line, std::string& p_reply) -> bool {
                                 std::string e_out;
                                 std::vector<std::string> one = {p_line};
-                                auto v = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, 0, 0, inst, client_label, channel_id, continuous, keep_open, false, e_out, nullptr, snap->hold_generation, requested_mode);
+                                auto v = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, 0, 0, inst, client_label,
+                                                        channel_id, continuous, keep_open, false, e_out, nullptr,
+                                                        snap->hold_generation, requested_mode, false, {}, false, false, {}, &plan);
                                 if (!e_out.empty()) { p_reply = e_out; return false; }
                                 if (const auto* res_arr = v.get("value"); res_arr && res_arr->is_array() && !res_arr->as_array().empty()) {
                                     p_reply = res_arr->as_array()[0].as_string_or("");
@@ -1936,7 +2200,9 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         const std::string inst = (iv && iv->is_string()) ? iv->as_string() : "";
         if (inst.empty()) return make_err("point 缺少 instruction 参数");
         std::string oerr;
-        auto snap = observe_snapshot(s, false, oerr);
+        PlannedFrame plan;
+        auto snap = observe_snapshot(s, false, oerr, nullptr, std::chrono::steady_clock::time_point::max(),
+                                     -1, std::nullopt, &plan);
         if (!snap) return make_err(oerr.empty() ? "暂无共享画面" : oerr);
         ecu::point::PointRequest preq;
         preq.instruction = inst;
@@ -1952,7 +2218,9 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             [&](const std::string& p_line, std::string& p_reply) -> bool {
                 std::string e_out;
                 std::vector<std::string> one = {p_line};
-                auto v = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, 0, 0, inst, "mcp", channel_id, continuous, keep_open, false, e_out, nullptr, snap->hold_generation, requested_mode);
+                auto v = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, 0, 0, inst, "mcp",
+                                        channel_id, continuous, keep_open, false, e_out, nullptr,
+                                        snap->hold_generation, requested_mode, false, {}, false, false, {}, &plan);
                 if (!e_out.empty()) { p_reply = e_out; return false; }
                 if (const auto* res_arr = v.get("value"); res_arr && res_arr->is_array() && !res_arr->as_array().empty()) {
                     p_reply = res_arr->as_array()[0].as_string_or("");
@@ -1984,7 +2252,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         if (req.contains("mode")) {
             std::lock_guard lock(s->state_mu);
             if (mode_ov.empty() || (mode_ov == "auto" ? !s->automatic_input : !s->allows_input_locked(mode_ov)))
-                return make_err("本次任务的输入模式未获允许，请检查 Ex C-use 的模式和授权。");
+                return make_err("本次任务的输入模式未获允许，请检查 Wingpin 的模式和授权。");
         }
         const int max_turns = (req.get("max_turns") && req.get("max_turns")->is_int())
                                   ? static_cast<int>(req.get("max_turns")->as_int())
@@ -1992,11 +2260,15 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         const int max_seconds = (req.get("max_seconds") && req.get("max_seconds")->is_int())
                                     ? static_cast<int>(req.get("max_seconds")->as_int())
                                     : 0;
+        const int max_refusals = (req.get("max_consecutive_refusals") && req.get("max_consecutive_refusals")->is_int())
+                                     ? static_cast<int>(std::clamp<int64_t>(req.get("max_consecutive_refusals")->as_int(),
+                                                                            0, ecu::planner::kMaxAllowedConsecutiveRefusals))
+                                     : 0;
         auto spec = ecu::planner::resolve_provider(prov.empty() ? cfg_.provider : prov);
         if (spec.is_external()) {
-            return make_err("当前为外部 MCP 模式，未选中内置规划模型；请在 Ex C-use 设置中选择内置模型或通过 MCP 参数传入 provider。");
+            return make_err("当前为外部 MCP 模式，未选中内置规划模型；请在 Wingpin 设置中选择内置模型或通过 MCP 参数传入 provider。");
         }
-        int64_t tid = start_task_on_session(s, text, prov, mode_ov, "user", max_turns, max_seconds);
+        int64_t tid = start_task_on_session(s, text, prov, mode_ov, "user", max_turns, max_seconds, max_refusals);
         ecu::json::Value out = ecu::json::Value::object();
         out["id"] = tid;
         out["task_id"] = std::to_string(tid);
@@ -2043,14 +2315,18 @@ void Hub::stop_active_tasks(const std::shared_ptr<Session>& s, const std::string
 
 std::optional<ecu::planner::FrameSnapshot> Hub::observe_snapshot(
     const std::shared_ptr<Session>& s, bool wait_for_frame, std::string& err_out,
-    const std::atomic_bool* cancelled, std::chrono::steady_clock::time_point deadline, double captured_after) {
+    const std::atomic_bool* cancelled, std::chrono::steady_clock::time_point deadline,
+    double captured_after, std::optional<uint64_t> after_seq, PlannedFrame* plan) {
     using namespace std::chrono;
     if (!s || !s->alive.load()) {
         err_out = "会话未连接";
         return std::nullopt;
     }
     std::unique_lock lock(s->state_mu);
-    auto stopped = [&] { return !s->alive.load() || (cancelled && cancelled->load()); };
+    const auto observed_stop = s->stop_generation;
+    auto stopped = [&] {
+        return !s->alive.load() || s->stop_generation != observed_stop || (cancelled && cancelled->load());
+    };
     auto fail = [&](const std::string& text) -> std::optional<ecu::planner::FrameSnapshot> {
         err_out = text;
         return std::nullopt;
@@ -2058,13 +2334,18 @@ std::optional<ecu::planner::FrameSnapshot> Hub::observe_snapshot(
     // A brief web focus check must not end a built-in task. Never block an
     // external pointer request on an old target. Stop and task deadlines win.
     const auto privacy_deadline = std::min(deadline, steady_clock::now() + seconds(30));
-    auto ready = [&] { return !s->ring.empty() && s->ring.back().captured_after(captured_after); };
+    auto ready = [&] {
+        if (s->ring.empty()) return false;
+        const auto& f = s->ring.back();
+        return f.width > 0 && f.height > 0 && !f.raw_jpeg.empty() &&
+               (!after_seq || f.seq > *after_seq) && f.captured_after(captured_after);
+    };
     if (wait_for_frame && !ready() && !s->privacy_blocked_locked()) {
         s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(1500)), [&] {
             return ready() || s->privacy_blocked_locked() || stopped();
         });
     }
-    if (!s->privacy_blocked_locked() && !s->ring.empty() &&
+    if (!wait_for_frame && !s->privacy_blocked_locked() && !s->ring.empty() &&
         (s->ring.back().width == 0 || s->ring.back().height == 0)) {
         s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(150)), [&] {
             return s->ring.empty() || (s->ring.back().width > 0 && s->ring.back().height > 0) ||
@@ -2080,24 +2361,22 @@ std::optional<ecu::planner::FrameSnapshot> Hub::observe_snapshot(
     if (steady_clock::now() >= deadline) return fail("任务已达到超时上限。");
     if (s->privacy_blocked_locked()) return fail("隐私保护已暂停共享。" + s->privacy_reason_locked());
     if (s->ring.empty()) return fail("暂无共享画面");
-    if (!ready()) return fail("没有收到操作后的新画面，已停止任务以避免重复操作。");
     const FrameEntry& newest = s->ring.back();
-    int w = newest.width;
-    int h = newest.height;
-    if (w == 0 || h == 0) {
-        for (auto it = s->ring.rbegin(); it != s->ring.rend(); ++it) {
-            if (it->width > 0 && it->height > 0) {
-                w = it->width;
-                h = it->height;
-                break;
-            }
-        }
+    if (newest.width <= 0 || newest.height <= 0 || newest.raw_jpeg.empty())
+        return fail("当前画面或该帧尺寸不完整，已停止以避免使用错误坐标。");
+    if (!ready()) return fail("没有收到操作后的新画面，已停止任务以避免重复操作。");
+    if (plan) {
+        plan->seq = newest.seq;
+        plan->geometry_generation = s->geometry_generation.load();
+        plan->stop_generation = observed_stop;
+        plan->jpeg = newest.raw_jpeg;
+        plan->deadline = deadline;
     }
     ecu::planner::FrameSnapshot snap;
     snap.seq = newest.seq;
     snap.hold_generation = newest.hold_generation;
-    snap.width = w;
-    snap.height = h;
+    snap.width = newest.width;
+    snap.height = newest.height;
     snap.jpeg_b64 = newest.jpeg_b64;
     snap.target_app = s->target_app;
     snap.last_input = s->last_input;
@@ -2112,7 +2391,8 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                                    const std::string& mode_override,
                                    const std::string& origin,
                                    int max_turns,
-                                   int max_seconds) {
+                                   int max_seconds,
+                                   int max_consecutive_refusals) {
     std::string eff_provider = provider_override.empty() ? cfg_.provider : provider_override;
     std::lock_guard transition(s->transition_mu);
     if (!s->alive.load()) return 0;
@@ -2128,6 +2408,8 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         s->cancel_audio_locked();
         s->task_cancel = token;
         tid = s->next_task_id++;
+        s->planner_task_id = tid;
+        s->planner_table = {};
         // Preserve active external MCP input/drive channel when running a parallel user API task.
         if (s->active_channel.empty()) s->reset_input_locked();
         mode_snap = mode_override.empty() ? (s->automatic_input ? "auto" : s->mode) : mode_override;
@@ -2147,7 +2429,7 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
     emit_task_updated(s, task_rec);
     if (reject_external) return tid;
 
-    launch([this, s, tid, text, eff_provider, mode_snap, max_turns, max_seconds, token]() {
+    launch([this, s, tid, text, eff_provider, mode_snap, max_turns, max_seconds, max_consecutive_refusals, token]() {
         ecu::planner::TaskRequest treq;
         treq.task_id = tid;
         treq.text = text;
@@ -2155,25 +2437,106 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         treq.mode = mode_snap;
         treq.max_turns = max_turns;
         treq.max_seconds = max_seconds;
-
         ecu::planner::PlannerHost host;
+        host.refusal_limit = [s, max_consecutive_refusals] {
+            std::lock_guard lock(s->state_mu);
+            // A task may request a stricter limit, never raise the owner's live limit.
+            return max_consecutive_refusals > 0
+                ? std::min(s->max_consecutive_refusals, max_consecutive_refusals)
+                : s->max_consecutive_refusals;
+        };
         const auto deadline = max_seconds > 0
             ? std::chrono::steady_clock::now() + std::chrono::seconds(max_seconds)
             : std::chrono::steady_clock::time_point::max();
         int64_t planned_generation = -1;
+        PlannedFrame plan;
+        std::optional<uint64_t> after_seq;
         double captured_after = -1;
-        host.observe = [this, s, token, deadline, &planned_generation, &captured_after](std::string& err_out) {
-            auto frame = observe_snapshot(s, true, err_out, token.get(), deadline, captured_after);
-            if (frame) planned_generation = frame->hold_generation;
+        auto ax_retry_after = std::chrono::steady_clock::time_point::min();
+        host.observe = [this, s, token, deadline, &planned_generation, &plan, &after_seq, &captured_after, &ax_retry_after,
+                        guide = mode_snap == "guide"](std::string& err_out) {
+            auto frame = observe_snapshot(s, true, err_out, token.get(), deadline, captured_after, after_seq, &plan);
+            if (!frame) return frame;
+            planned_generation = frame->hold_generation;
+            // Opportunistically attach compact native AX controls (#N) when available and no
+            // external MCP channel owns the session's table. Falls back silently to vision-only.
+            bool can_query_ax = false;
+            {
+                std::lock_guard<std::mutex> lock(s->state_mu);
+                frame->browser_address_guard = s->capture_mode == "app" &&
+                    s->capabilities.contains("browser.address-guard") && !s->native_busy_locked();
+                can_query_ax = !guide && !token->load() && s->capabilities.contains("native.accessibility") &&
+                               !s->native_busy_locked() && !s->privacy_blocked_locked() &&
+                               std::chrono::steady_clock::now() >= ax_retry_after;
+            }
+            if (can_query_ax) {
+                const auto ax_deadline = std::min(deadline, std::chrono::steady_clock::now() +
+                                                            std::chrono::milliseconds(360));
+                // Optional AX enrichment must not repeatedly stall every vision turn.
+                // Never reuse a previous control table, including after a timeout.
+                auto query = [&](const char* op, std::optional<int64_t> window, int budget_ms) {
+                    using namespace std::chrono;
+                    const auto remaining = duration_cast<milliseconds>(ax_deadline - steady_clock::now()).count();
+                    if (remaining <= 0) return make_err("任务已超时");
+                    auto response = run_native_query(s, op, window,
+                        static_cast<int>(std::min<int64_t>(budget_ms, remaining)), token.get());
+                    if (const auto* e = response.get("error"); e && e->as_string_or("") == "原生窗口查询超时")
+                        ax_retry_after = steady_clock::now() + seconds(4);
+                    return response;
+                };
+                auto win_res = query("native_windows", std::nullopt, 120);
+                if (const auto* wval = win_res.get("value"); wval && wval->is_object() && !token->load()) {
+                    if (auto picked = pick_planner_window(*wval, frame->target_app)) {
+                        auto ctl_res = query("native_controls", picked->first, 240);
+                        if (const auto* err = ctl_res.get("error");
+                            err && err->as_string_or("") == "window_accessibility_unavailable" &&
+                            frame->app_only && !frame->target_app.empty() && !token->load()) {
+                            if (auto parent = enclosing_native_window(*wval, picked->first))
+                                ctl_res = query("native_controls", *parent, 240);
+                        }
+                        if (const auto* cval = ctl_res.get("value"); cval && cval->is_object() && !token->load()) {
+                            if (const auto* nt = cval->get("native_table"); nt && nt->is_object()) {
+                                const std::string tid = nt->get("table") ? nt->get("table")->as_string_or("") : "";
+                                const std::string formatted = format_native_controls_for_planner(*nt, 60);
+                                if (!tid.empty() && !formatted.empty()) {
+                                    frame->native_table_id = tid;
+                                    frame->native_window_label = picked->second;
+                                    frame->native_controls_text = formatted;
+                                }
+                            }
+                        }
+                    }
+                }
+                std::lock_guard<std::mutex> lock(s->state_mu);
+                if (s->native_busy_locked() || s->planner_table.id != frame->native_table_id) {
+                    frame->native_table_id.clear();
+                    frame->native_window_label.clear();
+                    frame->native_controls_text.clear();
+                }
+                if (s->privacy_blocked_locked() || s->hold_generation != planned_generation) {
+                    err_out = "隐私保护已暂停共享。" + s->privacy_reason_locked();
+                    return std::optional<ecu::planner::FrameSnapshot>{};
+                }
+            }
             return frame;
         };
         host.frame_current = [s, &planned_generation] {
             std::lock_guard lock(s->state_mu);
             return !s->privacy_blocked_locked() && s->hold_generation == planned_generation;
         };
-        host.execute_line = [this, s, token, &planned_generation, &captured_after, automatic = mode_snap == "auto"]
-            (const std::string& line, const std::string& route) -> planner::ActionReply {
+        host.execute_line = [this, s, token, &planned_generation, &plan, &after_seq, &captured_after, automatic = mode_snap == "auto", guide = mode_snap == "guide"]
+            (const std::string& line, const std::string& route, const std::string& expected_table,
+             const planner::BrowserGuard* browser_guard) -> planner::ActionReply {
             using State = planner::ActionReply::State;
+            auto parsed = ecu::commands::parse_line(line);
+            const bool needs_table = parsed && std::holds_alternative<ecu::commands::ParsedCommand>(*parsed) &&
+                                     std::get<ecu::commands::ParsedCommand>(*parsed).is_element_ref();
+            // Guide points use the separate, same-frame ax.elements table in dispatch_lines.
+            const bool guide_point = guide && needs_table &&
+                std::get<ecu::commands::ParsedCommand>(*parsed).verb == "el_point";
+            if (needs_table && expected_table.empty() && !guide_point) {
+                return {State::refused, "确认没有发送，当前画面未提供可用原生控件表，请改用像素坐标操作。"};
+            }
             bool k_open = false;
             std::string e_out;
             std::vector<std::string> one = {line};
@@ -2181,9 +2544,29 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
             // A timed hold/release sequence must not stall in the middle.
             const bool feedback = !line.starts_with("hold ") && !line.starts_with("release ") &&
                                   !line.starts_with("wait ") && route != "dry-run" && route != "guide";
-            auto res = dispatch_lines(s, one, std::nullopt, "", nullptr, 60, feedback ? 140 : 0, 0, line, "builtin",
-                                      "", false, k_open, true, e_out, token.get(), planned_generation, route);
-            if (!e_out.empty()) return {State::interrupted, e_out};
+            std::optional<planner::BrowserGuard> fenced_guard;
+            if (browser_guard) {
+                if (!after_seq) return {State::refused, "地址栏操作缺少上一条回执，已拦截。"};
+                fenced_guard = *browser_guard;
+                fenced_guard->after_seq = *after_seq;
+                fenced_guard->captured_after = captured_after;
+                browser_guard = &*fenced_guard;
+            }
+            auto res = dispatch_lines(s, one, std::nullopt, needs_table ? expected_table : "", nullptr, 60,
+                                      feedback ? 140 : 0, 0, browser_guard
+                                          ? (browser_guard->kind == planner::BrowserGuard::Kind::fill ? "填写网址" : "按下回车")
+                                          : line, "builtin",
+                                      "", false, k_open, true, e_out, token.get(), planned_generation, route,
+                                      false, {}, false, false, {}, &plan, browser_guard);
+            if (!e_out.empty()) {
+                if (e_out.starts_with("stale_frame:")) {
+                    return {State::refused, "确认没有发送，画面映射已变化，请核对最新画面后继续。"};
+                }
+                if (e_out.starts_with("stale_table")) {
+                    return {State::refused, "确认没有发送，原生控件列表已失效：" + e_out + "。已重新附最新画面和控件表，请核对编号后继续。"};
+                }
+                return {State::interrupted, e_out};
+            }
             const auto* value = res.get("value");
             const auto* arr = value ? value->get("results") : nullptr;
             if (!arr || !arr->is_array() || arr->as_array().empty())
@@ -2197,20 +2580,36 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                 const std::string reason = value->get("refusal_reason")
                     ? value->get("refusal_reason")->as_string_or(reply)
                     : reply;
-                std::cerr << "ecu-hub builtin action refused safely: " << reason << "\n" << std::flush;
+                std::cerr << "ecu-hub builtin action refused safely\n" << std::flush;
+                if (browser_guard && reason.starts_with("stale_target")) {
+                    return {State::refused, "未能确认地址栏、网址或窗口，已拦截当前操作。"};
+                }
                 if (reason.starts_with("stale_target")) {
-                    return {State::refused, "确认没有发送（页面或窗口在思考期间已变化：" + reason + "）。已附最新画面，请核对当前位置后继续。"};
+                    if (reason.find("no visible target window at this point") != std::string::npos) {
+                        bool app_only = false;
+                        {
+                            std::lock_guard<std::mutex> lock(s->state_mu);
+                            app_only = s->capture_mode == "app" || !s->target_app.empty();
+                        }
+                        if (automatic && !app_only) {
+                            return {State::refused, "确认没有发送，该坐标不在目标应用的可见窗口内：" + reason + "。已附最新画面，请瞄准目标窗口内部重试，或目标在窗口外时改用 drive 前台。"};
+                        }
+                        return {State::refused, "确认没有发送，该坐标不在目标应用的可见窗口内：" + reason + "。已附最新画面，请核对目标窗口位置并瞄准窗口内坐标重试。"};
+                    }
+                    return {State::refused, "确认没有发送，页面或窗口在思考期间已变化：" + reason + "。已附最新画面，请核对当前位置后继续。"};
                 }
                 if (reason.starts_with("no_target_app") || reason.starts_with("off_target_") ||
                     reason.starts_with("window coordinates unavailable")) {
-                    return {State::refused, "确认没有发送（未能命中目标应用或可见窗口：" + reason + "）。请确认应用窗口已打开，必要时先 open 应用或改用 drive 前台。"};
+                    return {State::refused, "确认没有发送，未能命中目标应用或可见窗口：" + reason + "。请确认应用窗口已打开，必要时先 open 应用或改用 drive 前台。"};
                 }
-                return {State::refused, "确认没有发送（" + reason + "）。请根据最新画面调整操作。"};
+                return {State::refused, "确认没有发送：" + reason + "。请根据最新画面调整操作。"};
             }
             if (!value->get("executed") || !value->get("executed")->as_bool()) {
-                std::cerr << "ecu-hub builtin action interrupted: " << reply << "\n" << std::flush;
+                std::cerr << "ecu-hub builtin action interrupted\n" << std::flush;
                 return {State::interrupted, reply};
             }
+            if (const auto* seq = value->get("feedback_after_seq"); seq && seq->is_int())
+                after_seq = static_cast<uint64_t>(seq->as_int());
             if (const auto* after = value->get("feedback_after"); after && after->is_number())
                 captured_after = std::max(captured_after, after->as_double());
             std::optional<bool> changed;
@@ -2255,10 +2654,16 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         if (result.status == "stopped") final_state = "stopped";
         else if (result.status == "error" || result.status == "timeout" || result.status == "max_turns") final_state = "failed";
 
+        bool reset_label = false;
         std::optional<ecu::json::Value> final_task;
         {
             std::lock_guard<std::mutex> lock(s->state_mu);
-            s->reset_input_locked();
+            if (s->task_cancel == token) {
+                s->planner_table = {};
+                s->planner_task_id = 0;
+                reset_label = s->active_channel.empty();
+                if (reset_label) s->reset_input_locked();
+            }
             for (auto& t : s->tasks) {
                 if (t.get("id") && t.get("id")->is_int() && t.get("id")->as_int() == tid) {
                     if (t.get("state") && t.get("state")->as_string_or("") == "active") {
@@ -2278,7 +2683,7 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         }
         if (final_task) emit_task_updated(s, *final_task);
 
-        if (s->alive.load()) {
+        if (reset_label && s->alive.load()) {
             ecu::json::Value lbl = ecu::json::Value::object();
             lbl["label"] = (final_state == "stopped") ? "Paused" : "Listening";
             lbl["control_active"] = false;
@@ -2311,7 +2716,9 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                                      const std::string& video_epoch,
                                      bool wait_for_change,
                                      bool roi,
-                                     const std::string& feedback_mode) {
+                                     const std::string& feedback_mode,
+                                     const PlannedFrame* plan,
+                                     const planner::BrowserGuard* browser_guard) {
     error_out.clear();
     auto fail = [&](const std::string& msg) -> ecu::json::Value {
         error_out = msg;
@@ -2324,10 +2731,37 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         return fail("一次使用一个控件编号，请重新查看后执行下一步。");
     }
 
+    using Clock = std::chrono::steady_clock;
+    using Millis = std::chrono::milliseconds;
+    const auto task_deadline = plan ? plan->deadline : Clock::time_point::max();
+    auto capped_ms = [&](int limit) {
+        const auto now = Clock::now();
+        const auto end = std::min(task_deadline, now + Millis(limit));
+        return std::max(0, static_cast<int>(std::chrono::ceil<Millis>(end - now).count()));
+    };
+    // Releasing held inputs must remain possible even after a geometry change.
+    const bool bind_plan = plan && !line_arr.front().starts_with("release ") &&
+                           !line_arr.front().starts_with("wait ");
+    auto before_write = [&] {
+        // This final check also runs inside the WebSocket write lock. Return
+        // stale_frame ONLY when no command bytes could have been sent.
+        if (Clock::now() >= task_deadline) {
+            error_out = "任务已达到超时上限。";
+        } else if (bind_plan && (s->geometry_pending.load() ||
+                                s->geometry_generation.load() != plan->geometry_generation)) {
+            error_out = "stale_frame: 共享画面的尺寸、位置或缩放已变化，请重新观察。";
+        } else {
+            return true;
+        }
+        return false;
+    };
     const std::string lane_owner = (client_label == "builtin")
         ? "builtin"
         : (channel_id.empty() ? "mcp" : channel_id);
     uint64_t frame_seq = 0;
+    uint64_t wire_seq = 0;
+    std::string before_display;
+    std::string task_turn;
     uint64_t before_ax_version = 0;
     int64_t hold_gen = 0, stop_gen = 0;
     std::string before_jpeg;
@@ -2338,34 +2772,67 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         if (s->privacy_blocked_locked()) return fail("隐私保护已暂停共享。" + s->privacy_reason_locked());
         if (planned_generation && *planned_generation != s->hold_generation)
             return fail("stale_frame：隐私保护状态已变化，请重新查看画面。");
-        if (s->action_busy) {
-            // Same track concurrent calls still reject immediately; different tracks
-            // (built-in API vs external MCP) politely arbitrate on the input lane.
-            if (s->input_owner == lane_owner) return fail("busy: another input is running");
-            const auto lane_wait = std::chrono::milliseconds(lane_owner == "builtin" ? 8000 : 1500);
-            s->state_cv.wait_for(lock, lane_wait, [&] {
-                return !s->action_busy || !s->alive.load() || (cancelled && cancelled->load()) ||
-                       s->privacy_blocked_locked() || (planned_generation && *planned_generation != s->hold_generation);
-            });
-            if (s->privacy_blocked_locked()) return fail("隐私保护已暂停共享。" + s->privacy_reason_locked());
-            if (planned_generation && *planned_generation != s->hold_generation)
-                return fail("stale_frame：隐私保护状态已变化，请重新查看画面。");
-            if (!s->alive.load() || (cancelled && cancelled->load())) return fail("操作已取消。");
-            if (s->action_busy) return fail("busy: another input is running");
-        }
+        // Snapshot cancellation before waiting for either the frame mapping or
+        // input lane. A queued operation may never inherit a newer grant.
         hold_gen = s->hold_generation;
         stop_gen = s->stop_generation;
-        if (!s->alive.load() || (cancelled && cancelled->load())) return fail("操作已取消。");
+        if (plan && plan->stop_generation != stop_gen) return fail("指令已停止，旧规划已失效。");
+        auto revoked = [&] {
+            return !s->alive.load() || (cancelled && cancelled->load()) || s->stop_generation != stop_gen ||
+                   s->privacy_blocked_locked() || s->hold_generation != hold_gen;
+        };
+        // Binary may precede its metadata. Wait before claiming the input lane
+        // and recheck lane ownership after the lock is reacquired.
+        if (bind_plan && s->geometry_pending.load()) {
+            s->state_cv.wait_until(lock, std::min(task_deadline, Clock::now() + Millis(100)), [&] {
+                return !s->geometry_pending.load() || revoked();
+            });
+        }
+        if (s->action_busy && !revoked()) {
+            // Different tracks arbitrate on the input lane. Reject same-track
+            // overlap immediately, as before.
+            if (s->input_owner == lane_owner) return fail("busy: another input is running");
+            const auto lane_wait = Millis(lane_owner == "builtin" ? 8000 : 1500);
+            s->state_cv.wait_until(lock, std::min(task_deadline, Clock::now() + lane_wait), [&] {
+                return !s->action_busy || revoked();
+            });
+        }
+        if (revoked()) return fail("操作已停止或隐私状态已变化。");
+        if (!before_write()) return make_err(error_out);
+        if (s->action_busy) return fail("busy: another input is running");
         mode_snapshot = requested_mode.empty() ? s->default_input_locked(channel_id) : requested_mode;
         automatic_snapshot = s->automatic_input;
         if (!s->allows_input_locked(mode_snapshot)) return fail("当前模式或授权不允许此操作。");
         if (s->automatic_input && !s->reported_held.empty() && mode_snapshot != s->last_input)
             return fail("请先在原模式松开按键或鼠标。");
-        std::string before_display;
         if (!s->ring.empty()) {
             frame_seq = s->ring.back().seq;
             before_jpeg = s->ring.back().raw_jpeg;
             before_display = s->ring.back().display;
+        }
+        wire_seq = frame_seq;
+        if (bind_plan) {
+            if (s->ring.empty() || plan->seq > frame_seq)
+                return fail("stale_frame: 规划画面已失效，请重新观察。");
+            // Keep the observed seq so the client can reject moved targets.
+            // An evicted frame can only be substituted by a byte-identical
+            // heartbeat after an uninterrupted run of the same mapping.
+            if (browser_guard) {
+                // A verified browser continuation has its own post-action
+                // observation and a live AX guard. Never relabel coordinates.
+                if (frame_seq <= browser_guard->after_seq ||
+                    !s->ring.back().captured_after(browser_guard->captured_after) || s->capture_mode != "app" ||
+                    !s->capabilities.contains("browser.address-guard") || s->native_busy_locked())
+                    return fail("stale_frame: 地址栏操作需要重新观察。");
+            } else if (plan->seq >= s->ring.front().seq || plan->jpeg != before_jpeg) {
+                wire_seq = plan->seq;
+            }
+        }
+        // Video has its own cancellation token and epoch. Do not treat it
+        // as a built-in planner task or let an MCP client forge task ownership.
+        if (cancelled && video_epoch.empty()) {
+            if (cancelled != s->task_cancel.get() || s->planner_task_id <= 0) return fail("任务已失效。");
+            task_turn = "task:" + std::to_string(s->planner_task_id);
         }
         before_ax_version = s->ax_version;
         if (expected_seq) {
@@ -2377,8 +2844,9 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             }
         }
         if (!expected_table.empty()) {
-            if (s->last_native_table.empty() || s->last_native_table != expected_table ||
-                s->last_native_hold_gen != hold_gen || s->last_native_display != before_display) {
+            const auto& binding = task_turn.empty() ? s->external_table : s->planner_table;
+            if (binding.id != expected_table || binding.hold_generation != hold_gen ||
+                binding.display != before_display || (!task_turn.empty() && s->native_busy_locked())) {
                 return fail("stale_table: 控件列表已失效，请重新查看。");
             }
         }
@@ -2396,7 +2864,12 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
     } busy_guard{s};
     auto can_send = [&] {
         std::lock_guard lock(s->state_mu);
-        return s->alive.load() && !(cancelled && cancelled->load()) && s->allows_input_locked(mode_snapshot) &&
+        const auto& binding = task_turn.empty() ? s->external_table : s->planner_table;
+        const bool valid_table = expected_table.empty() ||
+            (binding.id == expected_table && binding.hold_generation == hold_gen &&
+             binding.display == before_display && !s->ring.empty() && s->ring.back().display == before_display &&
+             (task_turn.empty() || !s->native_busy_locked()));
+        return (!browser_guard || !s->native_busy_locked()) && valid_table && s->alive.load() && !(cancelled && cancelled->load()) && s->allows_input_locked(mode_snapshot) &&
                (!s->automatic_input || s->reported_held.empty() || s->last_input == mode_snapshot) &&
                s->stop_generation == stop_gen && s->hold_generation == hold_gen && !s->privacy_blocked_locked();
     };
@@ -2521,13 +2994,21 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             cobj["cmd_id"] = cid;
             cobj["line"] = line;
             cobj["mode"] = mode_snapshot;
-            cobj["seq"] = static_cast<int64_t>(frame_seq);
-            cobj["frame_seq"] = static_cast<int64_t>(frame_seq);
+            cobj["seq"] = static_cast<int64_t>(wire_seq);
+            cobj["frame_seq"] = static_cast<int64_t>(wire_seq);
+            if (browser_guard) {
+                // Only a verified planner turn can add a precondition. Neither
+                // an MCP line nor a spoofed client_label creates these fields.
+                if (task_turn.empty() || !video_epoch.empty() || mode_snapshot != "background" ||
+                    expanded_lines.size() != 1) return fail("浏览器操作条件已变化，已暂停。");
+                cobj["browser_guard"] = browser_guard->kind == planner::BrowserGuard::Kind::fill ? "fill" : "submit";
+                cobj["browser_url"] = browser_guard->url;
+            }
             if (pcmd.is_element_ref()) {
                 auto table = expected_table;
-                if (table.empty() && mode_snapshot == "guide" && pcmd.verb == "el_point" && cancelled) {
+                if (table.empty() && mode_snapshot == "guide" && pcmd.verb == "el_point" && !task_turn.empty()) {
                     std::lock_guard lock(s->state_mu);
-                    if (s->guide_frame_seq == frame_seq && s->hold_generation == hold_gen &&
+                    if (s->guide_frame_seq == wire_seq && s->hold_generation == hold_gen &&
                         s->stop_generation == stop_gen) table = s->guide_table;
                 }
                 if (table.empty()) return fail("stale_table: 控件列表已失效，请重新查看。");
@@ -2550,7 +3031,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 ecu::json::Value act_info = ecu::json::Value::object();
                 if (!intent.empty()) act_info["intent"] = intent;
                 if (!client_label.empty()) act_info["client"] = client_label;
-                act_info["action"] = line;
+                act_info["action"] = browser_guard ? intent : line;
                 act_info["index"] = static_cast<int64_t>(i + 1);
                 act_info["total"] = static_cast<int64_t>(expanded_lines.size());
                 cobj["activity"] = std::move(act_info);
@@ -2578,6 +3059,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         ecu::json::Value results = ecu::json::Value::array();
         bool any_ok = false;
         double feedback_after = -1;
+        uint64_t receipt_seq = 0;
         auto record_success = [&](const PreparedCmd& p, const json::Value& result) {
             any_ok = true;
             if (want_feedback) {
@@ -2595,6 +3077,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         auto is_safe_refusal = [](std::string_view err, std::string_view via) {
             if (via != "none") return false;
             return err.starts_with("stale_target") ||
+                   err.starts_with("stale_table") ||
                    err.starts_with("no_target_app") ||
                    err.starts_with("element_disabled") ||
                    err.starts_with("off_target_window") ||
@@ -2659,22 +3142,24 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             const double t_send = steady_now_s();
             ecu::json::Value wdata = ecu::json::Value::object();
             wdata["control_active"] = continuous;
+            if (!task_turn.empty()) wdata["turn"] = task_turn;
             wdata["cmds"] = std::move(cmds);
-            wdata["frame_seq"] = static_cast<int64_t>(frame_seq);
-            if (!s->send_envelope("computer.commands", std::move(wdata))) {
+            wdata["frame_seq"] = static_cast<int64_t>(wire_seq);
+            if (!s->send_envelope("computer.commands", std::move(wdata), before_write)) {
                 std::lock_guard<std::mutex> lock(s->state_mu);
                 for (const auto& p : prepared) s->pending.erase(p.cid);
                 if (continuous && s->active_channel == channel_id) {
                     s->active_channel.clear();
                     keep_open = false;
                 }
+                if (!error_out.empty()) return make_err(error_out);
                 return fail("客户端已断开");
             }
             transition.unlock();
             for (size_t i = 0; i < prepared.size(); ++i) {
                 const auto& p = prepared[i];
                 double received_at = 0;
-                auto r = s->wait_reply(p.cid, 10000, &received_at);
+                auto r = s->wait_reply(p.cid, capped_ms(10000), &received_at, &receipt_seq);
                 if (!r) {
                     saw_failure = true;
                     all_safe_refusal = false;
@@ -2705,7 +3190,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 sstart["control_active"] = continuous;
                 sstart["cmd_id"] = p.cid;
                 if (automatic_snapshot) sstart["mode"] = mode_snapshot;
-                sstart["frame_seq"] = static_cast<int64_t>(frame_seq);
+                sstart["frame_seq"] = static_cast<int64_t>(wire_seq);
                 if (const auto* act = p.wire.get("activity")) sstart["activity"] = *act;
                 s->send_envelope("computer.safety.started", std::move(sstart));
 
@@ -2741,7 +3226,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                             mode_snapshot == "dry-run" ? "模拟" : "后台";
                         creq["summary"] = route + " · " + p.line + "（" + p.verdict.reason + "）";
                     }
-                    creq["countdown_s"] = 60.0;
+                    creq["countdown_s"] = capped_ms(60000) / 1000.0;
                     if (!s->send_envelope("confirm.request", std::move(creq))) {
                         std::lock_guard<std::mutex> lock(s->state_mu);
                         s->pending.erase(conf_id);
@@ -2751,7 +3236,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                         continue;
                     }
                     transition.unlock();
-                    auto creply = s->wait_reply(conf_id, 60000);
+                    auto creply = s->wait_reply(conf_id, capped_ms(60000));
                     transition.lock();
                     if (!can_send()) return fail("操作已停止或隐私状态已变化。");
                     ecu::json::Value rlbl = ecu::json::Value::object();
@@ -2773,6 +3258,16 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                         continue;
                     }
                 }
+                // A user can approve after the planned mapping or deadline expired.
+                if (!before_write()) {
+                    ecu::json::Value blocked = ecu::json::Value::object();
+                    blocked["cmd_id"] = p.cid;
+                    blocked["outcome"] = "block";
+                    blocked["risk"] = p.verdict.risk;
+                    blocked["reason"] = error_out;
+                    s->send_envelope("computer.safety.finished", std::move(blocked));
+                    return make_err(error_out);
+                }
                 ecu::json::Value sfin = ecu::json::Value::object();
                 sfin["cmd_id"] = p.cid;
                 sfin["outcome"] = "allow";
@@ -2790,11 +3285,25 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 cmds.as_array().push_back(p.wire);
                 ecu::json::Value wdata = ecu::json::Value::object();
                 wdata["control_active"] = continuous;
+                if (!task_turn.empty()) wdata["turn"] = task_turn;
                 wdata["cmds"] = std::move(cmds);
-                wdata["frame_seq"] = static_cast<int64_t>(frame_seq);
-                if (!s->send_envelope("computer.commands", std::move(wdata))) {
-                    std::lock_guard<std::mutex> lock(s->state_mu);
-                    s->pending.erase(p.cid);
+                wdata["frame_seq"] = static_cast<int64_t>(wire_seq);
+                if (!s->send_envelope("computer.commands", std::move(wdata), before_write)) {
+                    {
+                        std::lock_guard lock(s->state_mu);
+                        s->pending.erase(p.cid);
+                    }
+                    if (!error_out.empty()) {
+                        // Allow was already displayed, but the final socket gate
+                        // rejected this command before any bytes were written.
+                        // Withdraw this preview without stopping adjacent work.
+                        auto withdrawn = ecu::json::Value::object();
+                        withdrawn["cmd_id"] = p.cid;
+                        withdrawn["withdrawn"] = true;
+                        withdrawn["reason"] = error_out;
+                        s->send_envelope("computer.safety.finished", std::move(withdrawn));
+                        return make_err(error_out);
+                    }
                     saw_failure = true;
                     all_safe_refusal = false;
                     results.as_array().push_back(p.line + " (客户端已断开)");
@@ -2802,7 +3311,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 }
                 transition.unlock();
                 double received_at = 0;
-                auto r = s->wait_reply(p.cid, 10000, &received_at);
+                auto r = s->wait_reply(p.cid, capped_ms(10000), &received_at, &receipt_seq);
                 if (!r) {
                     saw_failure = true;
                     all_safe_refusal = false;
@@ -2834,13 +3343,17 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
         }
         bool fresh = false;
         if (after_ms > 0 && any_ok) {
+            // A missing client-clock fence must not allow the next model turn
+            // to reuse the old picture or a transient frame sent before the ACK.
+            const auto after_seq = plan && feedback_after < 0 ? std::max(frame_seq, receipt_seq) : frame_seq;
+            if (plan) out["feedback_after_seq"] = static_cast<int64_t>(after_seq);
             if (feedback_after >= 0 && client_label == "builtin") out["feedback_after"] = feedback_after;
             // A later sequence alone may show a transient mouse-down, or a
             // picture already being encoded when the action was dispatched.
             auto eligible = [&](const FrameEntry& f) {
-                return f.seq > frame_seq && f.hold_generation == hold_gen && f.captured_after(feedback_after);
+                return f.seq > after_seq && f.hold_generation == hold_gen && f.captured_after(feedback_after);
             };
-            const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(after_ms);
+            const auto deadline = std::min(task_deadline, Clock::now() + Millis(after_ms));
             auto invalidated = [&] {
                 return s->privacy_blocked_locked() || s->hold_generation != hold_gen ||
                        s->stop_generation != stop_gen || !s->alive.load() || (cancelled && cancelled->load());

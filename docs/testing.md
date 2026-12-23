@@ -1,6 +1,6 @@
 # 构建与验证
 
-1.3.19 的本机服务只有 C++20 实现。应用运行、模型规划、MCP 接入、语音识别、应用备注和更新检查都由原生程序完成。Python 只用于构建依赖、制作镜像和运行开发测试。普通用户无需安装 Python。
+Wingpin 的本机服务使用 C++20。应用运行、模型规划、MCP 接入、语音识别、应用备注和更新检查都由原生程序完成。Python 只用于构建依赖、制作镜像和运行开发测试。普通用户无需安装 Python。
 
 ## 原生构建
 
@@ -8,7 +8,7 @@
 
 ```sh
 ./app/scripts/build-native.sh
-APP="$PWD/dist/Ex C-use.app"
+APP="$PWD/dist/Wingpin.app"
 BIN="$APP/Contents/MacOS"
 codesign --verify --deep --strict "$APP"
 "$BIN/ecu-connect" --rehearse
@@ -28,7 +28,7 @@ swift build --package-path app -c release --product ArchiveApp
 
 ## 启用 WebRTC
 
-公开下载的构建 23 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
+公开下载的 1.3.21 构建 25 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
 
 ```sh
 (
@@ -43,14 +43,16 @@ swift build --package-path app -c release --product ArchiveApp
 )
 ```
 
-输出为 `dist/webrtc/Ex C-use.app`。构建脚本分别编译 `ArchiveApp` 和 `ecu-client`，将框架嵌入应用，最后校验签名与启动参数。复用已校验的框架时，可只执行最后一条构建命令并指定新的输出目录。不要将本地依赖与签名材料提交到仓库。
+输出为 `dist/webrtc/Wingpin.app`。构建脚本分别编译 `ArchiveApp` 和 `ecu-client`，将框架嵌入应用，最后校验签名与启动参数。复用已校验的框架时，可只执行最后一条构建命令并指定新的输出目录。不要将本地依赖与签名材料提交到仓库。
 
 ## 隔离的应用自测
 
+先在同一个终端中将 `APP` 和 `BIN` 设为本次输出路径。`--self-test` 必须带输出目录。开发自测使用临时目录和隔离的钥匙串服务名。
+
 ```sh
 TEST_HOME="$(mktemp -d /tmp/ecu-test.XXXXXXXX)"
-"$BIN/Ex C-use" --verify-install "$TEST_HOME"
-HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" "$BIN/Ex C-use" --self-test "$TEST_HOME/result"
+"$BIN/Wingpin" --verify-install "$TEST_HOME"
+HOME="$TEST_HOME" CFFIXED_USER_HOME="$TEST_HOME" EX_C_USE_KEYCHAIN_SERVICE=local.ex-c-use.selftest "$BIN/Wingpin" --self-test "$TEST_HOME/result"
 cat "$TEST_HOME/result/result.json"
 ```
 
@@ -58,12 +60,12 @@ cat "$TEST_HOME/result/result.json"
 
 ## 原生服务集成测试
 
-使用 Python 3.13 开发环境安装 WebSocket 客户端。下面的测试不需要模型密钥或桌面访问权限，不调用已安装的 ECU。省略 `--hub` 时测试本仓库的 `cpp/build/ecu-hub` 和相邻的原生程序。
+使用 Python 3.13 开发环境安装 WebSocket 客户端。下面的测试不需要模型密钥或桌面访问权限，不调用已安装的 Wingpin。省略 `--hub` 时测试本仓库的 `cpp/build/ecu-hub` 和相邻的原生程序。
 
 ```sh
 source .venv/bin/activate
 python -m pip install --require-hashes --only-binary=:all: -r app/scripts/requirements-tests.txt
-for script in test-native-session test-archive-mcp test-archive-native; do
+for script in test-native-session test-archive-mcp test-archive-native test-planner-integration test-planner-frames; do
   python -I -B "app/scripts/$script.py" --hub "$BIN/ecu-hub" || exit 1
 done
 python -I -B benchmarks/check.py
@@ -73,6 +75,9 @@ python -I -B benchmarks/check.py
 - `test-archive-mcp.py` 用常驻 Antigravity MCP 进程验证服务重启后重新发现地址，检查确认、取消、长任务轮数上限、连续操作、画面反馈和引导限制。它仅使用合成数据。
 - `test-archive-native.py` 验证原生窗口、控件编号、作用范围、密码控件拦截、隐私代次和在途 AX 查询期间停止。测试端模拟 Swift 事件，网关和后台服务均运行真实的 C++ 程序。
 - `test_ecu_planner` 通过回环服务验证多个模型的流式响应，同时测试备注、更新和实时协作。构建脚本会执行它。
+
+- `test-planner-integration.py` 通过本机回放固定的模型回复，核对主控权限、连续拒绝上限热更新、回执不明立即暂停、原生控件绑定、密码框整表拦截、MCP 并发、浏览器网址提交和只填不发。脚本不会请求在线模型，也不代表真实网站成功率。
+- `test-planner-frames.py` 使用合成帧核对帧序号、窗口变化、动作后取图、确认超时与停止后撤权。
 
 ## 可选的桌面测试与基准
 

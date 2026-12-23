@@ -128,7 +128,7 @@ public enum WireLimits {
     public static let typeChars = CommandParser.maxTypeChars
 }
 
-/// The answer Ex C-use gave in words, made ready to copy or insert.
+/// The answer Wingpin gave in words, made ready to copy or insert.
 public enum AnswerText {
     /// What Insert types: one line, so typing never presses Return (which
     /// sends in chat apps), whitespace collapsed, and Unicode control and

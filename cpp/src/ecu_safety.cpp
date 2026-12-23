@@ -222,7 +222,8 @@ Verdict SafetyGate::evaluate(const ecu::commands::ParsedCommand& cmd,
     Verdict v{"allow", "", 0.0, "cpp_gate"};
     if (cmd.verb == "press") {
         if (has_all(active, {"cmd", "backspace"}) || has_all(active, {"cmd", "delete"}) ||
-            has_all(active, {"shift", "delete"})) {
+            has_all(active, {"shift", "delete"}) || has_all(active, {"cmd", "forwarddelete"}) ||
+            has_all(active, {"shift", "forwarddelete"})) {
             v = Verdict{"confirm", "删除快捷键", 0.8, "cpp_gate"};
         } else if (has_all(active, {"cmd", "return"}) || has_all(active, {"cmd", "enter"})) {
             v = Verdict{"confirm", "发送/提交快捷键", 0.8, "cpp_gate"};
@@ -291,7 +292,13 @@ void SafetyGate::record_executed(const ecu::commands::ParsedCommand& cmd,
     } else if (cmd.verb == "press") {
         auto k = combo_keys(cmd);
         if (k.contains("backspace") || k.contains("delete")) {
-            if (!typed_line_.empty() && !typed_overflow_) typed_line_.pop_back();
+            if (!typed_line_.empty() && !typed_overflow_) {
+                // Undo a whole UTF-8 scalar. Leaving a truncated trailing
+                // byte would corrupt the accumulated line passed to the gate.
+                size_t start = typed_line_.size() - 1;
+                while (start > 0 && (static_cast<unsigned char>(typed_line_[start]) & 0xc0u) == 0x80u) --start;
+                typed_line_.erase(start);
+            }
         }
     }
 }

@@ -381,7 +381,7 @@ def automatic_planner_cases(binary):
             self.wfile.write(chunks[0])
             self.wfile.flush()
             if wait_for_first:
-                assert first_action_received.wait(3), "模型尚未发送剩余内容，ECU 应先执行完整指令"
+                assert first_action_received.wait(3), "模型尚未发送剩余内容，WPin 应先执行完整指令"
             self.wfile.write(b"".join(chunks[1:]))
 
     prompts = []
@@ -727,7 +727,7 @@ def mcp_presence(binary):
         env = dict(HOME=tmp, PATH="/usr/bin:/bin")
         shutil.copytree(ROOT / "app/Resources/Skills/ex-c-use", root / ".codex/skills/ex-c-use")
         config = root / ".codex/config.toml"
-        fixture = ('[mcp_servers.ex_c_use]\ncommand = "/Applications/Ex C-use.app/Contents/MacOS/ecu-mcp"\n'
+        fixture = ('[mcp_servers.ex_c_use]\ncommand = "/Applications/Wingpin.app/Contents/MacOS/ecu-mcp"\n'
                    'args = ["--client", "codex"]\nstartup_timeout_sec = 25\n')
         config.write_text(fixture)
 
@@ -751,7 +751,7 @@ def mcp_presence(binary):
             marker = root / f".ex-c-use/clients/codex.{proc.pid}.ready"
             try:
                 assert not marker.exists()
-                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.20-cpp20"}
+                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.21-cpp20"}
                 tools = call(2, "tools/list")["tools"]
                 assert len({tool["name"] for tool in tools if tool["name"].startswith("ex_c_use_")}) == 14
                 by_name = {tool["name"]: tool["inputSchema"] for tool in tools}

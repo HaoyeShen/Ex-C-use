@@ -910,7 +910,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// the app quits, never on a capture restart inside a session (a restart
     /// would race the next capture's check). Synchronous and under the lock,
     /// so no check interleaves. A process that restarted under the same pid
-    /// is left alone. After a crash or SIGKILL of Ex C-use the saved list is
+    /// is left alone. After a crash or SIGKILL of Wingpin the saved list is
     /// set back at the next launch (`restoreAfterCrash`).
     public static func restoreManualAccessibility() {
         manualLock.lock()

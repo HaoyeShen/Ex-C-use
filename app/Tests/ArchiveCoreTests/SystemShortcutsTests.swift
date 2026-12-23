@@ -17,7 +17,7 @@ final class MemoryDefaults: UserDefaults {
 }
 
 /// Regression: on a Mac with several keyboard layouts, macOS switches the
-/// input source on ⌃Space, so holding Ex C-use's default talk shortcut changed
+/// input source on ⌃Space, so holding Wingpin's default talk shortcut changed
 /// the layout instead of talking.
 @Suite struct SystemShortcutsTests {
     let controlSpace = Shortcut(keyCode: 49, modifiers: [.control])

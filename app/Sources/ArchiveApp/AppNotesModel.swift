@@ -47,7 +47,7 @@ final class AppNotesModel: ObservableObject {
                     self.answer = got
                     self.error = got.ok ? nil : got.error
                 } else {
-                    self.error = "内置服务没有返回备注，请稍后再试。"
+                    self.error = ECUL10n.text("内置服务没有返回备注，请稍后再试。")
                 }
                 done(got?.ok == true)
             }

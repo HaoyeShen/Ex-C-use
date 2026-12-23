@@ -76,7 +76,7 @@ public enum DiagnosticReport {
     public static func text(_ f: Facts, logs: [(name: String, text: String)], secrets: [String],
                             home: String = NSHomeDirectory()) -> String {
         func clean(_ s: String) -> String { scrub(s, secrets: secrets, home: home) }
-        var out = ["Ex C-use report (no keys, no request text, no screen content)", ""]
+        var out = ["Wingpin report (no keys, no request text, no screen content)", ""]
         out.append("App: \(f.appVersion)")
         out.append("macOS: \(f.macOS)")
         out.append("Mac: \(f.macModel)")

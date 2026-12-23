@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-step closed-loop benchmark & reproduction harness for Ex C-use (ECU).
+"""Multi-step closed-loop benchmark & reproduction harness for Wingpin (WPin).
 
 Supports three clearly separated modes:
 1. loopback: Isolated 3-step virtual canvas + real C++20 ecu-hub SafetyGate +

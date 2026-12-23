@@ -42,7 +42,8 @@ import Testing
     defer { window.orderOut(nil) }
 
     func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView { return scroll }
+        // The multiline composer has an independent text viewport.
+        if let scroll = view as? NSScrollView, !(scroll.documentView is TaskTextView) { return scroll }
         for child in view.subviews {
             if let scroll = scrollView(in: child) { return scroll }
         }
@@ -242,7 +243,8 @@ import Testing
         panel?.close()
     }
     func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView { return scroll }
+        // The multiline composer has an independent text viewport.
+        if let scroll = view as? NSScrollView, !(scroll.documentView is TaskTextView) { return scroll }
         for child in view.subviews {
             if let scroll = scrollView(in: child) { return scroll }
         }

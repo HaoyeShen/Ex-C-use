@@ -16,6 +16,16 @@ import Testing
         let p = try back.payload(SessionCreate.self)
         #expect(p.displays.first?.width_pt == 1512)
         #expect(p.mode == "background")
+        #expect(p.max_consecutive_refusals == nil)
+
+        let custom = SessionCreate(
+            displays: [DisplayInfo(id: 1, widthPt: 1512, heightPt: 982, scale: 2, originX: 0, originY: 0)],
+            mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp", maxConsecutiveRefusals: 12)
+        let customEnv = Envelope(type: EventType.sessionCreate, session: nil, ts: 0.0, data: try JSONValue.from(custom))
+        let customBack = try Envelope.decode(try customEnv.encoded()).payload(SessionCreate.self)
+        #expect(customBack.max_consecutive_refusals == 12)
+        #expect(SessionCreate.clampMaxConsecutiveRefusals(0) == SessionCreate.defaultMaxConsecutiveRefusals)
+        #expect(SessionCreate.clampMaxConsecutiveRefusals(99) == SessionCreate.maxMaxConsecutiveRefusals)
     }
 
     @Test func decodeBrainCommands() throws {

@@ -4,7 +4,7 @@ import ArchiveClient
 import ArchiveCore
 import SwiftUI
 
-/// `Ex C-use --self-test DIR`: proves this copy of the app works on this Mac,
+/// `Wingpin --self-test DIR`: proves this copy of the app works on this Mac,
 /// the way a first launch would, without touching the user's setup.
 ///
 /// It walks the onboarding to the model page, picks the Demo model the way

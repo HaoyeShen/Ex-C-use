@@ -5,12 +5,13 @@ import ArchiveClient
 import ArchiveCore
 import SwiftUI
 
-// Ex C-use menu-bar application. --preview is fully local.
+// Wingpin menu-bar application. --preview is fully local.
 // --self-test uses isolated preferences and gray frames.
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
+    private let brand = BrandAppearance()
     let popover = NSPopover()
     var windows: [String: NSWindow] = [:]
     var hotkey: Hotkey?
@@ -19,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
+    private var languageMenuObserver: AnyCancellable?
     /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
     /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
     /// nothing sends them to the focused field, so a key could not be pasted.
@@ -26,18 +28,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let main = NSMenu()
         let appItem = NSMenuItem()
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出 Ex C-use", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: ECUL10n.text("退出 Wingpin"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
         let editItem = NSMenuItem()
-        let edit = NSMenu(title: "编辑")
-        edit.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        edit.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let edit = NSMenu(title: ECUL10n.text("编辑"))
+        edit.addItem(withTitle: ECUL10n.text("撤销"), action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: ECUL10n.text("重做"), action: Selector(("redo:")), keyEquivalent: "Z")
         edit.addItem(.separator())
-        edit.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        edit.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        edit.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: ECUL10n.text("剪切"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: ECUL10n.text("复制"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: ECUL10n.text("粘贴"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: ECUL10n.text("全选"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = edit
         main.addItem(editItem)
         NSApp.mainMenu = main
@@ -65,12 +67,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SecureFieldMask.restoreAfterCrash()
         // No upstream updater in the independent application.
         installMenu()
+        languageMenuObserver = NotificationCenter.default.publisher(for: ECUL10n.didChange)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.installMenu()
+                self?.refreshIndicator()
+            }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.image(running: false)
+        brand.start(button: item.button)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        item.button?.setAccessibilityLabel("Ex C-use")
+        item.button?.setAccessibilityLabel("Wingpin")
         statusItem = item
 
         popover.behavior = .transient
@@ -111,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         show("onboarding")
     }
 
-    /// Opening Ex C-use again (Dock, Finder, Spotlight) opens the command box,
+    /// Opening Wingpin again (Dock, Finder, Spotlight) opens the command box,
     /// so it is reachable even when the menu-bar icon hides behind the notch.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !state.onboarded { show("onboarding") } else { openCommandBox() }
@@ -218,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var panelWatch: [NSObjectProtocol] = []
 
     /// The floating command box, on `screen` or else the screen the pointer
-    /// is on, sized for it and placed inside its visible frame. Ex C-use is
+    /// is on, sized for it and placed inside its visible frame. Wingpin is
     /// made the active app first, so typing and Esc go to the box even when
     /// it opens from a menu-bar click (or the popover fallback) while
     /// another app is in front.
@@ -299,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
-            ? "\(taken.joined(separator: "、")) 已被其他应用占用，请在「操作体验 → 快捷键」中更改。"
+            ? ECUL10n.choose("\(taken.joined(separator: "、")) 已被其他应用占用，请在「操作体验 → 快捷键」中更改。", "\(taken.joined(separator: ", ")) is already in use. Choose another shortcut under Controls → Shortcuts.")
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
@@ -315,22 +323,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func refreshIndicator() {
         guard let item = statusItem, let b = item.button else { return }
         let activity = state.menuBarActivity
-        b.image = StatusIcon.image(running: activity.isActive)
+        brand.setRunning(activity.isActive)
         let label = activity.displayLabel
         let word = label == .idle ? "" : " · \(label.consoleTitle)"
         if state.status == .connected {
             item.length = NSStatusItem.squareLength
             b.imagePosition = .imageOnly
             b.title = ""
-            let source = state.captureMode == .app ? (state.sharedApp ?? "未选择应用") : "整个屏幕"
-            b.toolTip = "Ex C-use · \(source) → \(state.shownRecipients.joined(separator:"、"))"
-            b.setAccessibilityLabel("Ex C-use\(word). \(state.sendingText)")
+            let source = state.captureMode == .app ? (state.sharedApp ?? ECUL10n.text("未选择应用")) : ECUL10n.text("整个屏幕")
+            b.toolTip = "Wingpin · \(source) → \(state.shownRecipients.joined(separator: ECUL10n.choose("、", ", ")))"
+            b.setAccessibilityLabel("Wingpin\(word). \(state.sendingText)")
         } else {
             item.length = NSStatusItem.squareLength
             b.title = ""
             b.imagePosition = .imageOnly
-            b.toolTip = "Ex C-use · 未连接"
-            b.setAccessibilityLabel("Ex C-use\(word)")
+            b.toolTip = ECUL10n.text("Wingpin · 未连接")
+            b.setAccessibilityLabel("Wingpin\(word)")
         }
     }
 
@@ -355,17 +363,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func statusMenu() -> NSMenu {
         let m = NSMenu()
         m.autoenablesItems = false
-        let preview = NSMenuItem(title:"预览点击特效…",action:#selector(previewCursor),keyEquivalent:"")
+        let preview = NSMenuItem(title:ECUL10n.text("预览点击特效…"),action:#selector(previewCursor),keyEquivalent:"")
         preview.target = self
         m.addItem(preview)
-        let onboarding = NSMenuItem(title: "新手上手引导…", action: #selector(openOnboardingWindow), keyEquivalent: "")
+        let onboarding = NSMenuItem(title: ECUL10n.text("新手上手引导…"), action: #selector(openOnboardingWindow), keyEquivalent: "")
         onboarding.target = self
         m.addItem(onboarding)
         m.addItem(.separator())
-        let settings = NSMenuItem(title: "接入与设置…", action: #selector(openSettingsWindow), keyEquivalent: ",")
+        let settings = NSMenuItem(title: ECUL10n.text("接入与设置…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
-        m.addItem(withTitle: "退出 Ex C-use", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        m.addItem(withTitle: ECUL10n.text("退出 Wingpin"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return m
     }
 
@@ -418,11 +426,12 @@ enum AppWindows {
         let size=ArchiveHub.size
         let w=NSWindow(contentRect:NSRect(origin:.zero,size:size),
                        styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
-        w.title="Ex C-use"
+        w.title="Wingpin"
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
         w.isMovableByWindowBackground=true
-        w.appearance=NSAppearance(named:.aqua)
+        // The settings home honors the current system appearance.
+        w.appearance = nil
         // The layout already reserves the native title bar. An additional
         // automatic safe area would lengthen the window by one title bar.
         let host = NSHostingView(rootView: hub)
@@ -430,42 +439,6 @@ enum AppWindows {
         w.contentView = host
         w.setContentSize(size)
         return w
-    }
-}
-
-/// Match the active cursor in the menu bar. The idle mark remains a template.
-enum StatusIcon {
-    static func image(running: Bool) -> NSImage {
-        let size = NSSize(width:18,height:18)
-        let image = NSImage(size:size,flipped:true) { _ in
-            let arc = NSBezierPath()
-            arc.move(to:NSPoint(x:14.65,y:3.9))
-            arc.curve(to:NSPoint(x:1.55,y:8.95),
-                      controlPoint1:NSPoint(x:10.3,y:-1.05),controlPoint2:NSPoint(x:1.55,y:1.4))
-            arc.curve(to:NSPoint(x:10.65,y:16.1),
-                      controlPoint1:NSPoint(x:1.55,y:13.6),controlPoint2:NSPoint(x:5.8,y:17.55))
-            arc.lineCapStyle = .round
-            arc.lineWidth = 2.1
-            let path = NSBezierPath(cgPath:AzureArtwork.pointerPath)
-            path.transform(using:AffineTransform(scale:0.487))
-            path.transform(using:AffineTransform(translationByX:6.25,byY:4.03))
-            if running {
-                NSColor(srgbRed:0.27,green:0.83,blue:1,alpha:1).setStroke()
-                NSColor(srgbRed:0.66,green:0.9,blue:1,alpha:1).setFill()
-            } else {
-                NSColor.black.setStroke()
-                NSColor.black.setFill()
-            }
-            arc.stroke()
-            path.fill()
-            if running { NSColor(srgbRed:0.02,green:0.24,blue:0.43,alpha:1).setStroke() }
-            path.lineJoinStyle = .round
-            path.lineWidth = running ? 0.75 : 0.52
-            path.stroke()
-            return true
-        }
-        image.isTemplate = !running
-        return image
     }
 }
 

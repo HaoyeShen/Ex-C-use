@@ -125,6 +125,15 @@ didCompleteWithError:(NSError*)error {
     std::atomic_bool _timedOut;
 }
 
+// Streamed requests contain the shared image and a provider credential.
+// Never let a redirect forward the body to a different disclosure boundary.
+- (void)URLSession:(NSURLSession*)session task:(NSURLSessionTask*)task
+        willPerformHTTPRedirection:(NSHTTPURLResponse*)response
+        newRequest:(NSURLRequest*)request
+        completionHandler:(void (^)(NSURLRequest* _Nullable))handler {
+    handler(nil);
+}
+
 - (instancetype)initWithCallback:(const std::function<bool(const std::string&)>&)cb
                        cancelled:(const std::atomic<bool>*)cancelFlag {
     if ((self = [super init])) {

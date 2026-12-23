@@ -13,12 +13,12 @@ enum DrawMetrics {
     static let cardWidth: CGFloat = 260
     static let answerWidth: CGFloat = 380
     static let answerMaxHeight: CGFloat = 420
-    /// The Ex C-use mark that starts every label, pill and text,
+    /// The Wingpin mark that starts every label, pill and text,
     /// so no drawn word passes for the system's or another app's. Its width
     /// with the gap after it.
     static let mark: CGFloat = 14
     static let markSpan: CGFloat = 18
-    /// The "Ex C-use" header line on note and answer cards.
+    /// The "Wingpin" header line on note and answer cards.
     static let cardHeader: CGFloat = 20
 
     static func textSize(_ s: String, font: NSFont, width: CGFloat = 1000) -> CGSize {
@@ -315,13 +315,11 @@ enum DrawRenderer {
         let d = DrawMetrics.mark
         let r = CGRect(x: p.x - d / 2, y: p.y - d / 2, width: d, height: d)
         c.fill(Path(ellipseIn: r), with: .color(disc))
-        var ring = Path()
-        ring.addArc(center:p, radius:d*0.352, startAngle:.degrees(38), endAngle:.degrees(321), clockwise:false)
-        c.stroke(ring, with:.color(ink), style:.init(lineWidth:1.48, lineCap:.round))
-        let arrow = Path(AzureArtwork.pointerPath).applying(
-            CGAffineTransform(translationX:p.x-2.6,y:p.y-3.55).scaledBy(x:0.29,y:0.29)
-        )
-        c.fill(arrow, with:.color(ink))
+        let box = r.insetBy(dx: d * 0.095, dy: d * 0.095)
+        let t = CGAffineTransform(translationX: box.minX, y: box.minY).scaledBy(x: box.width / 100, y: box.height / 100)
+        for path in [AzureArtwork.smallMark, AzureArtwork.smallDrop] {
+            c.fill(Path(path).applying(t), with: .color(ink))
+        }
     }
 
     static func badge(_ item: DrawItem, in c: inout GraphicsContext, progress k: Double, reduce: Bool, bounds: CGRect? = nil) {
@@ -405,9 +403,10 @@ struct CardButton: View {
     }
 }
 
-/// A short glass note (`card`), headed "Ex C-use" like the answer card so it
+/// A short glass note (`card`), headed "Wingpin" like the answer card so it
 /// never passes for a system alert or another app's.
 struct NoteCard: View {
+    @ObservedObject var language = OverlayLanguage.shared
     let text: String
     let icon: String?
     let accent: Color
@@ -415,14 +414,14 @@ struct NoteCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 5) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 11, weight: .semibold))
-                Text("Ex C-use").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text("Wingpin").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
             }
             .frame(height: DrawMetrics.cardHeader - 4)
             Text(text).font(Font(DrawMetrics.cardFont)).foregroundStyle(Theme.Palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Ex C-use 提示：\(text)")
+        .accessibilityLabel(ECUL10n.choose("Wingpin 提示：\(text)", "Wingpin tip, \(text)"))
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
         .overlay(alignment: .leading) {
@@ -435,6 +434,7 @@ struct NoteCard: View {
 /// The written answer: headings, steps, lists and code; scrolls when long;
 /// Copy and close at the top. A click on the card dismisses it.
 struct AnswerCard: View {
+    @ObservedObject var language = OverlayLanguage.shared
     let text: String
     let icon: String?
     let accent: Color
@@ -445,15 +445,16 @@ struct AnswerCard: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Image(systemName: icon ?? "text.bubble.fill").foregroundStyle(accent).font(.system(size: 12, weight: .semibold))
-                Text("Ex C-use").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
+                Text("Wingpin").font(Theme.Typography.caption).foregroundStyle(Theme.Palette.ink2)
                 Spacer()
                 // Plain SwiftUI taps (no AppKit buttons): the same in the panel and in offscreen renders.
-                CardButton(title: copied ? "已复制" : "复制", symbol: copied ? "checkmark" : "doc.on.doc", help: "复制回答") {
+                CardButton(title: ECUL10n.text(copied ? "已复制" : "复制"), symbol: copied ? "checkmark" : "doc.on.doc",
+                           help: ECUL10n.text("复制回答")) {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(AnswerBlock.plain(text), forType: .string)
                     copied = true
                 }
-                CardButton(title: nil, symbol: "xmark", help: "关闭回答（Esc）", action: onClose)
+                CardButton(title: nil, symbol: "xmark", help: ECUL10n.text("关闭回答（Esc）"), action: onClose)
             }
             .padding(.horizontal, 14)
             .padding(.top, 10)
@@ -471,7 +472,7 @@ struct AnswerCard: View {
         // Belt and braces with attributed(): no URL ever opens from the card.
         .environment(\.openURL, OpenURLAction { _ in .discarded })
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Ex C-use 的回答")
+        .accessibilityLabel(ECUL10n.text("Wingpin 的回答"))
     }
 
     var blocks: some View {

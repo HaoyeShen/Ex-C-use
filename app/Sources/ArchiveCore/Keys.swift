@@ -29,8 +29,17 @@ public enum Keys {
         "alt": "option", "opt": "option", "⌥": "option",
         "ctrl": "control", "ctl": "control", "⌃": "control",
         "⇧": "shift",
-        "enter": "return", "ret": "return", "↩": "return",
-        "esc": "escape",
+        // Keep Return aliases in sync with ecu_commands::normalize_key so the
+        // Hub checks the same key the client will post (main keyboard, code 36).
+        "enter": "return", "ret": "return", "↩": "return", "↩\u{FE0E}": "return", "↩\u{FE0F}": "return",
+        "⏎": "return", "回车": "return", "回车键": "return",
+        "esc": "escape", "bs": "delete", "退格": "delete", "退格键": "delete",
+        "空格": "space", "空格键": "space", "制表": "tab", "制表键": "tab", "退出键": "escape",
+        "↑": "up", "↓": "down", "←": "left", "→": "right",
+        "上方向键": "up", "下方向键": "down", "左方向键": "left", "右方向键": "right",
+        "lctrl": "control", "rctrl": "rightcontrol", "rightctrl": "rightcontrol",
+        "ralt": "rightoption", "rightalt": "rightoption",
+        "rwin": "rightcmd", "rcmd": "rightcmd", "rightcommand": "rightcmd",
         "backspace": "delete", "bksp": "delete", "del": "forwarddelete",
         "pgup": "pageup", "pgdn": "pagedown", "page_up": "pageup", "page_down": "pagedown",
         "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
@@ -64,7 +73,9 @@ public enum Keys {
     public static func parseCombo(_ combo: String) -> [String]? {
         let text = combo.trimmingCharacters(in: .whitespaces)
         if text == "+" { return nil }
-        var parts = text.replacingOccurrences(of: " ", with: "").components(separatedBy: "+")
+        // Spaces may delimit keys around "+", never spell a different key
+        // inside a token ("c md+ret urn" must not become cmd+return).
+        var parts = text.components(separatedBy: "+")
         if parts.count >= 2, parts.last == "", text.hasSuffix("++") {
             parts = Array(parts.dropLast(2)) + ["+"]
         }

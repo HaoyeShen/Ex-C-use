@@ -27,7 +27,7 @@ struct PointResult {
 /// Validates an external dexter-server WebSocket URL without ever leaking userinfo/secrets.
 bool validate_dexter_url(const std::string& url, std::string& error_out);
 
-/// Resolves a single short pointer instruction into concrete Ex C-use lines (`click x y`, etc.)
+/// Resolves a single short pointer instruction into concrete Wingpin lines (`click x y`, etc.)
 /// using the current frame snapshot and executes them through `execute_line`.
 PointResult execute_point(const PointRequest& req,
                           const ecu::planner::FrameSnapshot& frame,

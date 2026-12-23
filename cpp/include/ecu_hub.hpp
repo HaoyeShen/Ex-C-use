@@ -73,12 +73,22 @@ public:
     bool is_running() const { return running_.load(); }
 
 private:
+    // Belongs to the model turn, not to whichever frame arrives while it thinks.
+    struct PlannedFrame {
+        uint64_t seq = 0;
+        uint64_t geometry_generation = 0;
+        int64_t stop_generation = 0;
+        std::string jpeg;
+        std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+    };
+
     struct PendingReply {
         bool ready = false;
         bool cancelled = false;
         int64_t hold_generation = 0;
         std::string input_mode;
         double received_at = 0;
+        uint64_t received_seq = 0;
         ecu::json::Value value;
     };
 
@@ -97,6 +107,7 @@ private:
         std::string owner_proof;
         bool drive_consent = false;
         bool confirmations = true;
+        int max_consecutive_refusals = ecu::planner::kMaxConsecutiveRefusals;
         std::string capture_mode = "screen";
         std::string platform = "macos";
         std::set<std::string> capabilities;
@@ -113,10 +124,18 @@ private:
         // 引导只能引用当前画面的标注表。它不能授权点击或替代 MCP 查询结果。
         std::string guide_table;
         uint64_t guide_frame_seq = 0;
-        std::string last_native_table;
-        uint64_t last_native_table_seq = 0;
-        int64_t last_native_hold_gen = -1;
-        std::string last_native_display;
+        // A delayed internal query must never replace the table an MCP client is using.
+        struct NativeBinding {
+            std::string id;
+            std::string display;
+            int64_t hold_generation = -1;
+            uint64_t query = 0;
+            bool pending = false;
+            std::chrono::steady_clock::time_point published{};
+        };
+        NativeBinding external_table, planner_table;
+        bool native_busy_locked() const;
+        void invalidate_tables_locked() { external_table = {}; planner_table = {}; }
         uint64_t ax_version = 0;
         std::string last_ax_table;
         int64_t last_ax_hold_gen = -1;
@@ -124,6 +143,7 @@ private:
         ecu::json::Value last_ax_diff;
         ecu::safety::SafetyGate safety;
         int64_t next_task_id = 1;
+        int64_t planner_task_id = 0;  // Bound to task_cancel under state_mu.
         std::vector<ecu::json::Value> tasks;
         // A stopped task never borrows the cancellation flag of its successor.
         std::shared_ptr<std::atomic_bool> task_cancel = std::make_shared<std::atomic_bool>(false);
@@ -139,9 +159,16 @@ private:
         std::recursive_mutex transition_mu;
         std::mutex state_mu;
         std::condition_variable state_cv;
-        std::deque<FrameEntry> ring;  // newest at back(), max 8 frames
+        std::deque<FrameEntry> ring;  // newest at back(), bounded by kMaxRingFrames
+        // Preserve mapping transitions even after the original frame leaves the ring.
+        int geometry_width = 0;
+        int geometry_height = 0;
+        std::string geometry_display;
+        std::atomic_uint64_t geometry_generation{0};
+        std::atomic_bool geometry_pending{false};
+        void note_geometry_locked(const FrameEntry& frame);
         std::map<uint64_t, std::pair<int, int>> meta_dims;  // seq -> (w, h)
-        std::map<uint64_t, std::string> meta_display;       // seq -> display json
+        std::map<uint64_t, std::string> meta_display;       // seq -> display, scale and crop
         std::map<uint64_t, double> meta_captured;           // client clock, may precede encoding
         std::map<uint64_t, std::vector<int>> meta_changed_rect;  // seq -> [x, y, w, h]
         int64_t cmd_counter = 0;
@@ -156,10 +183,11 @@ private:
         std::shared_ptr<VideoControl> video_control;
         std::string active_channel;
 
-        bool send_envelope(std::string_view type, ecu::json::Value data);
-        bool send_ws_json(const ecu::json::Value& msg);
+        bool send_envelope(std::string_view type, ecu::json::Value data,
+                           const std::function<bool()>& before_write = {});
+        bool send_ws_json(const ecu::json::Value& msg, const std::function<bool()>& before_write = {});
         std::optional<ecu::json::Value> wait_reply(const std::string& id, int timeout_ms,
-                                                   double* received_at = nullptr);
+                                                   double* received_at = nullptr, uint64_t* received_seq = nullptr);
         void cancel_waits_locked();
         void cancel_audio_locked();
         void cancel_video_locked();
@@ -216,7 +244,15 @@ private:
                                     const std::string& video_epoch = {},
                                     bool wait_for_change = false,
                                     bool roi = false,
-                                    const std::string& feedback_mode = {});
+                                    const std::string& feedback_mode = {},
+                                    const PlannedFrame* plan = nullptr,
+                                    const planner::BrowserGuard* browser_guard = nullptr);
+
+    ecu::json::Value run_native_query(const std::shared_ptr<Session>& s,
+                                      const std::string& op,
+                                      std::optional<int64_t> wid,
+                                      int timeout_ms = 5000,
+                                      const std::atomic_bool* planner_cancel = nullptr);
 
     std::optional<ecu::planner::FrameSnapshot> observe_snapshot(const std::shared_ptr<Session>& s,
                                                                 bool wait_for_frame,
@@ -224,7 +260,9 @@ private:
                                                                 const std::atomic_bool* cancelled = nullptr,
                                                                 std::chrono::steady_clock::time_point deadline =
                                                                     std::chrono::steady_clock::time_point::max(),
-                                                                double captured_after = -1);
+                                                                double captured_after = -1,
+                                                                std::optional<uint64_t> after_seq = std::nullopt,
+                                                                PlannedFrame* plan = nullptr);
 
     int64_t start_task_on_session(const std::shared_ptr<Session>& s,
                                   const std::string& text,
@@ -232,7 +270,8 @@ private:
                                   const std::string& mode_override,
                                   const std::string& origin,
                                   int max_turns = 0,
-                                  int max_seconds = 0);
+                                  int max_seconds = 0,
+                                  int max_consecutive_refusals = 0);
 
     void stop_active_tasks(const std::shared_ptr<Session>& s, const std::string& state = "stopped");
     void emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task);

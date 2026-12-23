@@ -1,3 +1,4 @@
+import ArchiveCore
 import AppKit
 import SwiftUI
 import ArchiveClient
@@ -5,32 +6,67 @@ import ArchiveClient
 extension BuddyState {
     var titleCN: String {
         switch self {
-        case .working:return "常态"
-        case .thinking:return "思考"
-        case .listening:return "聆听"
-        case .waiting:return "确认"
-        case .idle:return "静止"
-        case .paused:return "暂停"
-        case .done:return "完成"
-        case .error:return "异常"
+        case .working:return ECUL10n.text("常态")
+        case .thinking:return ECUL10n.text("思考")
+        case .listening:return ECUL10n.text("聆听")
+        case .waiting:return ECUL10n.text("确认")
+        case .idle:return ECUL10n.text("静止")
+        case .paused:return ECUL10n.text("暂停")
+        case .done:return ECUL10n.text("完成")
+        case .error:return ECUL10n.text("异常")
         }
     }
 }
 
+/// Visual-only feedback. A normal SwiftUI Button still owns cancellation,
+/// keyboard activation, VoiceOver and the original hit region.
+struct ConsolePressFeedback: ViewModifier {
+    let isPressed: Bool
+    var radius: CGFloat = 10
+    var tint: Color = Color(red: 0.03, green: 0.60, blue: 0.99)
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let down = enabled && isPressed
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let animated = enabled && !reduce
+        content
+            .overlay {
+                ZStack {
+                    shape.fill(tint.opacity(down ? 0.14 : 0))
+                    shape.strokeBorder(tint.opacity(down ? 0.82 : 0),
+                                       lineWidth: contrast == .increased ? 2 : 1)
+                    if animated {
+                        Capsule()
+                            .strokeBorder(tint, lineWidth: 1.6)
+                            .scaleEffect(down ? 0.38 : 1.10)
+                            .opacity(down ? 0.54 : 0)
+                            .animation(down ? nil : .easeOut(duration: 0.23), value: down)
+                    }
+                }
+                .clipShape(shape)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+            .scaleEffect(animated && down ? 0.967 : 1)
+            .animation(animated ? (down ? .easeOut(duration: 0.065) : .snappy(duration: 0.21)) : nil, value: down)
+    }
+}
+
 struct PressStyle: ButtonStyle {
-    func makeBody(configuration:Configuration)->some View {
-        configuration.label
-            .brightness(configuration.isPressed ? -0.09 : 0)
-            .scaleEffect(configuration.isPressed && !Theme.Motion.reduce ? 0.97:1.0)
-            .animation(.easeOut(duration:0.08),value:configuration.isPressed)
+    var radius: CGFloat = 10
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: radius))
     }
 }
 
 struct FlightMark: View {
     var body: some View {
         HStack(spacing:4) {
-            ArchiveEmblem(small:true).frame(width:45,height:45)
-            Text("Ex C-use").font(.custom("AvenirNext-HeavyItalic",size:25)).kerning(-0.9)
+            ArchiveEmblem().frame(width:45,height:45)
+            WingpinWordmark(size: 25).environment(\.colorScheme, .dark)
                 .foregroundStyle(.white)
         }
     }
@@ -76,36 +112,36 @@ struct Playground: View {
                     demo.press(p,now:BuddyModel.now,reduced:reduced)
                 } slide: { p in
                     demo.slide(p,now:BuddyModel.now,reduced:reduced)
-                }.accessibilityLabel("在这里点击或按住滑动")
+                }.accessibilityLabel(ECUL10n.text("在这里点击或按住滑动"))
             }
             VStack(alignment:.leading,spacing:0) {
                 HStack(spacing:8) {
                     FlightMark().shadow(color:.black.opacity(0.16),radius:4,y:2)
                     Spacer()
-                    AirControl(help:dark ? "切到白天" : "切到夜景",action:{ dark.toggle() }) {
+                    AirControl(help:dark ? ECUL10n.text("切到白天") : ECUL10n.text("切到夜景"),action:{ dark.toggle() }) {
                         Image(systemName:dark ? "sun.max.fill":"moon.stars.fill")
                     }
                 }.padding(.top,41)
                 Spacer()
                 HStack(spacing:8) {
-                    AirControl(help:"连续点击",action:{demo=Demo()}) {
+                    AirControl(help:ECUL10n.text("连续点击"),action:{demo=Demo()}) {
                         HStack(spacing:6) {
                             Image(systemName:"cursorarrow.click.2").font(.system(size:15,weight:.semibold)).foregroundStyle(aqua)
-                            Text("连点演示")
+                            Text(ECUL10n.text("连点演示"))
                         }.padding(.horizontal,9)
                     }
                     Spacer()
-                    AirControl(help:"切换预览倍率",action:{scale = scale == 2 ? 1:2}) {
+                    AirControl(help:ECUL10n.text("切换预览倍率"),action:{scale = scale == 2 ? 1:2}) {
                         Text(scale == 2 ? "2×":"1×").monospacedDigit()
                     }
-                    AirControl(help:playing ? "暂停演示":"重播演示",action:{
+                    AirControl(help:playing ? ECUL10n.text("暂停演示"):ECUL10n.text("重播演示"),action:{
                         if playing { demo.stop(BuddyModel.now,reduced:reduced) }
                         else if reduced {demo.press(Demo.home,now:BuddyModel.now,reduced:true)}
                         else { demo=Demo() }
                     }) {
                         HStack(spacing:5) {
                             Image(systemName:playing ? "pause.fill":"arrow.clockwise").font(.system(size:11,weight:.bold))
-                            Text(playing ? "暂停":"重播")
+                            Text(playing ? ECUL10n.text("暂停"):ECUL10n.text("重播"))
                         }.padding(.horizontal,9)
                     }
                 }.padding(.bottom,24)
@@ -134,7 +170,7 @@ struct StateChoice:View {
             .overlay(RoundedRectangle(cornerRadius:9).stroke(active ? paint(0x079FFF):.clear,lineWidth:1.5))
             .contentShape(Rectangle())
         }.buttonStyle(PressStyle())
-        .accessibilityLabel("预览"+option.titleCN+"状态")
+        .accessibilityLabel(ECUL10n.choose("预览\(option.titleCN)状态", "Preview \(option.titleCN)"))
         .accessibilityAddTraits(active ? .isSelected:[])
     }
 }
@@ -156,7 +192,7 @@ struct Studio: View {
             ForEach(SparkLevel.allCases,id:\.self) { option in
                 let current = level == option
                 Button(action:{prefs.sparkLevel=option}) {
-                    Text(option == .full ? "光环与碎光" : (option == .subtle ? "轻量":"关闭"))
+                    Text(option == .full ? ECUL10n.text("光环与碎光") : (option == .subtle ? ECUL10n.text("轻量"):ECUL10n.text("关闭")))
                         .font(.system(size:13,weight:current ? .bold:.medium))
                         .foregroundStyle(current ? .white:secondary)
                         .frame(maxWidth:.infinity,minHeight:30)
@@ -170,15 +206,15 @@ struct Studio: View {
     @ViewBuilder private var apply:some View {
         if !swap.inside {
             HStack {
-                Toggle("接入 Codex",isOn:$swap.connect)
+                Toggle(ECUL10n.text("接入 Codex"),isOn:$swap.connect)
                     .toggleStyle(.checkbox).font(.system(size:13,weight:.semibold)).foregroundStyle(ink)
-                    .help("在已有的 Codex 配置中新增 ex_c_use，保留原有连接。重启 Codex 后可用。")
+                    .help(ECUL10n.text("在已有的 Codex 配置中新增 ex_c_use，保留原有连接。重启 Codex 后可用。"))
                     .disabled(swap.busy)
                 Spacer()
-                Button("直接运行") { swap.openHere() }
+                Button(ECUL10n.text("直接运行")) { swap.openHere() }
                     .font(.system(size:13,weight:.semibold)).foregroundStyle(accent)
-                    .buttonStyle(.plain).disabled(swap.busy)
-                    .help("从当前目录启动，不安装或更改 Codex 配置")
+                    .buttonStyle(PressStyle()).disabled(swap.busy)
+                    .help(ECUL10n.text("从当前目录启动，不安装或更改 Codex 配置"))
             }
         }
         Button(action:{swap.change()}) {
@@ -187,7 +223,7 @@ struct Studio: View {
                 HStack(spacing:9) {
                     Image(systemName:swap.busy ? "clock" : (swap.installed ? "arrow.up.forward":"arrow.down.to.line"))
                         .font(.system(size:15,weight:.bold))
-                    Text(swap.busy ? "正在安装…" : (swap.inside ? "关闭预览" : swap.installed ? "打开应用" : "安装并打开"))
+                    Text(swap.busy ? ECUL10n.text("正在安装…") : (swap.inside ? ECUL10n.text("关闭预览") : swap.installed ? ECUL10n.text("打开应用") : ECUL10n.text("安装并打开")))
                         .font(.system(size:17,weight:.heavy))
                 }.foregroundStyle(ink)
             }.frame(height:46).contentShape(Slant(cut:12))
@@ -202,15 +238,15 @@ struct Studio: View {
     private var sidebar:some View {
         VStack(alignment:.leading,spacing:0) {
             HStack(alignment:.center,spacing:8) {
-                Text("蔚蓝光标").font(.system(size:27,weight:.heavy)).foregroundStyle(ink)
+                Text(ECUL10n.text("蔚蓝光标")).font(.system(size:27,weight:.heavy)).foregroundStyle(ink)
                 Spacer()
-                Text("预览").font(.system(size:12,weight:.bold)).foregroundStyle(accent)
+                Text(ECUL10n.text("预览")).font(.system(size:12,weight:.bold)).foregroundStyle(accent)
                     .padding(.horizontal,12).padding(.vertical,4)
                     .background(Slant(cut:6).fill(paint(0xDDF5FF)))
             }
             HStack(spacing:7) {
                 Slant(cut:3.5).fill(paint(0x16BCF5)).frame(width:7,height:14)
-                Text("光标状态")
+                Text(ECUL10n.text("光标状态"))
             }.font(.system(size:14,weight:.bold)).foregroundStyle(ink).padding(.top,35)
             VStack(spacing:9) {
                 ForEach(0..<rows.count,id:\.self) { index in
@@ -224,20 +260,20 @@ struct Studio: View {
             }.padding(.top,12)
             HStack(spacing:7) {
                 Slant(cut:3.5).fill(paint(0x16BCF5)).frame(width:7,height:14)
-                Text("点击特效")
+                Text(ECUL10n.text("点击特效"))
             }.font(.system(size:14,weight:.bold)).foregroundStyle(ink).padding(.top,22)
             effectPicker.padding(.top,11)
             HStack {
-                Toggle("滑动尾迹",isOn:$prefs.cursorTrail)
+                Toggle(ECUL10n.text("滑动尾迹"),isOn:$prefs.cursorTrail)
                 Spacer(minLength:8)
-                Toggle("渐变边缘",isOn:$prefs.edgeGlow)
+                Toggle(ECUL10n.text("渐变边缘"),isOn:$prefs.edgeGlow)
             }.font(.system(size:13,weight:.medium)).foregroundStyle(ink).controlSize(.small)
                 .toggleStyle(SkySwitch(labelVisible:true)).tint(accent).padding(.top,15)
             HStack(spacing:8) {
             Button(action:{swap.showConsole()}) {
                 HStack(spacing:8) {
                     Image(systemName:"macwindow").font(.system(size:14,weight:.semibold))
-                    Text("控制台").font(.system(size:13,weight:.semibold)).lineLimit(1)
+                    Text(ECUL10n.text("控制台")).font(.system(size:13,weight:.semibold)).lineLimit(1)
                     Spacer()
                     Image(systemName:"chevron.right").font(.system(size:12,weight:.medium))
                 }
@@ -247,7 +283,7 @@ struct Studio: View {
             Button(action:{swap.showConnections()}) {
                 HStack(spacing:7) {
                     Image(systemName:"point.3.connected.trianglepath.dotted").font(.system(size:14,weight:.semibold))
-                    Text("接入中心").font(.system(size:13,weight:.semibold)).lineLimit(1)
+                    Text(ECUL10n.text("接入中心")).font(.system(size:13,weight:.semibold)).lineLimit(1)
                     Spacer()
                     Image(systemName:"chevron.right").font(.system(size:12,weight:.medium))
                 }.foregroundStyle(accent).padding(.horizontal,11).frame(height:37)

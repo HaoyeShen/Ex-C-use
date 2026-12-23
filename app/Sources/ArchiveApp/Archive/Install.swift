@@ -1,3 +1,4 @@
+import ArchiveCore
 import AppKit
 import Darwin
 import Foundation
@@ -12,7 +13,7 @@ struct SwapError:LocalizedError {
 /// Stages a self-contained copy on the same volume, then exclusively renames.
 /// The program does not replace existing apps, quit them, or request elevation.
 struct ArchiveInstall {
-    static let target=URL(fileURLWithPath:"/Applications/Ex C-use.app",isDirectory:true)
+    static let target=URL(fileURLWithPath:"/Applications/Wingpin.app",isDirectory:true)
     static let identifier="local.ex-c-use"
     static var atDestination:Bool {Bundle.main.bundleURL.standardizedFileURL.path == target.path}
     static var installed:Bool {FileManager.default.fileExists(atPath:target.path)}
@@ -32,28 +33,28 @@ struct ArchiveInstall {
     static func verify(_ url:URL) throws {
         let info=url.appendingPathComponent("Contents/Info.plist")
         let metadata = try PropertyListSerialization.propertyList(from:Data(contentsOf:info),format:nil) as? [String:Any]
-        let main=url.appendingPathComponent("Contents/MacOS/Ex C-use")
+        let main=url.appendingPathComponent("Contents/MacOS/Wingpin")
         guard metadata?["CFBundleIdentifier"] as? String == identifier,
-              metadata?["CFBundleExecutable"] as? String == "Ex C-use",
+              metadata?["CFBundleExecutable"] as? String == "Wingpin",
               url.resolvingSymlinksInPath().path == url.standardizedFileURL.path,
               main.resolvingSymlinksInPath().path == main.path,
               try run(URL(fileURLWithPath:"/usr/bin/codesign"),["--verify","--deep","--strict",url.path]) == 0
-        else { throw SwapError("应用校验未通过。已保留已有文件。") }
+        else { throw SwapError(ECUL10n.text("应用校验未通过。已保留已有文件。")) }
     }
 
     static func copy(source:URL,to destination:URL) throws {
         let fm=FileManager.default
-        guard !fm.fileExists(atPath:destination.path) else {throw SwapError("已有同名应用，未覆盖。")}
+        guard !fm.fileExists(atPath:destination.path) else {throw SwapError(ECUL10n.text("已有同名应用，未覆盖。"))}
         try verify(source)
         let folder=destination.deletingLastPathComponent()
         let tmp=folder.appendingPathComponent(".archive-\(UUID().uuidString)")
         try fm.createDirectory(at:tmp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
         defer {try? fm.removeItem(at:tmp)}
-        let stage=tmp.appendingPathComponent("Ex C-use.app",isDirectory:true)
+        let stage=tmp.appendingPathComponent("Wingpin.app",isDirectory:true)
         try fm.copyItem(at:source,to:stage)
         try verify(stage)
         guard renamex_np(stage.path,destination.path,UInt32(RENAME_EXCL)) == 0 else {
-            throw SwapError("未能写入「应用程序」。可以选择直接运行。")
+            throw SwapError(ECUL10n.text("未能写入「应用程序」。可以选择直接运行。"))
         }
     }
 
@@ -61,8 +62,8 @@ struct ArchiveInstall {
         let connector = app.appendingPathComponent("Contents/MacOS/ecu-connect")
         let status = try run(connector, [testing ? "--rehearse" : "--connect"])
         guard status == 0 else {
-            throw SwapError(status == 4 ? "已安装，未找到 Codex 配置。取消勾选可直接打开。" :
-                                "已安装，Codex 配置有冲突或无法写入。取消勾选可直接打开。")
+            throw SwapError(status == 4 ? ECUL10n.text("已安装，未找到 Codex 配置。取消勾选可直接打开。") :
+                                ECUL10n.text("已安装，Codex 配置有冲突或无法写入。取消勾选可直接打开。"))
         }
     }
 
@@ -74,7 +75,7 @@ struct ArchiveInstall {
             return
         }
         guard try run(URL(fileURLWithPath:"/usr/bin/open"),["-n",app.path,"--args","--archive-run"]+options) == 0 else {
-            throw SwapError("启动失败。请在访达中打开 Ex C-use。")
+            throw SwapError(ECUL10n.text("启动失败。请在访达中打开 Wingpin。"))
         }
     }
 
@@ -83,17 +84,17 @@ struct ArchiveInstall {
         let scratch=folder.appendingPathComponent("test-"+UUID().uuidString)
         try fm.createDirectory(at:scratch,withIntermediateDirectories:false)
         defer {try? fm.removeItem(at:scratch)}
-        let dest=scratch.appendingPathComponent("Ex C-use.app")
+        let dest=scratch.appendingPathComponent("Wingpin.app")
         try copy(source:Bundle.main.bundleURL,to:dest)
         try verify(dest)
-        print("应用副本签名校验通过。")
+        print(ECUL10n.text("应用副本签名校验通过。"))
         try connect(dest,testing:true)
-        print("七种客户端配置的临时接入与回滚演练通过。")
+        print(ECUL10n.text("七种客户端配置的临时接入与回滚演练通过。"))
         var refused=false
         do {try copy(source:Bundle.main.bundleURL,to:dest)} catch {refused=true}
-        guard refused else {throw SwapError("已有应用未受到覆盖保护。")}
+        guard refused else {throw SwapError(ECUL10n.text("已有应用未受到覆盖保护。"))}
         try verify(dest)
-        print("确认保留已有应用。")
+        print(ECUL10n.text("确认保留已有应用。"))
     }
 }
 
@@ -133,7 +134,7 @@ final class SwapModel:ObservableObject {
         if let console {console.makeKeyAndOrderFront(nil);return}
         let size=NSSize(width:360,height:448)
         let sheet=NSPanel(contentRect:NSRect(origin:.zero,size:size),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        sheet.title="控制台预览 · 仅模拟"
+        sheet.title=ECUL10n.text("控制台预览 · 仅模拟")
         PopoverView.hideTitlebarButtons(in: sheet)
         sheet.isOpaque=false
         sheet.backgroundColor = .clear
@@ -189,7 +190,7 @@ final class SwapModel:ObservableObject {
                     NSApp.terminate(nil)
                 }
             } catch {
-                let note=(error as? SwapError)?.detail ?? "安装失败，请检查应用目录的写入权限。"
+                let note=(error as? SwapError)?.detail ?? ECUL10n.text("安装失败，请检查应用目录的写入权限。")
                 DispatchQueue.main.async {
                     self.busy=false
                     self.installed=ArchiveInstall.installed

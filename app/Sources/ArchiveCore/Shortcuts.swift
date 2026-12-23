@@ -119,7 +119,7 @@ public struct Shortcut: Codable, Equatable, Hashable, Sendable {
 
 /// What macOS itself holds on this Mac. With more than one keyboard input
 /// source, macOS switches the source on ⌃Space (and ⌃⌥Space), which is also
-/// Ex C-use's talk shortcut: holding it then changes the keyboard layout
+/// Wingpin's talk shortcut: holding it then changes the keyboard layout
 /// instead of talking. Pure: the caller reads the two preference values.
 public enum SystemShortcuts {
     /// The talk shortcut on a Mac where macOS holds ⌃Space: hold ⌃⇧Space.
@@ -170,12 +170,14 @@ public enum SystemShortcuts {
 
     /// Shown in the popover on the launch where a saved ⌃Space was changed.
     public static func movedNote(from old: Shortcut = Shortcut.defaultTalk, to new: Shortcut = fallbackTalk) -> String {
-        "按住说话快捷键已自动改为 \(new.display)，因为本机系统将 \(old.display) 用于切换输入法。可在「设置 → 快捷键」中修改。"
+        ECUL10n.choose("按住说话快捷键已自动改为 \(new.display)，因为本机系统将 \(old.display) 用于切换输入法。可在「设置 → 快捷键」中修改。",
+                "Push to talk moved to \(new.display) because macOS uses \(old.display) to switch input sources. Change it in Controls → Shortcuts.")
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.
     public static func note(_ s: Shortcut) -> String {
-        "\(s.display) 会切换本机输入法，请改用其他快捷键，例如 \(fallbackTalk.display)。"
+        ECUL10n.choose("\(s.display) 会切换本机输入法，请改用其他快捷键，例如 \(fallbackTalk.display)。",
+                "\(s.display) switches input sources. Try a different shortcut such as \(fallbackTalk.display).")
     }
 }
 
@@ -269,22 +271,24 @@ public enum ShortcutRules {
         return t
     }()
 
-    /// Nil when `s` is fine. `other` is the other Ex C-use shortcut (talk vs stop).
+    /// Nil when `s` is fine. `other` is the other Wingpin shortcut (talk vs stop).
     public static func conflict(_ s: Shortcut, other: Shortcut? = nil) -> Conflict? {
         if s.keyCode == Shortcut.escapeKeyCode {
-            return Conflict(message: "已保留 Esc 用于停止操作。连按两次 Esc 可停止所有任务。", blocking: true)
+            return Conflict(message: ECUL10n.text("已保留 Esc 用于停止操作。连按两次 Esc 可停止所有任务。"), blocking: true)
         }
         if let other, other == s {
-            return Conflict(message: "按住说话和停止操作需要使用不同的快捷键。", blocking: true)
+            return Conflict(message: ECUL10n.text("按住说话和停止操作需要使用不同的快捷键。"), blocking: true)
         }
         let strong = s.modifiers.subtracting([.shift])
         if strong.isEmpty && !s.isFunctionKey {
-            return Conflict(message: "请加上 ⌃、⌥ 或 ⌘，以免打字时误触。", blocking: true)
+            return Conflict(message: ECUL10n.text("请加上 ⌃、⌥ 或 ⌘，以免打字时误触。"), blocking: true)
         }
         if let k = table[s] {
             let message = k.blocking
-                ? "macOS 已将 \(s.display) 用于「\(k.name)」，请选择其他快捷键。"
-                : "有多个输入法时，macOS 可能会用 \(s.display) \(k.name)。"
+                ? ECUL10n.choose("macOS 已将 \(s.display) 用于「\(k.name)」，请选择其他快捷键。",
+                "macOS uses \(s.display) for \(ECUL10n.text(k.name)). Choose another shortcut.")
+                : ECUL10n.choose("有多个输入法时，macOS 可能会用 \(s.display) \(k.name)。",
+                "With multiple input sources, macOS may use \(s.display) to \(ECUL10n.text(k.name)).")
             return Conflict(message: message, blocking: k.blocking)
         }
         return nil
@@ -295,10 +299,11 @@ public enum ShortcutRules {
         !(conflict(s, other: other)?.blocking ?? false)
     }
 
-    /// The same rules against every other Ex C-use shortcut (talk, stop, open).
+    /// The same rules against every other Wingpin shortcut (talk, stop, open).
     public static func conflict(_ s: Shortcut, others: [Shortcut]) -> Conflict? {
         if s.keyCode != Shortcut.escapeKeyCode, others.contains(s) {
-            return Conflict(message: "Ex C-use 已在使用 \(s.display)，请选择其他快捷键。", blocking: true)
+            return Conflict(message: ECUL10n.choose("Wingpin 已在使用 \(s.display)，请选择其他快捷键。",
+                "Wingpin already uses \(s.display). Choose another shortcut."), blocking: true)
         }
         return conflict(s, other: nil)
     }

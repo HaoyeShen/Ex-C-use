@@ -115,8 +115,8 @@ public final class LaunchAtLogin {
     public var note: String? {
         if let lastError { return lastError }
         switch service.state {
-        case .needsApproval: return "Approve Ex C-use in System Settings > General > Login Items."
-        case .unavailable: return "Available once Ex C-use runs as an app from its bundle."
+        case .needsApproval: return "Approve Wingpin in System Settings > General > Login Items."
+        case .unavailable: return "Available once Wingpin runs as an app from its bundle."
         default: return nil
         }
     }

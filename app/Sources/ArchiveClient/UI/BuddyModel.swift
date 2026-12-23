@@ -109,6 +109,14 @@ public final class BuddyModel: ObservableObject {
     }
 
     @Published public var followPointer = false
+    /// Actual button state from the input queue, never a prediction from a preview.
+    @Published public private(set) var isDragging = false
+
+    func setDragging(_ value: Bool) {
+        guard value != isDragging, !value || pointerActivity != .ended else { return }
+        isDragging = value
+        requestFrame?()
+    }
     // Flights and microphone levels are plain properties. A parked display
     // link also needs to wake for those, even before the first pose changes.
     var requestFrame: (() -> Void)?
@@ -126,21 +134,34 @@ public final class BuddyModel: ObservableObject {
         pointerActivity = .executing
     }
 
+    /// A fresh, standalone command may briefly show the pointer. A late
+    /// movement sample from the previous command must never wake it.
+    func beginTransient() {
+        if pointerActivity == .ended { pointerActivity = .transient }
+    }
+
     func endExecution() {
-        // Finish at the last real target even when the result arrives before
-        // its animation lands. A withdrawn safety preview is never a target.
-        let tip = beforePreview ?? tracePath?.points.last ?? flight?.end ?? pose.tip
+        // Freeze at the last rendered position. Do not finish a planned flight
+        // or trace after the user has received the terminal task update.
+        // A speculative preview was never a real input location.
+        let tip = beforePreview ?? pose.tip
+        pointerActivity = .ended
+        setDragging(false)
         beforePreview = nil
         previewing = false
         flight = nil
+        flightRipples = false
         tracePath = nil
         holdUntil = nil
         velocity = .zero
         lastShown = -.infinity
         activityUntil = -.infinity
-        pointerActivity = .ended
         clearEffects()
         pose = Pose(tip: tip, time: pose.time)
+        let pending = landing
+        landing.removeAll()
+        // Release async waiters, but never run an actual landing action on cancellation.
+        for item in pending { item.cancel?() }
     }
 
     var displayOpacity: Double {
@@ -165,7 +186,7 @@ public final class BuddyModel: ObservableObject {
     public var onConfirm: ((String, Bool) -> Void)?
 
     var flight: Flight?
-    var landing: [(Double, () -> Void)] = []
+    private var landing: [(time: Double, arrived: () -> Void, cancel: (() -> Void)?)] = []
     var velocity = CGPoint.zero
     var lastAdvance: Double = 0
     var lastStateChange: Double = 0
@@ -199,10 +220,12 @@ public final class BuddyModel: ObservableObject {
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
         state = s
-        labelText = text ?? s.word
+        labelText = text ?? s.protocolLabel
         if changed {
             lastStateChange = Self.now
-            Announcer.shared.announce("Ex C-use is \(labelText.isEmpty ? "idle" : labelText)")
+            let shown = OverlayCopy.label(s, labelText)
+            Announcer.shared.announce(ECUL10n.choose("Wingpin，\(shown.isEmpty ? "空闲" : shown)",
+                                                    "Wingpin, \(shown.isEmpty ? "Idle" : shown)"))
         }
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
@@ -226,7 +249,7 @@ public final class BuddyModel: ObservableObject {
     public enum ConfirmSource: String, Sendable {
         case click, key
         case accessibility = "accessibility action"
-        case program  // Ex C-use itself: a time-out, a state change, a demo
+        case program  // Wingpin itself: a time-out, a state change, a demo
     }
 
     /// No approval counts in the first `approveSettle` seconds of a pill: an
@@ -235,16 +258,16 @@ public final class BuddyModel: ObservableObject {
     public static let approveSettle = 0.5
     var clock: () -> Double = { BuddyModel.now }
     /// Why the input being handled now cannot be the user's (it was posted
-    /// by Ex C-use, or the executor is acting), or nil.
+    /// by Wingpin, or the executor is acting), or nil.
     var injectedReason: () -> String? = { BuddyModel.liveInjectedReason() }
     /// Local log lines (approvals and ignored approvals, with their source).
     public var onLog: ((String) -> Void)?
 
     static func liveInjectedReason() -> String? {
         if let e = (NSApp as NSApplication?)?.currentEvent, InjectedInput.isOurs(e.cgEvent) {
-            return "the event was posted by Ex C-use"
+            return "the event was posted by Wingpin"
         }
-        return InjectedInput.shared.posting ? "Ex C-use was posting input" : nil
+        return InjectedInput.shared.posting ? "Wingpin was posting input" : nil
     }
 
     /// Why this approval does not count, or nil.
@@ -256,11 +279,14 @@ public final class BuddyModel: ObservableObject {
     public func requestConfirm(id: String, summary: String, countdown: Double) {
         confirm = Confirm(id: id, summary: summary, total: max(1, countdown), start: clock())
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("Ex C-use 请求 \(summary)，将在 \(Int(countdown)) 秒内超时", high: true)
+        let shown = OverlayCopy.confirmation(summary)
+        let seconds = Int(countdown.rounded(.up))
+        Announcer.shared.announce(ECUL10n.choose("Wingpin 请求 \(shown)，将在 \(seconds) 秒内超时",
+            "Wingpin requests \(shown). \(seconds) \(seconds == 1 ? "second" : "seconds") remaining."), high: true)
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
-    /// first `approveSettle` seconds, never from input Ex C-use posted.
+    /// first `approveSettle` seconds, never from input Wingpin posted.
     public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
         if approved {
@@ -309,6 +335,7 @@ public final class BuddyModel: ObservableObject {
     /// Guide: fly to a target and stay there for `hold` seconds. The user's
     /// real pointer never moves: only the overlay does.
     public func point(to target: CGPoint, hold: Double = BuddyModel.guideInkSeconds) {
+        guard pointerActivity != .ended else { return }
         fly(to: target, rippleOnLanding: false)
         holdUntil = Self.now + hold + (flight?.duration ?? 0)
     }
@@ -323,6 +350,7 @@ public final class BuddyModel: ObservableObject {
     /// feedback only. No ripple on landing; the line itself, if it comes,
     /// flies again with the normal `fly(to:)`.
     public func preview(to target: CGPoint) {
+        guard pointerActivity != .ended else { return }
         let prior = beforePreview ?? flight?.end ?? pose.tip
         fly(to: target, rippleOnLanding: false, action:true)
         beforePreview = prior
@@ -368,9 +396,14 @@ public final class BuddyModel: ObservableObject {
 
     /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
     public func fly(to target: CGPoint, rippleOnLanding: Bool = true, action:Bool = false, then: (() -> Void)? = nil) {
+        guard pointerActivity != .ended else { return }
+        startFlight(to: target, rippleOnLanding: rippleOnLanding, action: action, then: then, cancel: nil)
+    }
+
+    private func startFlight(to target: CGPoint, rippleOnLanding: Bool, action: Bool,
+                             then: (() -> Void)?, cancel: (() -> Void)?) {
         requestFrame?()
         beforePreview = nil
-        if pointerActivity == .ended { pointerActivity = .transient }
         let t = Self.now
         holdUntil = nil
         activityUntil = t + 0.6
@@ -391,11 +424,11 @@ public final class BuddyModel: ObservableObject {
         if Theme.Motion.reduce {
             pose.tip = target
             flight = nil
-            if let then { landing.append((t + 0.15, then)) }
+            if let then { landing.append((t + 0.15, then, cancel)) }
             return
         }
         flight = action ? Flight.action(from:pose.tip,to:target,at:t) : Flight.plan(from:pose.tip,to:target,at:t)
-        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then)) }
+        if let then, let f = flight { landing.append((f.startTime + f.duration + 0.05, then, cancel)) }
     }
 
     /// Ink: fly to the start of `points`, then move along them for `duration`
@@ -403,7 +436,7 @@ public final class BuddyModel: ObservableObject {
     /// (seconds from now). Reduce Motion: no flight, no trace, 0.
     @discardableResult
     public func trace(_ points: [CGPoint], duration: Double) -> Double {
-        guard let first = points.first, !Theme.Motion.reduce else { return 0 }
+        guard pointerActivity != .ended, let first = points.first, !Theme.Motion.reduce else { return 0 }
         fly(to: first, rippleOnLanding: false)
         let t = Self.now
         let begin = (flight.map { $0.startTime + $0.duration } ?? t) + 0.05
@@ -416,8 +449,10 @@ public final class BuddyModel: ObservableObject {
 
     /// For previews that need to wait until the pointer reaches its target.
     @MainActor public func flyAndLand(to target: CGPoint) async {
+        guard pointerActivity != .ended else { return }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
-            self.fly(to: target) { c.resume() }
+            startFlight(to: target, rippleOnLanding: true, action: false,
+                        then: { c.resume() }, cancel: { c.resume() })
         }
     }
 
@@ -448,7 +483,7 @@ public final class BuddyModel: ObservableObject {
     // A successful executor result, including a distinct hollow dry-run
     // marker. Movement, scrolling and safety previews cannot fake a click.
     func didExecute(_ command: Command, result: ExecOutcome) {
-        guard result.ok, let p = result.cursor else { return }
+        guard pointerActivity != .ended, result.ok, let p = result.cursor else { return }
         let count: Int
         switch command {
         case .click(_,_,_,let n): count = n
@@ -462,9 +497,8 @@ public final class BuddyModel: ObservableObject {
     /// Only the executor may feed streamed motion. Re-starting an easing
     /// curve for every move would leave the tip stranded during a 60 Hz drag.
     func postedMotion(_ point:CGPoint, at now:Double, began:Bool=false) {
-        guard point.x.isFinite,point.y.isFinite else {return}
+        guard pointerActivity != .ended, point.x.isFinite, point.y.isFinite else { return }
         beforePreview = nil
-        if pointerActivity == .ended { pointerActivity = .transient }
         requestFrame?()
         activityUntil=now+0.48
         holdUntil=nil
@@ -545,12 +579,6 @@ public final class BuddyModel: ObservableObject {
             history.reset()
             p.trail = .init()
         }
-        // landing callbacks
-        if !landing.isEmpty {
-            let due = landing.filter { $0.0 <= t }
-            landing.removeAll { $0.0 <= t }
-            due.forEach { $0.1() }
-        }
         // idle breathing 2 s after the last state change
         if !Theme.Motion.reduce, flight == nil, t - lastStateChange > 2 {
             p.breath = (1 - cos(2 * .pi * (t - lastStateChange - 2) / Theme.Buddy.breathPeriod)) / 2
@@ -573,6 +601,12 @@ public final class BuddyModel: ObservableObject {
         if state != .idle || bubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
             || holdUntil != nil || t < activityUntil { lastShown = t }
         pose = p
+        // An arrival can synchronously stop the task and discard all other
+        // callbacks. Commit this frame first, then take one callback at a time.
+        for _ in 0..<landing.count {
+            guard let index = landing.firstIndex(where: { $0.time <= t }) else { break }
+            landing.remove(at: index).arrived()
+        }
     }
 }
 

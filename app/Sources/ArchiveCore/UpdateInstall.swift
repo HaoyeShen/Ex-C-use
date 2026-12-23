@@ -75,11 +75,11 @@ public enum UpdateInstall {
         case refuse(String)
     }
 
-    public static let adhocNote = "This build is not notarized. Ex C-use checked the signed update manifest and the "
+    public static let adhocNote = "This build is not notarized. Wingpin checked the signed update manifest and the "
         + "download's SHA-256 instead. After the restart, macOS will ask you to allow Screen Recording, "
         + "Accessibility and Microphone again."
 
-    public static let runningBroken = "Your installed Ex C-use's signature does not verify; reinstall from the releases page."
+    public static let runningBroken = "Your installed Wingpin's signature does not verify; reinstall from the releases page."
 
     /// The rule: a running Developer ID build accepts only the same team ID,
     /// and the signed manifest must name that team too. A running ad-hoc build
@@ -197,10 +197,10 @@ public final class UpdateInstaller {
     }
 
     public var updatesDir: URL { profile.appendingPathComponent("Updates") }
-    public var previousApp: URL { profile.appendingPathComponent("Ex C-use-previous.app") }
+    public var previousApp: URL { profile.appendingPathComponent("Wingpin-previous.app") }
     public var stateURL: URL { profile.appendingPathComponent("update-state.json") }
     public static func stagedApp(next running: URL) -> URL {
-        running.deletingLastPathComponent().appendingPathComponent(".Ex C-use-update.app")
+        running.deletingLastPathComponent().appendingPathComponent(".Wingpin-update.app")
     }
 
     public struct Staged: Equatable {
@@ -220,8 +220,8 @@ public final class UpdateInstaller {
         return (d["CFBundleIdentifier"] as? String, d["CFBundleShortVersionString"] as? String)
     }
 
-    /// Mount the DMG read-only, copy its Ex C-use.app next to the running
-    /// app as .Ex C-use-update.app, detach, then check the copy: same bundle
+    /// Mount the DMG read-only, copy its Wingpin.app next to the running
+    /// app as .Wingpin-update.app, detach, then check the copy: same bundle
     /// id, the version the manifest promised, a signature we trust.
     public func stage(dmg: URL, runningApp: URL, expectedVersion: String, manifestTeamID: String?) throws -> Staged {
         try prepareProfile()
@@ -235,14 +235,14 @@ public final class UpdateInstaller {
                 mounter.detach(mount, device: device)
                 try? fm.removeItem(at: mount)
             }
-            let source = mount.appendingPathComponent("Ex C-use.app")
+            let source = mount.appendingPathComponent("Wingpin.app")
             // attributesOfItem does not follow a final symlink (lstat): a link
-            // named Ex C-use.app pointing anywhere else is refused, not copied.
+            // named Wingpin.app pointing anywhere else is refused, not copied.
             guard let type = (try? fm.attributesOfItem(atPath: source.path))?[.type] as? FileAttributeType else {
-                throw UpdateInstall.Failure("The disk image has no Ex C-use.app, so nothing was installed.")
+                throw UpdateInstall.Failure("The disk image has no Wingpin.app, so nothing was installed.")
             }
             guard type == .typeDirectory else {
-                throw UpdateInstall.Failure("The disk image's Ex C-use.app is a link or a file, not an app, so nothing was installed.")
+                throw UpdateInstall.Failure("The disk image's Wingpin.app is a link or a file, not an app, so nothing was installed.")
             }
             try fm.copyItem(at: source, to: staged)
         } catch let f as UpdateInstall.Failure {
@@ -250,7 +250,7 @@ public final class UpdateInstaller {
             throw f
         } catch {
             try? fm.removeItem(at: staged)
-            throw UpdateInstall.Failure("Could not copy the new version next to Ex C-use: \(error.localizedDescription)")
+            throw UpdateInstall.Failure("Could not copy the new version next to Wingpin: \(error.localizedDescription)")
         }
         do {
             try check(staged: staged, runningApp: runningApp, expectedVersion: expectedVersion,
@@ -269,7 +269,7 @@ public final class UpdateInstaller {
     func check(staged: URL, runningApp: URL, expectedVersion: String, manifestTeamID: String?) throws {
         let new = Self.bundleInfo(staged), old = Self.bundleInfo(runningApp)
         guard let id = new.id, id == old.id else {
-            throw UpdateInstall.Failure("The downloaded app is not Ex C-use (\(new.id ?? "no bundle id")), so it was not installed.")
+            throw UpdateInstall.Failure("The downloaded app is not Wingpin (\(new.id ?? "no bundle id")), so it was not installed.")
         }
         guard new.version == expectedVersion else {
             throw UpdateInstall.Failure("The downloaded app is version \(new.version ?? "?"), not \(expectedVersion), so it was not installed.")
@@ -306,7 +306,7 @@ public final class UpdateInstaller {
     }
 
     /// Swap the bundle in place (FileManager.replaceItemAt, same folder, same
-    /// name), keep the old one as Ex C-use-previous.app in the profile, and
+    /// name), keep the old one as Wingpin-previous.app in the profile, and
     /// record the state the new build reads on launch.
     @discardableResult
     public func install(_ staged: Staged, runningApp: URL) throws -> UpdateInstall.State {
@@ -316,14 +316,14 @@ public final class UpdateInstaller {
         try check(staged: staged.app, runningApp: runningApp, expectedVersion: staged.version,
                   manifestTeamID: staged.manifestTeamID)
         if fm.fileExists(atPath: previousApp.path) { try fm.removeItem(at: previousApp) }
-        let backupName = ".Ex C-use-previous.app"
+        let backupName = ".Wingpin-previous.app"
         let backup = runningApp.deletingLastPathComponent().appendingPathComponent(backupName)
         if fm.fileExists(atPath: backup.path) { try fm.removeItem(at: backup) }
         do {
             _ = try fm.replaceItemAt(runningApp, withItemAt: staged.app, backupItemName: backupName,
                                      options: [.withoutDeletingBackupItem])
         } catch {
-            throw UpdateInstall.Failure("Could not replace Ex C-use (\(error.localizedDescription)). Nothing was changed.")
+            throw UpdateInstall.Failure("Could not replace Wingpin (\(error.localizedDescription)). Nothing was changed.")
         }
         if fm.fileExists(atPath: backup.path) { try fm.moveItem(at: backup, to: previousApp) }
         let state = UpdateInstall.State(fromVersion: fromVersion, toVersion: staged.version, appPath: runningApp.path,
@@ -376,7 +376,7 @@ public final class UpdateInstaller {
         return s.fromVersion
     }
 
-    /// Go back: swap Ex C-use-previous.app into the app's place. The failed
+    /// Go back: swap Wingpin-previous.app into the app's place. The failed
     /// build is deleted and the state cleared.
     public func rollback(runningApp: URL) throws {
         guard let s = load(), fm.fileExists(atPath: s.previousPath) else {

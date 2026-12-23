@@ -371,7 +371,7 @@ bool runtime_available() {
 
 std::string infer(std::string_view spec, std::span<float> waveform, std::string_view language,
                   const std::atomic_bool* cancelled) {
-    if (!runtime_available()) throw Error("未找到本地语音运行时，请重新安装 Ex C-use。");
+    if (!runtime_available()) throw Error("未找到本地语音运行时，请重新安装 Wingpin。");
     (void)environment();
     (void)cpu();
     // Single resident model, with serialized decoding and per-utterance state.

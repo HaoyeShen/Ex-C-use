@@ -7,7 +7,7 @@ import SwiftUI
 ///                   [--theme light|dark] [--frame-file PATH]`
 ///
 /// Shows the real overlay over its own stage window (so screenshots contain
-/// only Ex C-use). Writes the stage frame (Quartz x,y,w,h) to --frame-file so
+/// only Wingpin). Writes the stage frame (Quartz x,y,w,h) to --frame-file so
 /// a script can crop `screencapture -R` to it. Injects no input.
 enum OverlayDemo {
     static var keep: [AnyObject] = []

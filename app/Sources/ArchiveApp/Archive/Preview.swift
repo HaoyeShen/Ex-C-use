@@ -7,6 +7,7 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
     var window:NSWindow!
     let swap=SwapModel()
     private var statusItem: NSStatusItem?
+    private let brand = BrandAppearance()
     @objc private func showPreview() {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps:true)
@@ -16,12 +17,12 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
         guard let button = statusItem?.button else { return }
         if let event=NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
             let menu = NSMenu()
-            for (title,selector) in [("光标预览",#selector(showPreview)),("接入与设置…",#selector(showConnections))] {
+            for (title,selector) in [(ECUL10n.text("光标预览"),#selector(showPreview)),(ECUL10n.text("接入与设置…"),#selector(showConnections))] {
                 let item = menu.addItem(withTitle:title,action:selector,keyEquivalent:"")
                 item.target = self
             }
             menu.addItem(.separator())
-            menu.addItem(withTitle:"退出 Ex C-use",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+            menu.addItem(withTitle:ECUL10n.text("退出 Wingpin"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
             menu.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.height+4),in:button)
         } else if swap.console?.isVisible == true {
             swap.console?.orderOut(nil)
@@ -36,23 +37,23 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
         root.submenu = appMenu
         let menu = NSMenu()
         menu.addItem(root)
-        appMenu.addItem(withTitle:"隐藏预览",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        appMenu.addItem(withTitle:ECUL10n.text("隐藏预览"),action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle:"退出预览",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-        let windowMenu = NSMenu(title:"窗口")
-        let sub = NSMenuItem(title:"窗口",action:nil,keyEquivalent:"")
+        appMenu.addItem(withTitle:ECUL10n.text("退出预览"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let windowMenu = NSMenu(title:ECUL10n.text("窗口"))
+        let sub = NSMenuItem(title:ECUL10n.text("窗口"),action:nil,keyEquivalent:"")
         sub.submenu=windowMenu
         menu.addItem(sub)
-        windowMenu.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
-        windowMenu.addItem(withTitle:"关闭",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        windowMenu.addItem(withTitle:ECUL10n.text("最小化"),action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        windowMenu.addItem(withTitle:ECUL10n.text("关闭"),action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
         NSApp.mainMenu = menu
         let item = NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
-        item.button?.image = StatusIcon.image(running:false)
+        brand.start(button: item.button)
         item.button?.target = self
         item.button?.action = #selector(openMenuBarItem)
         item.button?.sendAction(on:[.leftMouseUp,.rightMouseUp])
-        item.button?.toolTip = "Ex C-use · 预览"
-        item.button?.setAccessibilityLabel("Ex C-use")
+        item.button?.toolTip = ECUL10n.text("Wingpin · 预览")
+        item.button?.setAccessibilityLabel("Wingpin")
         statusItem = item
         window=Self.makeWindow(swap:swap)
         window.delegate=self
@@ -62,7 +63,7 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
     static func makeWindow(swap:SwapModel)->NSWindow {
         let w=NSWindow(contentRect:.init(origin:.zero,size:Metrics.window),
                        styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
-        w.title = "Ex C-use · 蔚蓝光标"
+        w.title = ECUL10n.text("Wingpin · 蔚蓝光标")
         w.titlebarAppearsTransparent=true
         w.titleVisibility = .hidden
         w.isReleasedWhenClosed=false
@@ -130,9 +131,9 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
             VStack(spacing:23) {
                 ControlBanner(phase:0.8)
                 ControlBanner(phase:0.8,expanded:true,
-                              plan:.init(action:"按下 CMD + F",intent:"查找本周的课程安排",
-                                         client:"Codex",index:1,total:3,next:"输入 4 个字符"),
-                              target:"备忘录")
+                              plan:.init(action:ECUL10n.text("按下 CMD + F"),intent:ECUL10n.text("查找本周的课程安排"),
+                                         client:"Codex",index:1,total:3,next:ECUL10n.text("输入 4 个字符")),
+                              target:ECUL10n.text("备忘录"))
             }.padding(.top,27)
         }.frame(width:size.width,height:size.height,alignment:.top).clipped()
         try save(view,size,2,dest)
@@ -156,8 +157,12 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
         guard let cg=bitmap.cgImage else {throw SwapError("bitmap failed")}
         try DrawShots.writePNG(cg,to:dest)
         w.orderOut(nil)
-    case "--icon":
-        try save(AppMark(),CGSize(width:512,height:512),2,dest)
+    case "--icon", "--icon-dark":
+        let variant: BrandIcon = command == "--icon" ? .light : .dark
+        guard let image = variant.render() else { throw SwapError("无法绘制应用图标") }
+        try DrawShots.writePNG(image, to: dest)
+    case "--icon-assets":
+        try BrandIcon.exportLayers(to: dest)
     case "--frames":
         let frames = 144
         try FileManager.default.createDirectory(at:dest,withIntermediateDirectories:true)
@@ -179,7 +184,7 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
 
 enum ArchivePreview {
     static func handles(_ args:[String])->Bool {
-        if args.contains("--preview") || (args.count == 3 && ["--hub","--controls","--models","--access-preview","--status-preview","--trail","--banner","--render","--icon","--frames","--verify-install","--console","--dark-console"].contains(args[1])) {return true}
+        if args.contains("--preview") || (args.count == 3 && ["--hub","--controls","--models","--access-preview","--status-preview","--trail","--banner","--render","--icon","--icon-dark","--icon-assets","--frames","--verify-install","--console","--dark-console"].contains(args[1])) {return true}
         guard Bundle.main.bundleIdentifier == "local.ex-c-use" else {return false}
         return !args.contains("--archive-run") && !ArchiveInstall.atDestination
     }

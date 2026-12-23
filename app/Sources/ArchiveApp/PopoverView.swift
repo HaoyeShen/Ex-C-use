@@ -47,7 +47,7 @@ struct PopoverView: View {
     /// (`CommandBox.maxHeight`); nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
     @ViewState private var detailsHeight: CGFloat = 0
-    @FocusState var askFocused: Bool
+    @ViewState private var askFocused = false
     var sample:ConsoleSample? = nil
     @ViewState var showDetails=false
     @ViewState var showHistory=false
@@ -69,7 +69,7 @@ struct PopoverView: View {
     func makePanel() -> NSPanel {
         let panel = NSPanel(contentViewController: makeController())
         panel.styleMask = [.titled, .closable, .fullSizeContentView]
-        panel.title = "Ex C-use"
+        panel.title = "Wingpin"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         Self.hideTitlebarButtons(in: panel)
@@ -81,7 +81,7 @@ struct PopoverView: View {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.setAccessibilityLabel("Ex C-use 控制台")
+        panel.setAccessibilityLabel(ECUL10n.text("Wingpin 控制台"))
         return panel
     }
 
@@ -123,9 +123,9 @@ struct PopoverView: View {
                 Button(action:state.allowNewControl) {
                     HStack(spacing:9) {
                         Image(systemName:"pause.circle.fill")
-                        Text("已停止").font(.system(size:14,weight:.semibold))
+                        Text(ECUL10n.text("已停止")).font(.system(size:14,weight:.semibold))
                         Spacer()
-                        Text("允许新操作").font(.system(size:13,weight:.semibold))
+                        Text(ECUL10n.text("允许新操作")).font(.system(size:13,weight:.semibold))
                         Image(systemName:"play.fill").font(.system(size:11))
                     }.foregroundStyle(P.canopy).padding(.horizontal,12).frame(height:40)
                         .background(P.canopySoft,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
@@ -134,9 +134,9 @@ struct PopoverView: View {
                 Button(action:openModels) {
                     HStack(spacing:9) {
                         Image(systemName:"point.3.connected.trianglepath.dotted")
-                        Text("由客户端发起").font(.system(size:14,weight:.semibold))
+                        Text(ECUL10n.text("由客户端发起")).font(.system(size:14,weight:.semibold))
                         Spacer()
-                        Text("选择任务模型").font(.system(size:13,weight:.medium))
+                        Text(ECUL10n.text("选择任务模型")).font(.system(size:13,weight:.medium))
                         Image(systemName:"chevron.right").font(.system(size:12,weight:.medium))
                     }.foregroundStyle(P.canopy).padding(.horizontal,12).frame(height:40)
                         .background(P.canopySoft,in:RoundedRectangle(cornerRadius:12)).contentShape(Rectangle())
@@ -158,6 +158,7 @@ struct PopoverView: View {
         .frame(width: 360)
         .frame(maxHeight: maximumHeight)
         .fixedSize(horizontal: false, vertical: true)
+        .environment(\.locale, ECUL10n.locale)
         .background { backdrop }
         .onExitCommand { state.hideCommandBox() }
     }
@@ -182,7 +183,7 @@ struct PopoverView: View {
 
     private var activity: some View {
         VStack(spacing: 0) {
-            if let a = state.answer {
+            if let a = state.displayedAnswer {
                 Divider().overlay(P.hairline)
                 answerCard(a).padding(14)
             }
@@ -201,14 +202,14 @@ struct PopoverView: View {
 
     var statusText: (String, Color) {
         switch state.status {
-        case .off:return ("待机",P.ink2)
-        case .connecting:return ("连接中",P.canopy)
-        case .unreachable:return ("离线",P.cutaway)
+        case .off:return (ECUL10n.text("待机"),P.ink2)
+        case .connecting:return (ECUL10n.text("连接中"),P.canopy)
+        case .unreachable:return (ECUL10n.text("离线"),P.cutaway)
         case .connected:
             let status = sample != nil ? state.label:state.menuBarActivity.displayLabel
-            if !showDetails && state.answerIsProblem && state.answer != nil { return ("需要处理", P.cutaway) }
-            if status == .idle && state.session?.isExecuting == true { return ("执行中", P.canopy) }
-            return (state.listening ? "聆听中":status.consoleTitle,status == .error ? P.cutaway:P.canopy)
+            if !showDetails && state.answerIsProblem && state.answer != nil { return (ECUL10n.text("需要处理"), P.cutaway) }
+            if status == .idle && state.session?.isExecuting == true { return (ECUL10n.text("执行中"), P.canopy) }
+            return (state.listening ? ECUL10n.text("聆听中"):status.consoleTitle,status == .error ? P.cutaway:P.canopy)
         }
     }
 
@@ -224,7 +225,7 @@ struct PopoverView: View {
             Text(note).font(T.callout).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             Spacer(minLength: 0)
-            if failed { Button("重试") { state.connect() }.buttonStyle(LinkButton()) }
+            if failed { Button(ECUL10n.text("重试")) { state.connect() }.buttonStyle(LinkButton()) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -232,9 +233,9 @@ struct PopoverView: View {
     func modelOffer(_ offer: ModelChoice.Offer) -> some View {
         HStack(spacing:9) {
             Image(systemName:"cpu").foregroundStyle(P.canopy)
-            Text(state.provider=="Demo" ? "演示模式":"模型待配置").font(T.headline)
+            Text(state.provider=="Demo" ? ECUL10n.text("演示模式"):ECUL10n.text("模型待配置")).font(T.headline)
             Spacer()
-            Button("设置模型") {openModels()}.buttonStyle(LinkButton(color:P.canopy))
+            Button(ECUL10n.text("设置模型")) {openModels()}.buttonStyle(LinkButton(color:P.canopy))
         }.padding(10).background(P.surfaceSunken,in:RoundedRectangle(cornerRadius:10))
     }
 
@@ -257,19 +258,19 @@ struct PopoverView: View {
                     .background(P.surface.opacity(solid || showDetails ? 0 : 0.72), in: Capsule())
                     .contentShape(Capsule())
                 }
-                .help(showDetails ? "收起详情" : "展开详情")
-                .accessibilityLabel(showDetails ? "收起详情" : "展开详情")
+                .help(showDetails ? ECUL10n.text("收起详情") : ECUL10n.text("展开详情"))
+                .accessibilityLabel(showDetails ? ECUL10n.text("收起详情") : ECUL10n.text("展开详情"))
                 .accessibilityValue(statusText.0)
                 Button {
                     openHistory()
                 } label: {
                     Image(systemName:"clock.arrow.circlepath").frame(width:25,height:28).contentShape(Rectangle())
-                }.help("历史记录").accessibilityLabel("历史记录")
+                }.help(ECUL10n.text("历史记录")).accessibilityLabel(ECUL10n.text("历史记录"))
                 Button {
                     openSettings()
                 } label:{
                     Image(systemName:"gearshape").frame(width:25,height:28).contentShape(Rectangle())
-                }.help("设置").accessibilityLabel("设置")
+                }.help(ECUL10n.text("设置")).accessibilityLabel(ECUL10n.text("设置"))
                 Button {
                     state.hideCommandBox()
                 } label: {
@@ -278,19 +279,23 @@ struct PopoverView: View {
                         .frame(width: 25, height: 28).contentShape(Rectangle())
                 }
                 .keyboardShortcut("w", modifiers: .command)
-                .help("关闭窗口（⌘W），任务会继续运行")
-                .accessibilityLabel("关闭窗口")
+                .help(ECUL10n.text("关闭窗口（⌘W），任务会继续运行"))
+                .accessibilityLabel(ECUL10n.text("关闭窗口"))
             }.font(.system(size:15,weight:.medium)).foregroundStyle(P.ink)
                 .buttonStyle(PressStyle()).padding(.horizontal,14)
         }.frame(height:34).padding(.top,12)
     }
 
-    func submit() {
+    func submit(_ value: String) {
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if state.draft != value { state.draft = value }
         if let sample { sample.submit() }
-        else {state.ask(state.draft)}
+        else { state.ask(value) }
     }
+
     var askField: some View {
-        let empty=state.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+        let hint = state.listening ? ECUL10n.text("正在聆听…") :
+            (sample == nil && state.provider == "MCP" ? ECUL10n.text("输入任务（自备模型，与 MCP 并行）…") : ECUL10n.text("输入任务…"))
         return HStack(spacing:10) {
             Button {
                 if sample != nil {state.listening.toggle()}
@@ -302,24 +307,13 @@ struct PopoverView: View {
                     .contentShape(Circle())
             }
             .buttonStyle(PressStyle())
-            .accessibilityLabel(state.listening ? "停止聆听":"语音输入")
-            .help("按住 \(state.companion.talk.display) 说话")
-            TextField(state.listening ? "正在聆听…" : (sample == nil && state.provider == "MCP" ? "输入任务（自备模型，与 MCP 并行）…" : "输入任务…"), text: $state.draft)
-                .textFieldStyle(.plain)
-                .font(.system(size:14,weight:.medium))
-                .foregroundStyle(P.ink)
-                .focused($askFocused)
-                .onSubmit {submit()}
-            Button {submit()} label:{
-                Image(systemName:"arrow.up").font(.system(size:16,weight:.bold))
-                    .foregroundStyle(empty ? P.canopy:.white)
-                    .frame(width:31,height:31)
-                    .background(empty ? P.canopySoft:P.canopy,in:RoundedRectangle(cornerRadius:9))
-                    .contentShape(Rectangle())
-            }.buttonStyle(PressStyle()).accessibilityLabel("执行任务").help("执行任务（回车）")
-                .disabled(empty).animation(Theme.Motion.snappy,value:empty)
+            .accessibilityLabel(state.listening ? ECUL10n.text("停止聆听"):ECUL10n.text("语音输入"))
+            .help(ECUL10n.choose("按住 \(state.companion.talk.display) 说话", "Hold \(state.companion.talk.display) to talk"))
+            TaskComposer(text: $state.draft, focused: $askFocused, placeholder: hint, submit: submit)
+                .frame(maxWidth: .infinity)
+                .padding(.trailing, 5)
         }
-        .padding(.horizontal,7).frame(height:47)
+        .padding(.horizontal, 7).padding(.vertical, 8).frame(minHeight: 47)
         .background(insetColor, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 15, style: .continuous)
@@ -336,9 +330,9 @@ struct PopoverView: View {
             Text(note).font(T.caption).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if dismissable {
-                Button("知道了") { state.talkMovedNote = nil }.buttonStyle(LinkButton())
+                Button(ECUL10n.text("知道了")) { state.talkMovedNote = nil }.buttonStyle(LinkButton())
             } else {
-                Button("更改") { openSettings() }.buttonStyle(LinkButton())
+                Button(ECUL10n.text("更改")) { openSettings() }.buttonStyle(LinkButton())
             }
         }
     }
@@ -346,10 +340,10 @@ struct PopoverView: View {
     var mode:some View {
         let demo = sample != nil
         let names = demo ? [] : state.recipients(includeLive:state.live,forDisplay:true)
-        let source = state.captureMode == .screen ? "屏幕":(state.sharedApp ?? "选择应用")
-        let share = demo ? "本地预览":state.status != .connected ? "未共享":names.isEmpty ? "仅本机":
-            "\(source) → \(names.joined(separator:"、"))"
-        let details = demo ? "预览不会操作你的电脑。":Disclosure.indicator(capture:state.captureMode,targetApp:state.sharedApp,
+        let source = state.captureMode == .screen ? ECUL10n.text("屏幕"):(state.sharedApp ?? ECUL10n.text("选择应用"))
+        let share = demo ? ECUL10n.text("本地预览"):state.status != .connected ? ECUL10n.text("未共享"):names.isEmpty ? ECUL10n.text("仅本机"):
+            "\(source) → \(names.joined(separator:ECUL10n.choose("、", ", ")))"
+        let details = demo ? ECUL10n.text("预览不会操作你的电脑。"):Disclosure.indicator(capture:state.captureMode,targetApp:state.sharedApp,
                           recipients:names,active:state.menuBarActivity.isActive,voiceLocal:state.voiceStaysLocal)
         return VStack(alignment:.leading,spacing:10) {
             ModeSegments(mode: Binding(get: { previewChoice ?? state.modeChoice }, set: { choice in
@@ -364,21 +358,21 @@ struct PopoverView: View {
                 state.chooseMode(choice)
             }), driveAllowed: demo || state.driveConsent)
                 .disabled(!demo && state.inputPaused)
-                .alert("允许模型切换前后台？", isPresented: $confirmAutomatic) {
-                    Button("允许并开启自动") {
+                .alert(ECUL10n.text("允许模型切换前后台？"), isPresented: $confirmAutomatic) {
+                    Button(ECUL10n.text("允许并开启自动")) {
                         guard !state.inputPaused else { return }
                         state.driveConsent = true
                         state.chooseMode(.automatic)
                     }
-                    Button("取消", role: .cancel) {}
+                    Button(ECUL10n.text("取消"), role: .cancel) {}
                 } message: {
-                    Text("将开启「允许前台控制」。模型优先在后台操作，需要时会移动真实鼠标并发送键盘输入。连按两次 Esc 可停止。")
+                    Text(ECUL10n.text("将开启「允许前台控制」。模型优先在后台操作，需要时会移动真实鼠标并发送键盘输入。连按两次 Esc 可停止。"))
                 }
                 .onChange(of:state.modeChoice) { _,_ in
                     if !demo && state.onboarded && state.status == .off {state.connect()}
                 }
             if (previewChoice ?? state.modeChoice) == .automatic {
-                Text(demo ? "模型按步骤选择前后台，优先后台" : state.automaticStatus)
+                Text(demo ? ECUL10n.text("模型按步骤选择前后台，优先后台") : state.automaticStatus)
                     .font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
             }
             HStack(spacing:7) {
@@ -390,14 +384,14 @@ struct PopoverView: View {
                         Text(share).font(.system(size:12.5,weight:.semibold)).lineLimit(2)
                             .multilineTextAlignment(.leading)
                     }.foregroundStyle(P.canopy).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(details).accessibilityLabel(details)
+                }.buttonStyle(PressStyle()).help(details).accessibilityLabel(details)
                 Spacer(minLength:3)
-                Text("实时协作").font(.system(size:13,weight:.medium)).foregroundStyle(P.ink)
+                Text(ECUL10n.text("实时协作")).font(.system(size:13,weight:.medium)).foregroundStyle(P.ink)
                 Toggle("",isOn:Binding(get:{state.live},set:{
                     if demo {state.live=$0; state.listening=$0}
                     else {state.setLive($0)}
-                })).toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel("实时协作")
-                    .help(state.liveDetail ?? "将已共享的画面与麦克风持续发送给实时模型")
+                })).toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel(ECUL10n.text("实时协作"))
+                    .help(state.liveDetail ?? ECUL10n.text("将已共享的画面与麦克风持续发送给实时模型"))
             }.padding(.horizontal,2)
             if let liveDetail = state.liveDetail {
                 Text(liveDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
@@ -405,30 +399,30 @@ struct PopoverView: View {
             if sample == nil && state.supportsRealtimeVisual && state.showRealtimeVisualOption {
                 HStack(spacing:7) {
                     Image(systemName:"video.badge.checkmark").font(.system(size:12,weight:.medium)).foregroundStyle(P.canopy)
-                    Text("实时视觉控制").font(.system(size:12.5,weight:.medium)).foregroundStyle(P.ink)
+                    Text(ECUL10n.text("实时视觉控制")).font(.system(size:12.5,weight:.medium)).foregroundStyle(P.ink)
                     Spacer(minLength:3)
                     Toggle("",isOn:Binding(get:{state.realtimeVisual},set:{state.setRealtimeVisual($0)}))
-                        .toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel("实时视觉控制")
-                        .help("仅针对单个共享应用开启 30 fps 实时画面闭环操作（连按两次 Esc 可随时急停）")
+                        .toggleStyle(SkySwitch()).controlSize(.small).labelsHidden().accessibilityLabel(ECUL10n.text("实时视觉控制"))
+                        .help(ECUL10n.text("仅针对单个共享应用开启 30 fps 实时画面闭环操作（连按两次 Esc 可随时急停）"))
                     Button {
                         state.disableRealtimeVisualOption()
                     } label: {
                         Image(systemName:"xmark.circle.fill").font(.system(size:12)).foregroundStyle(P.ink3)
-                    }.buttonStyle(.plain).help("关闭并隐藏实时视觉控制开关与提示（可在 操作体验 中重新开启）").accessibilityLabel("关闭实时视觉控制")
+                    }.buttonStyle(PressStyle()).help(ECUL10n.text("关闭并隐藏实时视觉控制开关与提示（可在 操作体验 中重新开启）")).accessibilityLabel(ECUL10n.text("关闭实时视觉控制"))
                 }.padding(.horizontal,2)
                 if let rvDetail = state.realtimeVisualDetail {
                     HStack(alignment:.top,spacing:6) {
                         Text(rvDetail).font(T.caption).foregroundStyle(P.canopy).fixedSize(horizontal:false,vertical:true)
                         Spacer(minLength:4)
-                        if rvDetail.contains("单个共享应用") {
-                            Button("去选应用") { demo ? openSettings() : openAccess() }.buttonStyle(LinkButton())
+                        if state.realtimeNotice == .missingApp {
+                            Button(ECUL10n.text("去选应用")) { demo ? openSettings() : openAccess() }.buttonStyle(LinkButton())
                         }
-                        Button("关闭") { state.dismissRealtimeVisualNotice() }.buttonStyle(LinkButton())
+                        Button(ECUL10n.text("关闭")) { state.dismissRealtimeVisualNotice() }.buttonStyle(LinkButton())
                     }
                 }
             }
             if !demo && BrainLaunch.provider(named:state.provider).scripted && state.mode != .guide && state.mode != .drive {
-                Text("模拟运行").font(T.headline).foregroundStyle(P.canopy)
+                Text(ECUL10n.text("模拟运行")).font(T.headline).foregroundStyle(P.canopy)
             }
         }
     }
@@ -436,24 +430,29 @@ struct PopoverView: View {
     /// The latest answer in words: copy it, or type it into the field you were in.
     func answerCard(_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(text: state.answerIsProblem ? "需要处理" : "答复",
-                          trailing: AnyView(Button("关闭") { state.answer = nil }.buttonStyle(LinkButton())))
+            SectionHeader(text: state.answerIsProblem ? ECUL10n.text("需要处理") : ECUL10n.text("答复"),
+                          trailing: AnyView(Button(ECUL10n.text("关闭")) { state.answer = nil }.buttonStyle(LinkButton())))
             Text(text).font(T.body).foregroundStyle(P.ink).lineLimit(6).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) {
-                Button("复制") { state.copyAnswer() }.buttonStyle(SecondaryButton())
+                Button(ECUL10n.text("复制")) { state.copyAnswer() }.buttonStyle(SecondaryButton())
                 if !state.answerIsProblem {  // an error is for reading, never for typing into an app
-                    Button("插入") { state.insertAnswer() }.buttonStyle(SecondaryButton())
-                        .help("将答复插入之前的输入框")
+                    Button(ECUL10n.text("插入")) { state.insertAnswer() }.buttonStyle(SecondaryButton())
+                        .help(ECUL10n.text("将答复插入之前的输入框"))
                 } else {
-                    Button("复制报告") { state.copyReport() }.buttonStyle(SecondaryButton())
+                    Button(ECUL10n.text("复制报告")) { state.copyReport() }.buttonStyle(SecondaryButton())
                         .help(DiagnosticReport.contents)
-                    if text.contains("实时视觉控制") {
-                        Button("去选应用") { sample != nil ? openSettings() : openAccess() }.buttonStyle(SecondaryButton())
-                        Button("不再显示") { state.disableRealtimeVisualOption() }.buttonStyle(SecondaryButton())
-                    }
                 }
-                Spacer()
+                Spacer(minLength: 0)
+            }
+            if state.answerIsProblem, state.realtimeAnswer != nil {
+                HStack(spacing: 8) {
+                    if state.realtimeAnswer == .missingApp {
+                        Button(ECUL10n.text("去选应用")) { sample != nil ? openSettings() : openAccess() }.buttonStyle(SecondaryButton())
+                    }
+                    Button(ECUL10n.text("不再显示")) { state.disableRealtimeVisualOption() }.buttonStyle(SecondaryButton())
+                    Spacer(minLength: 0)
+                }
             }
         }
         .padding(10)
@@ -463,7 +462,7 @@ struct PopoverView: View {
     func now(_ t: TaskRecord) -> some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { ctx in
             VStack(alignment: .leading, spacing: 8) {
-                ConsoleSection(text:"当前任务")
+                ConsoleSection(text:ECUL10n.text("当前任务"))
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text(t.title).font(T.headline).foregroundStyle(P.ink).lineLimit(1)
@@ -472,14 +471,14 @@ struct PopoverView: View {
                         Button { if let sample { sample.stop() } else { state.stop() } } label: {
                             HStack(spacing: 4) {
                                 RoundedRectangle(cornerRadius: 1.5).fill(P.cutaway).frame(width: 7, height: 7)
-                                Text("停止").font(T.label).foregroundStyle(P.ink)
+                                Text(ECUL10n.text("停止")).font(T.label).foregroundStyle(P.ink)
                             }
                             .padding(.horizontal, 7).frame(height: 22)
                             .background(Capsule().fill(P.surface))
                             .overlay(Capsule().stroke(P.hairlineStrong, lineWidth: 0.5))
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("停止任务")
+                        .buttonStyle(PressStyle())
+                        .accessibilityLabel(ECUL10n.text("停止任务"))
                     }
                     .padding(.bottom, t.steps.isEmpty ? 0 : 8)
                     if !t.steps.isEmpty {
@@ -505,11 +504,11 @@ struct PopoverView: View {
     func stepRow(_ s: Step, time: Double) -> some View {
         HStack(spacing: 8) {
             StepGlyph(status: s.status, time: time).background(Circle().fill(P.surfaceSunken))
-            Text(s.text).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
+            Text(s.displayText).font(s.status == .active || s.status == .waiting ? T.headline : T.body)
                 .foregroundStyle(s.status == .todo ? P.ink3 : P.ink).lineLimit(1)
             Spacer()
             if s.status == .waiting {
-                Text("\(state.countdown) 秒").font(T.mono).foregroundStyle(P.hold)
+                Text(ECUL10n.choose("\(state.countdown) 秒", "\(state.countdown) s")).font(T.mono).foregroundStyle(P.hold)
             }
         }
         .frame(height: 24)
@@ -520,10 +519,10 @@ struct PopoverView: View {
     var recent:some View {
         VStack(alignment:.leading,spacing:6) {
             HStack {
-                ConsoleSection(text:"最近任务")
+                ConsoleSection(text:ECUL10n.text("最近任务"))
                 Spacer()
                 if sample == nil {
-                    Button("全部",action:openHistory).buttonStyle(LinkButton())
+                    Button(ECUL10n.text("全部"),action:openHistory).buttonStyle(LinkButton())
                 }
             }
             ForEach(state.recent) { task in

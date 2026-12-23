@@ -16,7 +16,8 @@ using std::string;
 using std::string_view;
 using std::filesystem::path;
 constexpr string_view server = "ex_c_use";
-constexpr string_view marker = "Ex C-use";
+constexpr string_view marker = "Wingpin";
+constexpr string_view legacy_marker = "Ex C-use";
 constexpr string_view old_marker = "C-use Archive";
 
 void require(bool ok) {
@@ -64,7 +65,7 @@ std::vector<Entry> allowed_entries(string_view client, const path& app) {
     const bool typed = client == "claude-code" || client == "vscode";
     const std::vector<string> args{"--client", string(client)};
     std::vector<Entry> entries;
-    for (const auto& root : {app, path("/Applications/Ex C-use.app"), path("/Applications/C-use Archive.app")}) {
+    for (const auto& root : {app, path("/Applications/Wingpin.app"), path("/Applications/Ex C-use.app"), path("/Applications/C-use Archive.app")}) {
         for (const auto* name : {"ecu-mcp", "cua-mcp"}) {
             entries.push_back({(root / "Contents/MacOS" / name).string(), args, typed});
         }
@@ -152,7 +153,7 @@ bool matches(const toml::table& table, const Entry& entry) {
 // Editors sometimes reformat a managed TOML table. Only remove it if it
 // parses by itself and the rest of the file retains every unrelated value.
 string strip_table(const string& text, const toml::table& current, const Entry& entry) {
-    for (const auto label : {marker, old_marker}) {
+    for (const auto label : {marker, legacy_marker, old_marker}) {
         const string block = entry.block(label, false);
         if (auto at = text.find(block); at != string::npos) {
             return string(text).erase(at, block.size());
@@ -220,7 +221,7 @@ Patch change_yaml(const string& original, const std::vector<Entry>& allowed, boo
     const auto block = allowed.front().block(marker, true);
     string text = original;
     for (const auto& entry : allowed) {
-        for (const auto label : {marker, old_marker}) {
+        for (const auto label : {marker, legacy_marker, old_marker}) {
             const auto previous = entry.block(label, true);
             auto at = text.find(previous);
             if (at == string::npos) continue;
@@ -229,14 +230,17 @@ Patch change_yaml(const string& original, const std::vector<Entry>& allowed, boo
             if (remove) {
                 replace_once(text, "# C-use Archive empty-list", "[]");
                 replace_once(text, "# Ex C-use empty-list", "[]");
+                replace_once(text, "# Wingpin empty-list", "[]");
                 return {text, true};
             }
             if (previous == block) return {original, true};
-            replace_once(text, "# C-use Archive empty-list", "# Ex C-use empty-list");
+            replace_once(text, "# C-use Archive empty-list", "# Wingpin empty-list");
+            replace_once(text, "# Ex C-use empty-list", "# Wingpin empty-list");
             return {text + block, false};
         }
     }
-    require(text.find(server) == string::npos && text.find("# Ex C-use begin") == string::npos &&
+    require(text.find(server) == string::npos && text.find("# Wingpin begin") == string::npos &&
+            text.find("# Ex C-use begin") == string::npos &&
             text.find("# C-use Archive begin") == string::npos);
     if (remove) return {original, false};
     static const std::regex managed(R"(\b(mcp-manager|mcp|servers)\b['"]?\s*(:|$|#))", std::regex::icase);
@@ -255,7 +259,7 @@ Patch change_yaml(const string& original, const std::vector<Entry>& allowed, boo
     }
     if (empty_list) {
         auto at = text.starts_with("[]") ? 0 : text.find("\n[]") + 1;
-        text.replace(at, 2, "# Ex C-use empty-list");
+        text.replace(at, 2, "# Wingpin empty-list");
     }
     return {text + block, false};
 }

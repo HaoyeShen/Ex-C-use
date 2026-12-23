@@ -31,7 +31,7 @@ public final class BrainProcess {
     /// `port`: where the brain listens. `requested`: the port of the brain
     /// URL; they differ when another program held it (public #1048).
     private var owner: (token: String, host: String, port: Int, requested: Int)?
-    /// Is the program on host:port a Ex C-use brain? Replaced in tests.
+    /// Is the program on host:port a Wingpin brain? Replaced in tests.
     public var isArchiveBrain: (String, Int) -> Bool = { BrainProcess.probe(host: $0, port: $1) }
     /// How many ports after the brain URL's port are tried when another
     /// program holds it (18766 to 18775 for the default 18765).
@@ -163,7 +163,7 @@ public final class BrainProcess {
             var port = ep.port
             if Self.listening(host: ep.host, port: ep.port) {
                 if isArchiveBrain(ep.host, ep.port) {
-                    // A Ex C-use brain someone else runs: never given our keys.
+                    // A Wingpin brain someone else runs: never given our keys.
                     DispatchQueue.main.async { done(.alreadyRunning) }
                     return
                 }
@@ -191,7 +191,7 @@ public final class BrainProcess {
         return (port + 1...min(port + count, 65535)).first(where: isFree)
     }
 
-    /// A Ex C-use brain upgrades a WebSocket on any path and closes one on a
+    /// A Wingpin brain upgrades a WebSocket on any path and closes one on a
     /// path other than /v1/session with 1008 "expected /v1/session"
     /// before any session exists. So a
     /// request to another path tells it apart from Docker Desktop, a web

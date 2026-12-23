@@ -4,6 +4,7 @@ import Foundation
 public enum EventType {
     // client -> brain
     public static let sessionCreate = "session.create"
+    public static let sessionSettings = "session.settings"
     public static let inputTextAppend = "input.text.append"
     public static let inputAudioEnd = "input.audio.end"
     public static let commandResults = "computer.command.results"
@@ -118,13 +119,24 @@ public struct SessionCreate: Codable, Equatable, Sendable {
     /// false: the user turned confirmations off; the brain asks only before
     /// quitting an app or closing a window or tab.
     public var confirmations: Bool?
+    public static let minMaxConsecutiveRefusals = 1
+    public static let defaultMaxConsecutiveRefusals = 8
+    public static let maxMaxConsecutiveRefusals = 30
+
+    public static func clampMaxConsecutiveRefusals(_ value: Int) -> Int {
+        guard value > 0 else { return defaultMaxConsecutiveRefusals }
+        return min(maxMaxConsecutiveRefusals, max(minMaxConsecutiveRefusals, value))
+    }
+
     /// Optional features this client implements: "ax.query", "live", "voice.out",
     /// "draw" (shapes, ink and the answer card), "draw.visible" (drawings are in the frames).
     public var capabilities: [String]?
+    /// Safe pre-delivery refusals allowed in a row before pausing (1...30, nil = default 8).
+    public var max_consecutive_refusals: Int?
 
     public init(client: String = ExCUse.clientName, displays: [DisplayInfo], mode: InputMode, inputBackend: String, targetApp: String? = nil,
                 capture: CaptureMode = .defaultMode, confirmations: Bool = true,
-                capabilities: [String]? = ExCUse.capabilities) {
+                capabilities: [String]? = ExCUse.capabilities, maxConsecutiveRefusals: Int? = nil) {
         self.client = client
         self.displays = displays
         self.modes = mode == .dryRun ? ["dry-run"] : ["dry-run", mode.rawValue]
@@ -137,6 +149,7 @@ public struct SessionCreate: Codable, Equatable, Sendable {
         self.capture = capture.rawValue
         self.confirmations = confirmations ? nil : false
         self.capabilities = capabilities
+        self.max_consecutive_refusals = maxConsecutiveRefusals.map(Self.clampMaxConsecutiveRefusals)
     }
 }
 
@@ -586,6 +599,10 @@ public struct ControlCue: Codable, Equatable, Sendable {
 }
 
 public struct WireCommand: Codable, Equatable, Sendable {
+    /// Optional, paired assertions for one explicit address-bar action.
+    /// Never copy the URL into command logs, previews or receipts.
+    public var browser_guard: String?
+    public var browser_url: String?
     public var video_epoch: String?
     public var cue: ControlCue?
     public var activity: ControlPlan?
@@ -795,13 +812,14 @@ public struct ErrorEvent: Codable, Equatable, Sendable {
 
 public enum ArchiveProfile {
     public static let brainURL = "ws://127.0.0.1:18765/v1/session"
-    public static let title = "Ex C-use"
+    public static let title = "Wingpin"
+    public static let shortTitle = "WPin"
 }
 
 public enum ExCUse {
-    public static let version = "1.3.20"
-    public static let clientName = "Ex C-use.app/\(version)"
-    /// Value put in kCGEventSourceUserData on every event Ex C-use posts, so the
+    public static let version = "1.3.21"
+    public static let clientName = "Wingpin.app/\(version)"
+    /// Value put in kCGEventSourceUserData on every event Wingpin posts, so the
     /// listen-only tap can tell agent input from user input.
     public static let eventTag: Int64 = 0x4355_4152
     public static let defaultBrainURL = "ws://127.0.0.1:18765/v1/session"

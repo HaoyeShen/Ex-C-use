@@ -6,8 +6,8 @@ import SwiftUI
 /// Transparent panel covering one screen at screen-saver level. Click-through
 /// everywhere except over a pill (stop, cancel, now): `OverlayController`
 /// turns mouse events on only while the pointer is over one. Never activates
-/// Ex C-use. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
-/// user lets the model see Ex C-use.
+/// Wingpin. `sharingType = .none` keeps it out of ScreenCaptureKit unless the
+/// user lets the model see Wingpin.
 final class OverlayPanel: NSPanel {
     let displayID: CGDirectDisplayID
 
@@ -33,7 +33,7 @@ final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }  // Esc on the confirmation pill
     override var canBecomeMain: Bool { false }
 
-    /// Input Ex C-use posted itself never reaches the pill: the agent cannot
+    /// Input Wingpin posted itself never reaches the pill: the agent cannot
     /// answer its own question.
     override func sendEvent(_ event: NSEvent) {
         if Self.dropsInjected(event.type, event.cgEvent) { return }
@@ -89,10 +89,16 @@ struct OverlayRootView: View {
                 }
             }
             if model.visible && onThisScreen && model.displayOpacity > 0 {
+                let tap = model.sparks.last { spark in
+                    spark.visible(at: pose.time) && abs(spark.point.x - pose.tip.x) < 2 &&
+                        abs(spark.point.y - pose.tip.y) < 2
+                }
                 BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time, breath: pose.breath,
-                          burst: model.burstStart.map { pose.time - $0 }, skin:model.skin)
-                    .scaleEffect(pose.scale, anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
-                    .rotationEffect(.degrees(pose.tilt), anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
+                          burst: model.burstStart.map { pose.time - $0 }, skin: model.skin,
+                          pressAge: tap.map { pose.time - $0.time }, dragging: model.isDragging,
+                          travel: abs(pose.tilt) / Theme.Buddy.maxTilt)
+                    .scaleEffect(Theme.Motion.reduce ? 1 : pose.scale, anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
+                    .rotationEffect(.degrees(Theme.Motion.reduce ? 0 : pose.tilt * 0.48), anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
                     .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
                     .opacity(model.displayOpacity)
                     .allowsHitTesting(false)
@@ -213,7 +219,7 @@ struct PillContent: View {
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
             } else if [.error,.paused,.done].contains(model.state) && !model.labelText.isEmpty {
-                LabelPill(state: model.state, text: model.state == .paused ? "已暂停" : model.state == .done ? "已完成" : model.labelText, time: time, skin:model.skin, onStop: { model.onStop?() })
+                LabelPill(state: model.state, text: model.labelText, time: time, skin:model.skin, onStop: { model.onStop?() })
             }
         }
         .animation(Theme.Motion.snappy, value: model.state)
@@ -221,7 +227,7 @@ struct PillContent: View {
 }
 
 /// CADisplayLink retains its target. Keep the controller weak so closing
-/// Ex C-use never leaves a clock running on the main run loop.
+/// Wingpin never leaves a clock running on the main run loop.
 private final class FrameTarget: NSObject {
     weak var owner: OverlayController?
     @objc func frame(_ sender: CADisplayLink) {
@@ -317,13 +323,13 @@ public final class OverlayController {
         drawing.hide()
     }
 
-    /// Let the model see Ex C-use: include the overlay in screen capture.
+    /// Let the model see Wingpin: include the overlay in screen capture.
     public func setVisibleToCapture(_ on: Bool) {
         visibleToCapture = on
         panels.forEach { $0.sharingType = on ? .readOnly : .none }
     }
 
-    /// True when the user lets the model see Ex C-use: then anything on the
+    /// True when the user lets the model see Wingpin: then anything on the
     /// pill can reach the model through a frame.
     public private(set) var visibleToCapture = false
 

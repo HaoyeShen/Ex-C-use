@@ -53,7 +53,7 @@ public struct ObservedInput: Equatable, Sendable {
     public enum Kind: String, Sendable { case keyDown, keyUp, flagsChanged, mouseDown, mouseUp, mouseMove, mouseDrag, scroll }
     public var kind: Kind
     public var keyCode: UInt16?
-    /// kCGEventSourceUserData of the event; Ex C-use tags its own events.
+    /// kCGEventSourceUserData of the event; Wingpin tags its own events.
     public var userData: Int64
     public var time: Double
     /// Pointer location (Quartz global points) for mouse events, when known.

@@ -214,7 +214,7 @@ class Bridge:
                 await self.close()
             else:
                 writer.close()
-            raise ValueError("ECU 连接中断。")
+            raise ValueError("WPin 连接中断。")
         reply = json.loads(raw.decode("utf-8"))
         keep = continuous and bool(reply.get("continuous"))
         if keep:
@@ -231,7 +231,7 @@ class Bridge:
             raise ValueError(reply["error"])
         if "value" in reply:
             return reply["value"]
-        raise ValueError("Ex C-use 未连接。")
+        raise ValueError("Wingpin 未连接。")
 
 
 @contextlib.asynccontextmanager

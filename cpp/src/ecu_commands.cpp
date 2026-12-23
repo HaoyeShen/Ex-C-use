@@ -211,28 +211,55 @@ std::string normalize_key(std::string_view raw) {
         {"ralt", "rightoption"}, {"rightalt", "rightoption"},
         {"win", "cmd"}, {"super", "cmd"}, {"meta", "cmd"}, {"command", "cmd"}, {"cmd", "cmd"},
         {"rwin", "rightcmd"}, {"rcmd", "rightcmd"}, {"rightcommand", "rightcmd"},
-        {"esc", "escape"}, {"enter", "return"}, {"del", "delete"}, {"bs", "backspace"},
+        {"⌘", "cmd"}, {"⌃", "control"}, {"ctl", "control"}, {"⌥", "option"}, {"⇧", "shift"},
+        {"esc", "escape"}, {"del", "forwarddelete"}, {"bs", "delete"}, {"bksp", "delete"},
+        {"backspace", "delete"}, {"退格", "delete"}, {"退格键", "delete"},
+        {"空格", "space"}, {"空格键", "space"}, {"制表", "tab"}, {"制表键", "tab"},
+        {"退出键", "escape"},
+        {"enter", "return"}, {"ret", "return"}, {"↩", "return"}, {"↩︎", "return"},
+        {"↩️", "return"}, {"⏎", "return"}, {"回车", "return"}, {"回车键", "return"},
         {"pgup", "pageup"}, {"pgdn", "pagedown"}, {"spacebar", "space"},
+        {"page_up", "pageup"}, {"page_down", "pagedown"}, {"arrowleft", "left"}, {"arrowright", "right"},
+        {"arrowup", "up"}, {"arrowdown", "down"}, {"↑", "up"}, {"↓", "down"}, {"←", "left"}, {"→", "right"},
+        {"上方向键", "up"}, {"下方向键", "down"}, {"左方向键", "left"}, {"右方向键", "right"},
+        {"minus", "-"}, {"equal", "="}, {"equals", "="}, {"comma", ","}, {"period", "."}, {"slash", "/"},
+        {"backslash", "\\"}, {"semicolon", ";"}, {"quote", "'"}, {"backtick", "`"}, {"grave", "`"}, {"plus", "+"},
     };
     auto it = kMap.find(k);
     return std::string(it != kMap.end() ? it->second : k);
 }
 
+// Keep the Hub parser in lockstep with ArchiveCore.Keys, including its
+// hardware distinction between Backspace and Forward Delete. Unknown key
+// names are syntax errors, not actions the model can claim it has executed.
+static bool supported_key(std::string_view name) {
+    if (name.size() == 1) {
+        constexpr std::string_view codes = "abcdefghijklmnopqrstuvwxyz0123456789=+-][';\\,/.`";
+        return codes.find(name.front()) != std::string_view::npos;
+    }
+    static const std::unordered_set<std::string_view> named = {
+        "return", "tab", "space", "delete", "escape", "forwarddelete", "home", "end", "pageup", "pagedown",
+        "left", "right", "down", "up", "help", "capslock", "f1", "f2", "f3", "f4", "f5", "f6", "f7",
+        "f8", "f9", "f10", "f11", "f12", "volumeup", "volumedown", "mute", "cmd", "shift", "option",
+        "control", "fn", "rightcmd", "rightshift", "rightoption", "rightcontrol"
+    };
+    return named.contains(name);
+}
+
 std::optional<std::vector<std::string>> parse_combo(std::string_view combo) {
     combo = trim(combo);
-    if (combo.empty()) return std::nullopt;
+    if (combo.empty() || combo == "+") return std::nullopt;
     std::vector<std::string> parts;
-    size_t start = 0;
-    while (start <= combo.size()) {
-        size_t pos = combo.find('+', start);
-        std::string_view token = (pos == std::string_view::npos) ? combo.substr(start) : combo.substr(start, pos - start);
-        std::string norm = normalize_key(token);
-        if (norm.empty()) return std::nullopt;
+    while (true) {
+        const bool final_plus = !parts.empty() && combo == "+";
+        const auto pos = final_plus ? std::string_view::npos : combo.find('+');
+        std::string norm = normalize_key(combo.substr(0, pos));
+        if (!supported_key(norm)) return std::nullopt;
         parts.push_back(std::move(norm));
         if (pos == std::string_view::npos) break;
-        start = pos + 1;
+        combo.remove_prefix(pos + 1);
     }
-    return parts.empty() ? std::nullopt : std::optional<std::vector<std::string>>(std::move(parts));
+    return parts;
 }
 
 std::string quote_string(std::string_view text) {
@@ -392,7 +419,23 @@ std::optional<ParseResult> parse_line(std::string_view line) {
         return ParseResult(std::move(cmd));
     }
 
+    if (verb == "press" || verb == "hold" || verb == "release") {
+        // Only normalize explicit key syntax. Never infer a Return from type,
+        // prose, a URL, or an arbitrary quoted key name.
+        if (rest.size() > 1 && rest.back() == '\x60') return make_err("请检查按键引号", cleaned);
+        if (rest.size() > 1 && rest.front() == '(' && rest.back() == ')')
+            rest = trim(rest.substr(1, rest.size() - 2));
+    }
     if (verb == "press") {
+        for (const auto& [left, right] : {std::pair<std::string_view, std::string_view>{"\"", "\""},
+                                         {"'", "'"}, {"“", "”"}, {"‘", "’"}}) {
+            if (rest.size() <= left.size() + right.size() || !rest.starts_with(left) || !rest.ends_with(right))
+                continue;
+            auto key = rest.substr(left.size(), rest.size() - left.size() - right.size());
+            if (normalize_key(key) != "return") return make_err("仅支持带引号的回车键", cleaned);
+            rest = key;
+            break;
+        }
         auto keys = parse_combo(rest);
         if (!keys) return make_err("press expects key or combo", cleaned);
         ecu::json::Value::Array arr;
@@ -407,9 +450,16 @@ std::optional<ParseResult> parse_line(std::string_view line) {
         const std::string target = to_lower(toks[0]);
         if (target == "mouse") {
             cmd.verb = (verb == "hold") ? "hold_mouse" : "release_mouse";
-            cmd.args["button"] = (toks.size() >= 2) ? to_lower(toks[1]) : "left";
+            const std::string button = toks.size() >= 2 ? to_lower(toks[1]) : "left";
+            if (toks.size() > 2 || (button != "left" && button != "right" && button != "middle"))
+                return make_err("请指定一个有效的鼠标按键", cleaned);
+            cmd.args["button"] = button;
+        } else if (verb == "release" && to_lower(rest) == "all") {
+            cmd.args["key"] = "all";
         } else {
-            cmd.args["key"] = normalize_key(target);
+            auto keys = parse_combo(rest);
+            if (!keys || keys->size() != 1) return make_err("请只指定一个按键", cleaned);
+            cmd.args["key"] = keys->front();
         }
         return ParseResult(std::move(cmd));
     }

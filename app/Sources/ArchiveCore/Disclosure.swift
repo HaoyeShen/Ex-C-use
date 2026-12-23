@@ -1,6 +1,6 @@
 import Foundation
 
-/// What Ex C-use tells people about the data it sends, and to whom. Pure, so
+/// What Wingpin tells people about the data it sends, and to whom. Pure, so
 /// the wording is tested and the same in onboarding, the popover and the
 /// menu bar.
 public enum Disclosure {
@@ -11,10 +11,10 @@ public enum Disclosure {
         case "openrouter": return "OpenRouter"
         case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
         case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
-        case "archive-external": return "已接入客户端及其模型"
-        case "codex-key": return "Codex API Key 配置的模型服务"
-        case "claude-code": return "Claude Code 配置的模型服务"
-        case "dsh": return "DeepSeek Harness 配置的模型服务"
+        case "archive-external": return ECUL10n.text("已接入客户端及其模型")
+        case "codex-key": return ECUL10n.text("Codex API Key 配置的模型服务")
+        case "claude-code": return ECUL10n.text("Claude Code 配置的模型服务")
+        case "dsh": return ECUL10n.text("DeepSeek Harness 配置的模型服务")
         case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
         case "anthropic", "claude": return "Anthropic"
         case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
@@ -80,7 +80,7 @@ public enum Disclosure {
     /// `baseURL`: a self-hosted vendor's address as the brain reads it.
     public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
         guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw == unknownSpeechSpec { return "未知语音转文字服务" }
+        if raw == unknownSpeechSpec { return ECUL10n.text("未知语音转文字服务") }
         let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
         let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
         let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
@@ -93,7 +93,7 @@ public enum Disclosure {
         return company
     }
 
-    /// Who receives data while Ex C-use runs: the planner's company (with the
+    /// Who receives data while Wingpin runs: the planner's company (with the
     /// model's company when a router forwards it), the Live model's (pass it
     /// only while Live is on), and OpenAI when its key is saved
     /// (push-to-talk speech-to-text and the safety check).
@@ -229,12 +229,12 @@ public enum Disclosure {
     /// With memory on (the default) it also says what memory sends.
     public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            let base = "Ex C-use reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
+            let base = "Wingpin reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
             return memoryOn ? base + " " + memoryLocal : base
         }
         let base = voiceLocal
-            ? "Ex C-use sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "Ex C-use sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
+            ? "Wingpin sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
+            : "Wingpin sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
         return memoryOn ? base + " " + memorySent : base
     }
 
@@ -258,7 +258,7 @@ public enum Disclosure {
         guard let recipient else {
             return "Notes for one app stay on this Mac: the model you picked runs here."
         }
-        return "Notes for one app go to \(recipient) with requests while that app is the one Ex C-use works in or the one in front."
+        return "Notes for one app go to \(recipient) with requests while that app is the one Wingpin works in or the one in front."
     }
 
     /// Memory (Settings > Privacy), when the model is remote.
@@ -326,7 +326,7 @@ public enum Disclosure {
     /// The line under it, next to the Private mode link.
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
 
-    /// The menu-bar line. While Ex C-use works on something (a task, push to
+    /// The menu-bar line. While Wingpin works on something (a task, push to
     /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
     /// frames stay with the brain on this Mac until you ask: "Shared with
     /// OpenAI when you ask".

@@ -24,6 +24,26 @@ func onboardingState() -> AppState {
 }
 
 @Suite(.serialized) struct ArchiveHubTests {
+    @MainActor @Test func forwardBackAndDirectOpenHaveDistinctMotion() {
+        let nav = ArchiveNavigation("settings")
+        func motion(_ reduce: Bool = false) -> SettingsPageMotion {
+            SettingsPageMotion(direction: nav.direction, reduced: reduce)
+        }
+        #expect(motion().offset == 0)
+        nav.show(.history)
+        #expect(motion().offset > 0 && motion().duration <= 0.22)
+        nav.showTask("fixture")
+        #expect(motion().offset > 0)
+        #expect(motion(true).offset == 0 && motion(true).scale == 1)
+        nav.back()
+        #expect(nav.section == .history && motion().offset < 0)
+        #expect(motion(true).offset == 0 && motion(true).duration <= 0.1)
+        nav.back()
+        #expect(nav.screen == .list && motion().offset < 0)
+        nav.open("model")
+        #expect(motion().offset == 0 && nav.section == .model)
+    }
+
     @MainActor @Test func hubRoutesReturnToThePreviousPageWithoutSkippingConsent() {
         let nav = ArchiveNavigation("settings")
         #expect(nav.screen == .list)
@@ -54,7 +74,8 @@ func onboardingState() -> AppState {
         #expect(nav.screen == .list)
     }
 
-    @MainActor @Test func narrowHubOpensEachRowAndReturnsInOneWindow() async throws {
+    @MainActor @Test(arguments: [false, true])
+    func narrowHubOpensEachRowAndReturnsInOneWindow(darkHome: Bool) async throws {
         _ = NSApplication.shared
         let swap = SwapModel()
         let state = swap.sample.model
@@ -68,6 +89,7 @@ func onboardingState() -> AppState {
                          variant: variant, state: status, hasSkill: status == "loaded")
         }
         let window = AppWindows.make("settings", state: state, swap: swap, links: HarnessInventory(snapshot:rows))
+        window.appearance = NSAppearance(named: darkHome ? .darkAqua : .aqua)
         window.isReleasedWhenClosed = false
         window.alphaValue = 0
         window.orderBack(nil)
@@ -108,26 +130,60 @@ func onboardingState() -> AppState {
             [parent] + parent.subviews.flatMap(descendants)
         }
 
-        try await settle("list")
-        #expect(nav.screen == .list)
-        // The five 296 × 64 point buttons have 32-point side margins and
-        // 10-point gaps. Hit testing must stop at the painted edges.
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds))
-        view.cacheDisplay(in:view.bounds, to:bitmap)
-        func red(_ x: CGFloat, _ y: CGFloat) throws -> CGFloat {
-            let px = Int(x * CGFloat(bitmap.pixelsWide) / size.width)
-            let py = Int(y * CGFloat(bitmap.pixelsHigh) / size.height)
-            return try #require(bitmap.colorAt(x:px, y:py)?.usingColorSpace(.sRGB)).redComponent
+        // Switch the same native window in place. The title and five button
+        // faces should track the appearance without rebuilding navigation.
+        for dark in [!darkHome, darkHome] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(dark ? "list-dark" : "list")
+            #expect(nav.screen == .list)
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            func luminance(_ x: Int, _ y: Int) throws -> CGFloat {
+                let px = x * bitmap.pixelsWide / Int(size.width)
+                let py = y * bitmap.pixelsHigh / Int(size.height)
+                let c = try #require(bitmap.colorAt(x: px, y: py)?.usingColorSpace(.sRGB))
+                return 0.2126 * c.redComponent + 0.7152 * c.greenComponent + 0.0722 * c.blueComponent
+            }
+            func isInk(_ x: Int, _ y: Int) throws -> Bool {
+                let value = try luminance(x, y)
+                return dark ? value > 0.67 : value < 0.53
+            }
+            let logo = try (16...201).filter { x in
+                try (36...84).contains { y in try isInk(x, y) }
+            }
+            let logoWidth = try #require(logo.last) - #require(logo.first)
+            #expect(logoWidth >= 148)
+            for index in 0..<5 {
+                let center = 130 + 74 * index
+                let label = try (90...270).filter { x in
+                    try (-10...10).contains { y in try isInk(x, center + y) }
+                }
+                let left = try #require(label.first)
+                let right = try #require(label.last)
+                // Four Chinese characters at 18 pt with 0.6 pt tracking.
+                #expect((66...76).contains(right - left + 1))
+                #expect(abs(CGFloat(left + right) / 2 - size.width / 2) <= 2)
+                // The glass is brighter than the gradient on both sides.
+                for (inside, outside) in [(36, 28), (324, 332)] {
+                    let face = try luminance(inside, center)
+                    let gap = try luminance(outside, center)
+                    #expect(face > gap)
+                }
+                // Allow the smooth color gradient, never icons or arrows.
+                for region in [44...85, 275...316] {
+                    let hasGlyph = try region.contains { x in
+                        try (-17...17).contains { dy in try isInk(x, center + dy) }
+                    }
+                    #expect(!hasGlyph)
+                }
+            }
         }
-        let logo = try (16...207).filter { x in
-            try (36...84).contains { y in try red(CGFloat(x), CGFloat(y)) < 0.6 }
-        }
-        let logoWidth = try #require(logo.last) - #require(logo.first)
-        #expect(logoWidth >= 148)
+
+        // Five 296 × 64 point buttons, 32 point side margins and 10 point
+        // gaps. Translucent borders and shadows must not expand the hit area.
         for i in 0..<4 {
             let y = 167 + 74 * CGFloat(i)
             for x: CGFloat in [48, 180, 312] {
-                #expect(try red(x, y) > 0.99)
                 try click(x, y)
                 try #require(nav.screen == .list)
             }
@@ -135,31 +191,8 @@ func onboardingState() -> AppState {
         for (index, item) in ArchivePage.allCases.enumerated() {
             let center = 130 + 74 * CGFloat(index)
             for x: CGFloat in [30, 330] {
-                #expect(try red(x, center) > 0.99)
                 try click(x, center)
                 try #require(nav.screen == .list)
-            }
-            for x: CGFloat in [34, 326] {
-                #expect(try red(x, center) < 0.985)
-            }
-            #expect(try red(248, center) < 0.985)
-            let label = try (90...270).filter { x in
-                try (-10...10).contains { y in try red(CGFloat(x), center + CGFloat(y)) < 0.55 }
-            }
-            let left = try #require(label.first)
-            let right = try #require(label.last)
-            // The four Chinese characters should occupy roughly 72 points at 18 pt.
-            #expect((66...74).contains(right - left + 1))
-            #expect(abs(CGFloat(left + right) / 2 - size.width / 2) <= 2)
-            // Both sides are plain button fill, including the former icon tile.
-            let fill = try red(248, center)
-            for region in [40...85, 275...320] {
-                let hasDecoration = try region.contains { x in
-                    try (-19...19).contains { y in
-                        abs(try red(CGFloat(x), center + CGFloat(y)) - fill) > 0.02
-                    }
-                }
-                #expect(!hasDecoration)
             }
             try click([34, 100, 180, 258, 326][index], center)
             try await settle(String(index))
@@ -209,6 +242,21 @@ func onboardingState() -> AppState {
             try await settle()
             #expect(nav.screen == .list)
         }
+        // Reverse navigation before a single transition can finish. A removed
+        // history page must not retain a search field or absorb the next click.
+        nav.show(.history)
+        try await Task.sleep(for: .milliseconds(32))
+        nav.showTask("sample")
+        try await Task.sleep(for: .milliseconds(32))
+        nav.back()
+        try await Task.sleep(for: .milliseconds(32))
+        nav.back()
+        try await settle()
+        #expect(nav.screen == .list)
+        #expect(!descendants(view).contains { ($0 as? NSTextField)?.isEditable == true })
+        try click(180, 130)
+        try await settle()
+        #expect(nav.section == .connections)
         AppWindows.navigate(to: "history", in: window)
         try await settle()
         #expect(nav.section == .history)
@@ -343,7 +391,7 @@ func onboardingState() -> AppState {
         left.stop()
         #expect(left.model.tasks.allSatisfy { $0.state != "active" })
         #expect(right.model.tasks.contains { $0.state == "active" })
-        #expect(ArchiveProfile.title == "Ex C-use")
+        #expect(ArchiveProfile.title == "Wingpin")
     }
 
     @MainActor @Test func allowNewControlRequiresConnectedSession() {

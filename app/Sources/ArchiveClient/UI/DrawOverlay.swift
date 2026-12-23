@@ -199,7 +199,7 @@ enum DrawHitTest {
 
 /// One transparent, click-through panel per display for the drawings: above
 /// normal and full-screen windows (one level under the companion), on every
-/// Space, never key or main, never activating Ex C-use. It takes mouse
+/// Space, never key or main, never activating Wingpin. It takes mouse
 /// events only while the pointer is on a drawing.
 final class DrawPanel: NSPanel {
     let display: DisplayGeometry

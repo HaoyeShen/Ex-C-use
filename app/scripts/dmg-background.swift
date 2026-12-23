@@ -31,7 +31,7 @@ func draw() {
             ring.stroke()
         }
     }
-    label("安装 Ex C-use", top: 30, size: 27, weight: .bold, ink: 0x102E50)
+    label("安装 Wingpin", top: 30, size: 27, weight: .bold, ink: 0x102E50)
     label("将左侧的应用拖到右侧的「应用程序」文件夹", top: 76, size: 15, weight: .medium, ink: 0x3B5875)
     for x in [CGFloat(163), 477] {
         let plate = NSBezierPath(roundedRect: NSRect(x: x - 87, y: height - 284, width: 174, height: 167),

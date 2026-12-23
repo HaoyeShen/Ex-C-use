@@ -4,7 +4,7 @@ import Foundation
 /// found by running each CLI's own status command. Onboarding shows these
 /// first, so a user with a plan already set up does not paste a key.
 ///
-/// Same boundary as `ChatGPTPlan`: Ex C-use finds the CLI in the usual
+/// Same boundary as `ChatGPTPlan`: Wingpin finds the CLI in the usual
 /// install folders and absolute PATH folders, runs it only if `trustedExecutable`
 /// passes, with a trimmed environment (no keys) and the home folder as working
 /// folder. It never reads, copies or opens another tool's credential files or
@@ -63,20 +63,20 @@ public enum AgentCLI: String, CaseIterable, Sendable {
     /// The card's one line under "Signed in on this Mac".
     public var cardLine: String {
         switch self {
-        case .codex: return "Your ChatGPT plan through the Codex CLI. No API key."
-        case .claude: return "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead."
-        case .gemini: return "通过本机已安装的 Gemini CLI 直接执行，支持 MCP 与独立调用。"
-        case .antigravity: return "Ex C-use cannot use Antigravity yet. A Gemini API key works today."
+        case .codex: return ECUL10n.choose("通过 Codex CLI 使用 ChatGPT 套餐，无需 API 密钥。", "Your ChatGPT plan through the Codex CLI. No API key.")
+        case .claude: return ECUL10n.choose("Claude 套餐仅限 Anthropic 自家的应用使用，请添加 Anthropic API 密钥。", "Anthropic lets only its own apps use a Claude plan. Add an Anthropic API key instead.")
+        case .gemini: return ECUL10n.choose("通过本机已安装的 Gemini CLI 直接执行，支持 MCP 与独立调用。", "Use the Gemini CLI installed on this Mac with MCP or on its own.")
+        case .antigravity: return ECUL10n.choose("Wingpin 暂时无法使用 Antigravity，可添加 Gemini API 密钥。", "Wingpin cannot use Antigravity yet. A Gemini API key works today.")
         }
     }
 
     /// The card's button.
     public var buttonTitle: String {
         switch self {
-        case .codex: return "Use ChatGPT"
-        case .claude: return "Add Anthropic key"
-        case .gemini: return "Use Gemini CLI"
-        case .antigravity: return "Add Gemini key"
+        case .codex: return ECUL10n.choose("使用 ChatGPT", "Use ChatGPT")
+        case .claude: return ECUL10n.choose("添加 Anthropic 密钥", "Add Anthropic key")
+        case .gemini: return ECUL10n.choose("使用 Gemini CLI", "Use Gemini CLI")
+        case .antigravity: return ECUL10n.choose("添加 Gemini 密钥", "Add Gemini key")
         }
     }
 

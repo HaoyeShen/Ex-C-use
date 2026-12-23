@@ -118,9 +118,11 @@ struct AnimatedArt:View {
                     .position(spark.point)
             }
             BuddyView(state:state,micLevel:0.4+0.35*sin(t*7),time:t,
-                      breath:(1-cos(t*1.76))*0.5,burst:state == .done ? t.truncatingRemainder(dividingBy:1.6):nil)
+                      breath:(1-cos(t*1.76))*0.5,burst:state == .done ? t.truncatingRemainder(dividingBy:1.6):nil,
+                      pressAge: frame.sparks.last(where: { $0.visible(at: t) && $0.point == frame.at }).map { t - $0.time },
+                      travel: abs(frame.angle) / Theme.Buddy.maxTilt)
                 .scaleEffect(scale*frame.stretch,anchor:anchor)
-                .rotationEffect(.degrees(frame.angle),anchor:anchor)
+                .rotationEffect(.degrees(frame.angle * 0.48),anchor:anchor)
                 .position(x:frame.at.x+11,y:frame.at.y+11)
         }
         .frame(width:Metrics.canvas.width,height:Metrics.canvas.height)
@@ -156,59 +158,4 @@ struct TargetArea:NSViewRepresentable {
         return s
     }
     func updateNSView(_ v:Surface,context:Context) { v.action=action; v.slide=slide }
-}
-
-/// The app icon uses the identical flat silhouette as the pointer. A
-/// separate C-shaped orbit is reserved for the app and console branding.
-struct ArchiveEmblem:View {
-    var small=false
-    var body:some View {
-        Canvas { ctx,size in
-            ctx.scaleBy(x:size.width/512,y:size.height/512)
-            ctx.translateBy(x:256,y:256)
-            func ring(_ r:Double,_ start:Double,_ end:Double)->Path {
-                var p=Path()
-                p.addArc(center:.zero,radius:r,startAngle:.degrees(start),
-                         endAngle:.degrees(end),clockwise:false)
-                return p
-            }
-            let wave=ring(140,37,317)
-            if !small {
-                var glow=ctx
-                glow.addFilter(.blur(radius:14))
-                glow.stroke(wave,with:.color(aqua.opacity(0.65)),lineWidth:26)
-                ctx.stroke(ring(169,102,202),with:.color(aqua.opacity(0.75)),style:.init(lineWidth:4,lineCap:.round))
-                ctx.stroke(ring(170,220,272),with:.color(Color.white.opacity(0.46)),lineWidth:3)
-            }
-            ctx.stroke(wave,with:.linearGradient(.init(colors:[.white,paint(0xA9FFFF),paint(0x27DFFF)]),
-                                                 startPoint:.init(x:0,y:-128),endPoint:.init(x:-55,y:151)),
-                       style:.init(lineWidth:small ? 47:28,lineCap:.round))
-            if !small {
-                ctx.fill(LightMark().path(in:.init(x:95,y:-163,width:51,height:63)),with:.color(.white))
-                ctx.fill(LightMark().path(in:.init(x:149,y:-113,width:21,height:26)),with:.color(aqua))
-            }
-            let offset = small ? -47.0 : -52.0
-            var tip=ctx
-            tip.translateBy(x:offset,y:-69)
-            tip.scaleBy(x:8.55,y:8.55)
-            tip.translateBy(x:-3,y:-3)
-            let cursor = Path(AzureArtwork.pointerPath)
-            tip.stroke(cursor,with:.color(paint(0x0C3266)),style:.init(lineWidth:small ? 1.6:2.2,lineJoin:.round))
-            tip.fill(cursor,with:.color(small ? .white : paint(0xA3E2FF)))
-        }.accessibilityHidden(true)
-    }
-}
-
-struct AppMark: View {
-    var body: some View {
-        let shape=RoundedRectangle(cornerRadius:98,style:.continuous)
-        ZStack {
-            shape.fill(LinearGradient(colors:[paint(0x197FDB),paint(0x0954AE),paint(0x0A2963)],
-                                      startPoint:.topLeading,endPoint:.bottomTrailing))
-                .overlay(shape.stroke(.white.opacity(0.3),lineWidth:2.6))
-                .frame(width:412,height:412)
-                .shadow(color:.black.opacity(0.25),radius:8,y:9)
-            ArchiveEmblem()
-        }.frame(width:512,height:512)
-    }
 }

@@ -107,6 +107,11 @@ private:
                     assert(req.find("\"max_completion_tokens\"") != std::string::npos);
                     assert(req.find("\"max_tokens\"") == std::string::npos);
                     assert(req.find("\"temperature\"") == std::string::npos);
+                    assert(req.find("\"detail\":\"high\"") != std::string::npos);
+                }
+                if (req.find("\"model\":\"gpt-test\"") != std::string::npos) {
+                    assert(req.find("\"detail\":\"high\"") != std::string::npos);
+                    assert(req.find("\"temperature\":0") != std::string::npos);
                 }
                 int turn = ++calls_;
                 std::string sse;
@@ -135,6 +140,16 @@ private:
                     sse = "data: {\"choices\":[{\"delta\":{\"content\":\"dri\"}}]}\n\n"
                           "data: {\"choices\":[{\"delta\":{\"content\":\"ve press cmd+space\\nbackground type \\\"drive field\\\"\\nmove 5 8\\ndone \\\"ok\\\"\\ndrive click 8 9\"}}]}\n\n"
                           "data: [DONE]\n\n";
+                } else if (req.find("\"model\":\"el-test\"") != std::string::npos) {
+                    if (req.find("执行结果：") != std::string::npos) {
+                        sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"el ok\\\"\\n\"},\"finish_reason\":\"stop\"}]}\n\n"
+                              "data: [DONE]\n\n";
+                    } else {
+                        assert(req.find("[原生控件表 table=tbl_e9") != std::string::npos);
+                        assert(req.find("#7 Button") != std::string::npos);
+                        sse = "data: {\"choices\":[{\"delta\":{\"content\":\"press #7\\nclick 42 84\\n\"},\"finish_reason\":\"stop\"}]}\n\n"
+                              "data: [DONE]\n\n";
+                    }
                 } else if (req.find("\"model\":\"custom-strict\"") != std::string::npos ||
                            req.find("\"model\":\"gpt-5\"") != std::string::npos) {
                     sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"strict ok\\\"\\n\"}}]}\n\n"
@@ -260,7 +275,7 @@ void test_planner_sse_backends() {
         snap.changed = true;
         return snap;
     };
-    host.execute_line = [&](const std::string& line, const std::string& mode) {
+    host.execute_line = [&](const std::string& line, const std::string& mode, const std::string&, const ecu::planner::BrowserGuard*) {
         executed.push_back(line);
         assert(mode == req.mode);
         return ecu::planner::ActionReply{ecu::planner::ActionReply::State::executed, line + " (ok)", true};
@@ -277,6 +292,13 @@ void test_planner_sse_backends() {
     assert(prompt.find("不追加 observe") != std::string::npos);
     assert(prompt.find("最新图证实全部目标") != std::string::npos);
     assert(prompt.find("不代替用户确认") != std::string::npos);
+    assert(prompt.find("0–1000") != std::string::npos);
+    assert(prompt.find("DY>0") != std::string::npos && prompt.find("cmd") != std::string::npos);
+    assert(prompt.find("open \"应用名\"") != std::string::npos);
+    assert(prompt.find("press #N") != std::string::npos);
+    assert(prompt.find("press cmd+l") != std::string::npos);
+    assert(prompt.find("press return") != std::string::npos);
+    assert(prompt.find("地址栏") != std::string::npos);
     assert(executed.size() == 2 && executed[0] == "click 42 84" && executed[1] == "wait 10");
 
     {
@@ -287,7 +309,7 @@ void test_planner_sse_backends() {
         auto auto_host = host;
         std::vector<std::string> routed;
         Reply::State outcome = Reply::State::executed;
-        auto_host.execute_line = [&](const std::string& line, const std::string& mode) {
+        auto_host.execute_line = [&](const std::string& line, const std::string& mode, const std::string&, const ecu::planner::BrowserGuard*) {
             routed.push_back(mode + ":" + line);
             return Reply{outcome, "反馈", false};
         };
@@ -302,24 +324,78 @@ void test_planner_sse_backends() {
         assert(routed.size() == 1);
         outcome = Reply::State::refused;
         routed.clear();
-        const auto rejected = ecu::planner::run_task_loop(auto_req, auto_host, cancel);
-        assert(rejected.status == "stopped" && rejected.turns == 2 && routed.size() == 2);
-        assert(rejected.summary.find("反馈") != std::string::npos);
+        auto refusal_req = auto_req;
+        refusal_req.max_turns = ecu::planner::kMaxConsecutiveRefusals + 2;
+        const auto rejected = ecu::planner::run_task_loop(refusal_req, auto_host, cancel);
+        assert(rejected.status == "stopped" && rejected.turns == ecu::planner::kMaxConsecutiveRefusals &&
+               routed.size() == static_cast<size_t>(ecu::planner::kMaxConsecutiveRefusals));
+        assert(rejected.summary.find("连续 " + std::to_string(ecu::planner::kMaxConsecutiveRefusals) + " 次未能执行操作") != std::string::npos);
+        assert(rejected.summary.find("最后原因：反馈") != std::string::npos);
 
-        // Single safe pre-delivery refusal followed by recovery succeeds without halting.
+        // Multiple consecutive safe pre-delivery refusals (e.g. 5 misses) followed by recovery succeed.
         routed.clear();
         int recover_calls = 0;
         auto recover_host = auto_host;
-        recover_host.execute_line = [&](const std::string& line, const std::string& mode) {
+        recover_host.execute_line = [&](const std::string& line, const std::string& mode, const std::string&, const ecu::planner::BrowserGuard*) {
             routed.push_back(mode + ":" + line);
-            if (++recover_calls == 1) {
+            if (++recover_calls <= 5) {
+                return Reply{Reply::State::refused, "stale_target: no visible target window at this point", false};
+            }
+            return Reply{Reply::State::executed, "已执行", true};
+        };
+        const auto recovered = ecu::planner::run_task_loop(refusal_req, recover_host, cancel);
+        assert(recovered.status == "done" && recovered.turns == 7);
+        assert(routed.size() == 8);
+
+        // Custom retry limit (3) pauses on the 3rd consecutive refusal and recovers after 2.
+        assert(ecu::planner::clamp_max_consecutive_refusals(0) == ecu::planner::kMaxConsecutiveRefusals);
+        assert(ecu::planner::clamp_max_consecutive_refusals(99) == ecu::planner::kMaxAllowedConsecutiveRefusals);
+        auto custom_req = auto_req;
+        custom_req.max_turns = 8;
+        custom_req.max_consecutive_refusals = 3;
+        routed.clear();
+        const auto custom_stopped = ecu::planner::run_task_loop(custom_req, auto_host, cancel);
+        assert(custom_stopped.status == "stopped" && custom_stopped.turns == 3 && routed.size() == 3);
+        assert(custom_stopped.summary.find("连续 3 次未能执行操作") != std::string::npos);
+        routed.clear();
+        int custom_calls = 0;
+        auto custom_recover_host = auto_host;
+        custom_recover_host.execute_line = [&](const std::string& line, const std::string& mode, const std::string&, const ecu::planner::BrowserGuard*) {
+            routed.push_back(mode + ":" + line);
+            if (++custom_calls <= 2) {
                 return Reply{Reply::State::refused, "stale_target: expected frame 1", false};
             }
             return Reply{Reply::State::executed, "已执行", true};
         };
-        const auto recovered = ecu::planner::run_task_loop(auto_req, recover_host, cancel);
-        assert(recovered.status == "done" && recovered.turns == 3);
-        assert(routed.size() == 4);
+        const auto custom_recovered = ecu::planner::run_task_loop(custom_req, custom_recover_host, cancel);
+        assert(custom_recovered.status == "done" && custom_recovered.turns == 4);
+        assert(routed.size() == 5);
+
+        // Native controls #N: verify expected_table is forwarded ONLY for element-ref commands.
+        std::vector<std::pair<std::string, std::string>> seen_tables;
+        auto el_req = auto_req;
+        el_req.provider_spec = "openai:el-test";
+        auto el_host = auto_host;
+        el_host.observe = [](std::string&) -> std::optional<ecu::planner::FrameSnapshot> {
+            ecu::planner::FrameSnapshot s;
+            s.seq = 5;
+            s.width = 1280;
+            s.height = 800;
+            s.jpeg_b64 = "/9j/4AAQSkZJRg==";
+            s.native_table_id = "tbl_e9";
+            s.native_window_label = "TestApp";
+            s.native_controls_text = "#7 Button \"Send\" (100,200,80x30)";
+            return s;
+        };
+        el_host.execute_line = [&](const std::string& line, const std::string&, const std::string& table, const ecu::planner::BrowserGuard*) {
+            seen_tables.emplace_back(line, table);
+            return Reply{Reply::State::executed, "已执行", true};
+        };
+        const auto el_res = ecu::planner::run_task_loop(el_req, el_host, cancel);
+        assert(el_res.status == "done" && el_res.summary == "el ok");
+        assert(seen_tables.size() == 2);
+        assert(seen_tables[0].first == "press #7" && seen_tables[0].second == "tbl_e9");
+        assert(seen_tables[1].first == "click 42 84" && seen_tables[1].second.empty());
     }
 
     // Anthropic SSE single turn

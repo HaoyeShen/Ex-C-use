@@ -206,7 +206,7 @@ import Testing
         #expect(n.display==2)
         n.stop()
         #expect(!n.expanded && n.display==nil && n.plan.intent==nil)
-        #expect(ControlBanner.title=="ECU正在控制您的电脑")
+        #expect(ControlBanner.title=="WPin 正在控制您的电脑")
         #expect(!ControlNotice.shouldShow(.press(keys:["w"]),mode:.dryRun))
         #expect(ControlNotice.shouldShow(.press(keys:["w"]),mode:.background))
     }

@@ -65,30 +65,30 @@ public enum Command: Equatable, Sendable {
     /// text, file names and free-form model output do not belong here.
     public var activityLabel: String {
         switch self {
-        case .move: return "移动指针"
-        case .click: return "点击"
-        case .double: return "双击"
-        case .drag: return "拖动"
-        case .scroll: return "滚动页面"
-        case .type, .typeElement: return "输入文字"
-        case .press(let keys): return "按下 " + keys.joined(separator: "+")
-        case .hold(let key): return "按住 " + key
-        case .release(let key): return key == "all" ? "松开所有按键" : "松开 " + key
-        case .holdMouse: return "按住鼠标"
-        case .releaseMouse: return "松开鼠标"
-        case .wait(let ms): return "等待 \(ms) 毫秒"
-        case .pressElement: return "点击控件"
-        case .focusElement: return "聚焦控件"
-        case .open: return "打开应用或文件夹"
-        case .inspect: return "查看局部画面"
-        case .copyRegion: return "复制画面"
-        case .pointAt, .pointElement: return "指示位置"
-        case .draw: return "绘制标注"
-        case .clearInk: return "清除标注"
-        case .say: return "播报"
-        case .done: return "完成任务"
-        case .note: return "记录说明"
-        case .taskAdd, .taskActivate, .taskDone: return "更新任务"
+        case .move: return ECUL10n.text("移动指针")
+        case .click: return ECUL10n.text("点击")
+        case .double: return ECUL10n.text("双击")
+        case .drag: return ECUL10n.text("拖动")
+        case .scroll: return ECUL10n.text("滚动页面")
+        case .type, .typeElement: return ECUL10n.text("输入文字")
+        case .press(let keys): return ECUL10n.text("按下 ") + keys.joined(separator: "+")
+        case .hold(let key): return ECUL10n.text("按住 ") + key
+        case .release(let key): return key == "all" ? ECUL10n.text("松开所有按键") : ECUL10n.text("松开 ") + key
+        case .holdMouse: return ECUL10n.text("按住鼠标")
+        case .releaseMouse: return ECUL10n.text("松开鼠标")
+        case .wait(let ms): return ECUL10n.choose("等待 \(ms) 毫秒", "Wait \(ms) ms")
+        case .pressElement: return ECUL10n.text("点击控件")
+        case .focusElement: return ECUL10n.text("聚焦控件")
+        case .open: return ECUL10n.text("打开应用或文件夹")
+        case .inspect: return ECUL10n.text("查看局部画面")
+        case .copyRegion: return ECUL10n.text("复制画面")
+        case .pointAt, .pointElement: return ECUL10n.text("指示位置")
+        case .draw: return ECUL10n.text("绘制标注")
+        case .clearInk: return ECUL10n.text("清除标注")
+        case .say: return ECUL10n.text("播报")
+        case .done: return ECUL10n.text("完成任务")
+        case .note: return ECUL10n.text("记录说明")
+        case .taskAdd, .taskActivate, .taskDone: return ECUL10n.text("更新任务")
         }
     }
 
@@ -380,18 +380,24 @@ public enum CommandParser {
             if !inBounds(v[0], v[1]) { return bad("copy region starts outside screenshot") }
             return ok(.copyRegion(x: v[0], y: v[1], w: v[2], h: v[3]))
         case "press":
-            guard let first = tokens.first else { return bad("press needs KEY[+KEY]") }
-            let combo = rest.contains("+") ? Keys.parseCombo(rest.replacingOccurrences(of: " ", with: "")) : Keys.parseCombo(first)
-            guard let keys = combo else { return bad("unknown key in '\(rest)'") }
+            guard !rest.isEmpty else { return bad("press needs KEY[+KEY]") }
+            // Only a single quoted Return is an alternative spelling. Never
+            // infer a submission from prose, trailing tokens or text payloads.
+            if rest.count >= 2, let quote = rest.first, (quote == "\"" || quote == "'"), rest.last == quote,
+               Keys.normalize(String(rest.dropFirst().dropLast())) == "return" {
+                return ok(.press(keys: ["return"]))
+            }
+            guard let keys = Keys.parseCombo(rest) else { return bad("unknown key in '\(rest)'") }
             return ok(.press(keys: keys))
         case "hold", "release":
             guard let first = tokens.first else { return bad("\(verb) needs KEY") }
             if first.lowercased() == "mouse" {
-                if verb == "release" { return ok(.releaseMouse) }
+                guard tokens.count <= 2 else { return bad(ECUL10n.choose("请只指定一个鼠标按键。", "Choose a single mouse button.")) }
                 let b = tokens.count > 1 ? tokens[1].lowercased() : "left"
                 guard let button = MouseButton(rawValue: b) else { return bad("unknown mouse button '\(tokens[1])'") }
-                return ok(.holdMouse(button: button))
+                return verb == "release" ? ok(.releaseMouse) : ok(.holdMouse(button: button))
             }
+            guard rest == first else { return bad(ECUL10n.text("请只指定一个按键。")) }
             if verb == "release", first.lowercased() == "all" { return ok(.release(key: "all")) }
             guard let key = Keys.normalize(first) else { return bad("unknown key '\(first)'") }
             return ok(verb == "hold" ? .hold(key: key) : .release(key: key))

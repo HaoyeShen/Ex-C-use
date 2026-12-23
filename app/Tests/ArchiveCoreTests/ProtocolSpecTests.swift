@@ -80,7 +80,8 @@ import Testing
             Set((defs[def]?["properties"] as? [String: Any])?.keys ?? [:].keys)
         }
         let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)],
-                                   mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
+                                   mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp",
+                                   maxConsecutiveRefusals: 8)
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
         let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
                                 focusContext: "Delete it?", focusAfterCmd: "c_000000000001")
@@ -100,6 +101,17 @@ import Testing
         wire.activity = ControlPlan(action:"按下 W")
         wire.cue = ControlCue(id:"timeline",offset:0)
         wire.feedback_frame = true
+        var navigation = WireCommand(cmdID: "browser", line: "press return", frameSeq: 8, mode: "background")
+        navigation.browser_guard = "submit"
+        navigation.browser_url = "https://example.org"
+        #expect(try keys(navigation).isSubset(of: known("WireCommand")))
+        #expect(known("SessionSettings") == ["max_consecutive_refusals"])
+        let settings = try #require(defs["SessionSettings"])
+        #expect((settings["x-events"] as? [String]) == [EventType.sessionSettings])
+        let limit = try #require(defs["RefusalLimit"])
+        #expect((limit["minimum"] as? Int) == SessionCreate.minMaxConsecutiveRefusals)
+        #expect((limit["maximum"] as? Int) == SessionCreate.maxMaxConsecutiveRefusals)
+        #expect((limit["default"] as? Int) == SessionCreate.defaultMaxConsecutiveRefusals)
         var answer = CommandResult(cmdID:"c",ok:true,at:1)
         answer.feedback_after=1.01
         #expect(try keys(wire).isSubset(of: known("WireCommand")))

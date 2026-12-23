@@ -7,28 +7,29 @@ import SwiftUI
 /// a soft conflict (input source switching) is kept with a warning.
 struct ShortcutRecorder: View {
     var current: Shortcut?
-    /// The other Ex C-use shortcuts: a new one must differ from each.
+    /// The other Wingpin shortcuts: a new one must differ from each.
     var others: [Shortcut?]
     var clearable: Bool
     var onSet: (Shortcut?) -> Void
 
     @ViewState private var recording = false
     @ViewState private var monitor: Any?
-    @ViewState private var problem: ShortcutRules.Conflict?
+    // Keep the shortcut itself so any warning follows a language change.
+    @ViewState private var problem: Shortcut?
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
-                Keycap(text: recording ? "按下组合键" : current?.display ?? "未设置")
-                Button(recording ? "取消" : "更改") { recording ? stop() : start() }
+                Keycap(text: recording ? ECUL10n.text("按下组合键") : current?.display ?? ECUL10n.text("未设置"))
+                Button(recording ? ECUL10n.text("取消") : ECUL10n.choose("更改", "Edit")) { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
-                    Button("移除") {
+                    Button(ECUL10n.text("移除")) {
                         problem = nil
                         onSet(nil)
                     }
                 }
             }
-            if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
+            if let p = (problem ?? current).flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {
                 Text(p.message).font(T.caption).foregroundStyle(p.blocking ? P.cutaway : P.hold)
                     .multilineTextAlignment(.trailing).frame(maxWidth: 280, alignment: .trailing)
             }
@@ -46,7 +47,7 @@ struct ShortcutRecorder: View {
                 return nil
             }
             let c = ShortcutRules.conflict(s, others: others.compactMap { $0 })
-            problem = c
+            problem = c == nil ? nil : s
             if !(c?.blocking ?? false) { onSet(s) }
             stop()
             return nil  // the recorded keys go nowhere else

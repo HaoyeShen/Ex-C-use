@@ -2,6 +2,7 @@
 
 #include "ecu_json.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -34,7 +35,32 @@ struct FrameSnapshot {
     int64_t hold_generation = 0;
     std::string last_input;
     bool app_only = false;
+    std::string native_table_id;
+    std::string native_window_label;
+    std::string native_controls_text;
+    bool browser_address_guard = false;
 };
+
+// Internal-only preconditions, never accepted from MCP or inferred as new input.
+struct BrowserGuard {
+    enum class Kind { fill, submit };
+    Kind kind;
+    std::string url;
+    // The exact previous action's frame. A later model turn may already
+    // have observed the post-action frame, so comparing to its new plan
+    // would incorrectly require yet another refresh.
+    uint64_t after_seq = 0;
+    double captured_after = -1;
+};
+
+inline constexpr int kMinConsecutiveRefusals = 1;
+inline constexpr int kMaxConsecutiveRefusals = 8;
+inline constexpr int kMaxAllowedConsecutiveRefusals = 30;
+
+inline int clamp_max_consecutive_refusals(int64_t value) {
+    if (value <= 0) return kMaxConsecutiveRefusals;
+    return static_cast<int>(std::clamp<int64_t>(value, kMinConsecutiveRefusals, kMaxAllowedConsecutiveRefusals));
+}
 
 struct TaskRequest {
     int64_t task_id = 0;
@@ -43,6 +69,7 @@ struct TaskRequest {
     std::string mode = "background";
     int max_turns = 0;     // 0 = unlimited until done/blocked/stopped
     int max_seconds = 0;   // 0 = unlimited
+    int max_consecutive_refusals = kMaxConsecutiveRefusals;
 };
 
 struct TaskResult {
@@ -55,7 +82,7 @@ struct TaskResult {
 /// Parses `<vendor>:<model>` and resolves default URL + env API key cleanly.
 ProviderSpec resolve_provider(const std::string& spec);
 
-/// Builds the system prompt for Ex C-use's streaming line-by-line action grammar.
+/// Builds the system prompt for Wingpin's streaming line-by-line action grammar.
 std::string build_system_prompt(int width, int height, const std::string& mode,
                                 const std::vector<std::string>& app_notes);
 
@@ -81,11 +108,16 @@ struct ActionReply {
 /// Host callbacks connecting the C++20 planner to a live Hub::Session.
 struct PlannerHost {
     std::function<std::optional<FrameSnapshot>(std::string& err_out)> observe;
-    std::function<ActionReply(const std::string& line, const std::string& mode)> execute_line;
+    std::function<ActionReply(const std::string& line,
+                              const std::string& mode,
+                              const std::string& expected_table,
+                              const BrowserGuard* guard)> execute_line;
     std::function<void(const std::string& status, const std::string& summary, int turns)> on_progress;
     std::function<void(const std::string& text)> on_say;
     // False if a privacy boundary invalidated the frame during inference.
     std::function<bool()> frame_current;
+    // Read at the refusal boundary so owner changes apply even during a turn.
+    std::function<int()> refusal_limit;
 };
 
 /// Runs a complete multi-turn task loop in C++20 until done, stopped, or limit reached.

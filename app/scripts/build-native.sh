@@ -13,9 +13,9 @@ OUT="$(cd "$OUT" && pwd -P)"
 case "$OUT" in
   /private/tmp|/private/tmp/*|/private/var|/private/var/*) OUT="${OUT#/private}" ;;
 esac
-FINAL="$OUT/Ex C-use.app"
+FINAL="$OUT/Wingpin.app"
 if [[ -e "$FINAL" || -L "$FINAL" || "$OUT" == /Applications ]]; then
-  echo "请使用不含 Ex C-use.app 的构建目录，安装请通过预览窗口完成。" >&2
+  echo "请使用不含 Wingpin.app 的构建目录，安装请通过预览窗口完成。" >&2
   exit 1
 fi
 cd "$ROOT"
@@ -46,20 +46,24 @@ else
 fi
 
 STAGE="$(mktemp -d "$OUT/.ecu-native.XXXXXXXX")"
+# mktemp keeps staging private. The packaged app must also run for other
+# accounts after installation when the build account uses a strict umask.
+umask 022
 trap 'rm -rf "$STAGE"' EXIT
-APP="$STAGE/Ex C-use.app"
+APP="$STAGE/Wingpin.app"
 BIN="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 mkdir -p "$BIN" "$RES"
-cp "$SWIFT_BIN/ArchiveApp" "$BIN/Ex C-use"
+cp "$SWIFT_BIN/ArchiveApp" "$BIN/Wingpin"
 cp cpp/build/ecu-{hub,mcp,connect} "$BIN/"
-/usr/bin/strip -S "$BIN/Ex C-use" "$BIN"/ecu-{hub,mcp,connect}
+/usr/bin/strip -S "$BIN/Wingpin" "$BIN"/ecu-{hub,mcp,connect}
 if [[ "$WEBRTC_ON" == "1" ]]; then
   cp "$SWIFT_BIN/ecu-client" "$BIN/ecu-client"
+  cp docs/licenses/WebRTC-LICENSE.txt "$RES/WebRTC-LICENSE.txt"
   /usr/bin/strip -S "$BIN/ecu-client"
   mkdir -p "$APP/Contents/Frameworks"
   /usr/bin/ditto "app/.tools/WebRTC.xcframework/macos-x86_64_arm64/WebRTC.framework" "$APP/Contents/Frameworks/WebRTC.framework"
-  for target in "$BIN/Ex C-use" "$BIN/ecu-client"; do
+  for target in "$BIN/Wingpin" "$BIN/ecu-client"; do
     /usr/bin/otool -l "$target" | grep -F '@executable_path/../Frameworks' >/dev/null || \
       /usr/bin/install_name_tool -add_rpath '@executable_path/../Frameworks' "$target"
   done
@@ -67,6 +71,13 @@ fi
 cp app/Resources/Archive-Info.plist "$APP/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
+# macOS permission sheets use the system's bundle localization.
+for locale in en zh-Hans; do
+  source_strings="app/Resources/$locale.lproj/InfoPlist.strings"
+  /usr/bin/plutil -lint "$source_strings"
+  mkdir -p "$RES/$locale.lproj"
+  cp "$source_strings" "$RES/$locale.lproj/InfoPlist.strings"
+done
 cp LICENSE "$RES/LICENSE.txt"
 cp app/Resources/model_picks.json "$RES/"
 mkdir -p "$RES/Skills/ex-c-use/agents"
@@ -74,21 +85,47 @@ cp app/Resources/Skills/ex-c-use/SKILL.md "$RES/Skills/ex-c-use/"
 cp app/Resources/Skills/ex-c-use/agents/openai.yaml "$RES/Skills/ex-c-use/agents/"
 ./app/scripts/stage-speech-runtime.sh "$APP/Contents"
 
-# 图标从应用本身绘制，不需要下载资源。
-"$SWIFT_BIN/ArchiveApp" --icon "$STAGE/icon.png"
-ICON="$STAGE/AppIcon.iconset"
-mkdir -p "$ICON"
-for n in 16 32 128 256 512; do
-  /usr/bin/sips -z "$n" "$n" "$STAGE/icon.png" --out "$ICON/icon_${n}x${n}.png" >/dev/null
-  double=$((2*n))
-  /usr/bin/sips -z "$double" "$double" "$STAGE/icon.png" --out "$ICON/icon_${n}x${n}@2x.png" >/dev/null
-done
-/usr/bin/iconutil -c icns "$ICON" -o "$RES/AppIcon.icns"
+# 浅色 F5、深色 F1 都随包提供。运行中按外观选择资源，不改写已签名的应用。
+make_app_icon() {
+  local variant="$1" name="$2" dir="$STAGE/$2.iconset" src="$STAGE/$2.png" n double
+  "$SWIFT_BIN/ArchiveApp" "$variant" "$src"
+  mkdir -p "$dir"
+  for n in 16 32 128 256 512; do
+    /usr/bin/sips -z "$n" "$n" "$src" --out "$dir/icon_${n}x${n}.png" >/dev/null
+    double=$((2*n))
+    /usr/bin/sips -z "$double" "$double" "$src" --out "$dir/icon_${n}x${n}@2x.png" >/dev/null
+  done
+  /usr/bin/iconutil -c icns "$dir" -o "$RES/$name.icns"
+}
+make_app_icon --icon AppIcon
+make_app_icon --icon-dark AppIconDark
+
+# 在完整 Xcode 26+ 环境额外编译系统双外观图标。保留原 icns 兼容旧版 macOS。
+if ACTOOL="$(/usr/bin/xcrun --find actool 2>/dev/null)" &&
+   [[ "$(/usr/bin/xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -ge 26 ]]; then
+  ICON_SRC="$STAGE/AppIcon.icon"
+  ICON_RES="$STAGE/icon-assets"
+  mkdir -p "$ICON_RES"
+  "$SWIFT_BIN/ArchiveApp" --icon-assets "$ICON_SRC"
+  "$ACTOOL" "$ICON_SRC" --compile "$ICON_RES" --platform macosx --target-device mac \
+    --app-icon AppIcon --include-all-app-icons --minimum-deployment-target 14.0 \
+    --development-region en --enable-on-demand-resources NO \
+    --output-partial-info-plist "$STAGE/icon-info.plist" --warnings --errors
+  test -s "$ICON_RES/Assets.car"
+  cp "$ICON_RES/Assets.car" "$RES/Assets.car"
+  /usr/bin/plutil -insert CFBundleIconName -string AppIcon "$APP/Contents/Info.plist"
+else
+  echo "未找到 Xcode 26+ 的 actool。使用兼容图标，运行时随外观切换。"
+fi
 if [[ -e "$RES/brain" || -n "$(find "$APP" \( -iname '*.py' -o -iname '*.pyc' -o -iname '*python*' \) -print -quit)" ]]; then
   echo "打包中止，发现非原生的服务组件。" >&2
   exit 1
 fi
 SIGN_ID="${CODESIGN_IDENTITY:--}"
+/usr/bin/find "$APP" -type d -exec /bin/chmod 755 {} +
+/usr/bin/find "$RES" -type f -exec /bin/chmod 644 {} +
+/bin/chmod 755 "$BIN"/*
+/bin/chmod 644 "$APP/Contents/Info.plist" "$APP/Contents/PkgInfo"
 ENTITLEMENTS="app/Resources/Archive.entitlements"
 if [[ "$WEBRTC_ON" == "1" ]]; then
   /usr/bin/codesign --force --options runtime --sign "$SIGN_ID" "$APP/Contents/Frameworks/WebRTC.framework"
@@ -110,7 +147,7 @@ fi
 /usr/bin/codesign --force --options runtime --sign "$SIGN_ID" "$BIN/ecu-hub" "$BIN/ecu-mcp" "$BIN/ecu-connect"
 /usr/bin/codesign --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP"
 /usr/bin/codesign --verify --strict --deep "$APP"
-"$BIN/Ex C-use" --verify-install "$STAGE"
+"$BIN/Wingpin" --verify-install "$STAGE"
 "$BIN/ecu-mcp" </dev/null >/dev/null
 if [[ "$WEBRTC_ON" == "1" ]]; then
   "$BIN/ecu-client" --help >/dev/null

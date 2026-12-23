@@ -1,4 +1,4 @@
 interface:
-  display_name: "Ex C-use"
-  short_description: "通过 Ex C-use 观察、引导并操作本机桌面应用"
+  display_name: "Wingpin"
+  short_description: "通过 Wingpin 观察、引导并操作本机桌面应用"
   default_prompt: "使用 $ex-c-use 查看当前共享窗口，找到我要操作的按钮。"

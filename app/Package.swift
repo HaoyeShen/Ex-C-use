@@ -1,5 +1,5 @@
 // swift-tools-version: 6.0
-// Ex C-use macOS client. Builds with Command Line Tools only (no Xcode):
+// Wingpin macOS client. Builds with Command Line Tools only (no Xcode):
 //   swift build && swift test
 import Foundation
 import PackageDescription

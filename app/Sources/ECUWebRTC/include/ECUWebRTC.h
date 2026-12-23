@@ -20,6 +20,9 @@ typedef void (^ECURTCResult)(NSError * _Nullable error);
                                    publisher:(BOOL)publisher
                                        audio:(BOOL)audio
                                        label:(NSString *)label;
+/// Bind one exact local receiver canvas before answering. Legacy peers use 1024×664.
+- (BOOL)expectVideoWidth:(NSInteger)width height:(NSInteger)height
+    NS_SWIFT_NAME(expectVideo(width:height:));
 - (void)makeOffer:(ECURTCDescription)completion;
 - (void)makeAnswer:(NSString *)offer completion:(ECURTCDescription)completion;
 - (void)applyAnswer:(NSString *)answer completion:(ECURTCResult)completion;

@@ -119,7 +119,7 @@ import Testing
         #expect(BrainLaunch.localEndpoint("not a url") == nil)
     }
 
-    let app = "/src/ecu/app/build/Ex C-use.app"
+    let app = "/src/ecu/app/build/Wingpin.app"
     var hub: String { app + "/Contents/MacOS/ecu-hub" }
 
     @Test func onlyTheBundledHubCanStart() throws {

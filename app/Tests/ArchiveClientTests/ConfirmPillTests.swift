@@ -7,7 +7,7 @@ import Testing
 import ArchiveCore
 
 /// The confirmation pill never says yes on its own: Now has no Return shortcut,
-/// ignores the first 0.5 s, ignores input Ex C-use posted (tagged, or while
+/// ignores the first 0.5 s, ignores input Wingpin posted (tagged, or while
 /// the executor acts), and every approval is logged with its source. No
 /// event is posted: CGEvents are built only to read their fields.
 @Suite struct ConfirmPillTests {
@@ -41,7 +41,7 @@ import ArchiveCore
     }
 
     @Test func inputArchivePostedNeverApproves() {
-        for reason in ["the event was posted by Ex C-use", "Ex C-use was posting input"] {
+        for reason in ["the event was posted by Wingpin", "Wingpin was posting input"] {
             let (m, b) = model()
             b.t = 105
             b.injected = reason
@@ -85,7 +85,7 @@ import ArchiveCore
         #expect(pill.contains(".keyboardShortcut(.cancelAction)"))
     }
 
-    // MARK: Ex C-use's own input
+    // MARK: Wingpin's own input
 
     @Test func theExecutorMarksTheTimeItActs() {
         let tracker = InjectedInput()
@@ -132,7 +132,7 @@ import ArchiveCore
         for (type, event) in [(NSEvent.EventType.keyDown, key), (.leftMouseDown, click)] {
             #expect(!OverlayPanel.dropsInjected(type, event), "a user's \(type) goes through")
             event.setIntegerValueField(.eventSourceUserData, value: ExCUse.eventTag)
-            #expect(OverlayPanel.dropsInjected(type, event), "Ex C-use's own \(type) is dropped")
+            #expect(OverlayPanel.dropsInjected(type, event), "Wingpin's own \(type) is dropped")
         }
         for type in [NSEvent.EventType.keyUp, .leftMouseUp, .rightMouseDown, .otherMouseUp, .flagsChanged] {
             #expect(OverlayPanel.dropsInjected(type, key))

@@ -26,6 +26,8 @@ public struct SessionConfig {
     /// countdown is a backstop (it keeps the request open longer); Settings
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
+    /// Consecutive safe pre-delivery refusals allowed before pausing (1...30).
+    public var maxConsecutiveRefusals: Int = SessionCreate.defaultMaxConsecutiveRefusals
     public var capture = CaptureOptions()
     /// Private mode with a target app: frames, element tables, AX answers and
     /// the reported frontmost app stay limited to that app.
@@ -39,7 +41,7 @@ public struct SessionConfig {
     public var flyToTargets = true
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
-    /// keeps working while Ex C-use acts inside another app; Esc twice still
+    /// keeps working while Wingpin acts inside another app; Esc twice still
     /// stops everything).
     public var interruptOnUserInput: Bool? = nil
     /// Guide never acts, so the user's own clicks (following the pointer)
@@ -118,11 +120,31 @@ public struct SessionEvents {
     public init() {}
 }
 
+/// The session owns writes on the main queue. A running WebRTC worker can read
+/// the latest value at a refusal boundary without capturing AppState or blocking the UI.
+public final class SessionRefusalLimit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: Int
+
+    init(_ count: Int) {
+        self.count = SessionCreate.clampMaxConsecutiveRefusals(count)
+    }
+
+    public var value: Int { lock.withLock { count } }
+
+    fileprivate func update(_ count: Int) {
+        lock.withLock { self.count = SessionCreate.clampMaxConsecutiveRefusals(count) }
+    }
+}
+
 /// The client half of PROTOCOL.md: streams frames up, runs commands down,
 /// acknowledges every line, NACKs on user input, releases held input on stop.
 public final class ClientSession {
     public let config: SessionConfig
     public private(set) var gameMode: Bool
+    public let refusalLimit: SessionRefusalLimit
+    public var maxConsecutiveRefusals: Int { refusalLimit.value }
+    private var advertisedRefusalLimit: Int?
     private lazy var noticeTarget = config.targetApp.flatMap { Apps.find($0)?.localizedName ?? $0 } ?? "共享画面"
     /// Pill timeout, copied from `config` so Settings can change it on the
     /// session that is already open.
@@ -138,6 +160,9 @@ public final class ClientSession {
     public private(set) var sessionID: String?
     public private(set) var busy = false
     public private(set) var stopped = false
+    // A closed session may still have a callback already queued on main.
+    // It must not stop a replacement session sharing this overlay.
+    private var closed = false
     public private(set) var automaticInputEnabled = false
     lazy var takeoverAvailable: () -> Bool = { [weak self] in self?.tap?.isEnabled == true }
     public var automaticInputLimitation: String? {
@@ -147,47 +172,123 @@ public final class ClientSession {
         return nil
     }
     private var offeredAutomaticInput = false
+    private var addressOffer: ProcessIdentity?
+    private var pendingAddress: BrowserAddressGuard.Pending?
+    private var guardedAddressTask: Execution?
+    private var addressRevision: UInt64 = 0
+
+    private func revokeAddress() {
+        pendingAddress = nil
+        generationLock.withLock { addressRevision &+= 1 }
+    }
     private var automaticForeground: Bool { automaticInputEnabled && executor.mode == .drive }
     private var interruptsOnInput: Bool { automaticForeground || config.interruptsOnInput || realtimeControlEnabled }
     private var interruptiblePlan: Bool { planning || (automaticForeground && isExecuting) }
     func activeTarget(for proposed: String? = nil) -> String {
-        guard automaticInputEnabled else { return noticeTarget }
+        let target = config.targetApp == nil ? ECUL10n.text("共享画面") : noticeTarget
+        guard automaticInputEnabled else { return target }
         let mode = proposed.flatMap(InputMode.init(rawValue:)) ?? executor.mode
         switch mode {
-        case .drive: return "前台 · " + noticeTarget
-        case .background: return "后台 · " + noticeTarget
-        case .dryRun: return "模拟 · " + noticeTarget
-        case .guide: return "引导 · " + noticeTarget
+        case .drive: return ECUL10n.choose("前台 · ", "Foreground · ") + target
+        case .background: return ECUL10n.choose("后台 · ", "Background · ") + target
+        case .dryRun: return ECUL10n.choose("模拟 · ", "Simulation · ") + target
+        case .guide: return ECUL10n.choose("引导 · ", "Guide · ") + target
         }
     }
     func visiblePlan(_ plan: ControlPlan?) -> ControlPlan? {
         guard automaticInputEnabled, let plan else { return plan }
-        return ControlPlan(action: CommandParser.parse(plan.action)?.command?.activityLabel ?? "桌面操作",
-                           intent: plan.intent == plan.action ? nil : plan.intent,
-                           client: plan.client, index: plan.index, total: plan.total)
+        return visiblePlan(plan, command: CommandParser.parse(plan.action)?.command)
+    }
+
+    private func visiblePlan(_ plan: ControlPlan, command: Command?) -> ControlPlan {
+        ControlPlan(action: command?.activityLabel ?? ECUL10n.text("桌面操作"),
+                    intent: plan.intent == plan.action ? nil : plan.intent,
+                    client: plan.client, index: plan.index, total: plan.total)
+    }
+
+    /// Materialize only public captions. Switching languages never needs to
+    /// replay the command, retain its arguments or look up the target again.
+    func beginControlNotice(on id: CGDirectDisplayID, activity: ControlPlan?,
+                            mode: String? = nil, preparing: Bool = false) {
+        guard let notice = overlay?.controlNotice else { return }
+        if !automaticInputEnabled {
+            notice.begin(on: id, activity: activity, target: config.targetApp == nil ? "" : noticeTarget,
+                         preparing: preparing)
+            return
+        }
+        let command = activity.flatMap { CommandParser.parse($0.action)?.command }
+        func caption(_ language: ECUInterfaceLanguage) -> ControlNotice.Caption {
+            ECUL10n.withLanguage(language) {
+                let plan = activity.map { visiblePlan($0, command: command) } ?? ControlPlan(action: ECUL10n.text("桌面操作"))
+                return ControlNotice.Caption(plan: plan, target: activeTarget(for: mode))
+            }
+        }
+        notice.begin(on: id, preparing: preparing, chinese: caption(.zhHans), english: caption(.english))
     }
     public var onLocalPause: (() -> Void)?
-    private enum Execution: Equatable {
+    private enum Execution: Hashable {
         case task(String)
         case control
+        case video(String)
     }
-    private var execution: Execution?
-    public var isExecuting: Bool { execution != nil }
+    // A built-in task and an external MCP client can coexist. Their lifetime
+    // must not be inferred from temporary gaps on the shared serial queue.
+    private var executions = Set<Execution>()
+    private var seenTasks = SeenCommands()
+    private var commandOwners: [String: Execution] = [:]
+    private var inputOwner: Execution?
+    public var isExecuting: Bool { !executions.isEmpty }
+    private var currentTask: Execution? {
+        executions.first { if case .task = $0 { return true }; return false }
+    }
 
     /// Task updates repeat for every planning round. A user who reopened the
     /// console to inspect a running task must be able to keep it open.
     private func beginExecution(_ next: Execution) {
-        guard !stopped, !takeoverPending, execution != next else { return }
-        if next == .control, execution != nil { return }
-        execution = next
+        guard !stopped, !takeoverPending, !executions.contains(next) else { return }
+        if case .task = next, let previous = currentTask { finishExecution(previous) }
+        revokeAddress()
+        executions.insert(next)
         if config.flyToTargets { overlay?.model.beginExecution() }
         events.executionStarted()
     }
 
+    /// A terminal task update is itself a revocation. The following label can
+    /// arrive later or be omitted entirely while another client owns control.
+    private func finishExecution(_ owner: Execution) {
+        guard executions.remove(owner) != nil else { return }
+        if owner == guardedAddressTask { guardedAddressTask = nil }
+        revokeAddress()
+        let ownedInput = revokeInput(for: owner)
+        if !isExecuting { overlay?.model.answerConfirm(false) }
+        if !isExecuting || ownedInput {
+            overlay?.model.endExecution()
+            overlay?.controlNotice.stop()
+            capturer?.finishFeedback()
+            if isExecuting && config.flyToTargets { overlay?.model.beginExecution() }
+        }
+        if !isExecuting && !busy { restoreBackground() }
+        if ownedInput && !queue.isEmpty { pump() }
+    }
+
+    /// Revoke only one owner. Untagged commands are local queue entries
+    /// which belong to the current input, never a separate MCP channel.
+    @discardableResult
+    private func revokeInput(for owner: Execution) -> Bool {
+        let ownsInput = inputOwner == owner || (!isExecuting && inputOwner == nil)
+        queue.removeAll {
+            guard let source = commandOwners[$0.cmd_id] else { return ownsInput }
+            return source == owner
+        }
+        commandOwners = commandOwners.filter { $0.value != owner }
+        if ownsInput { _ = cancelCurrentInput() }
+        return ownsInput
+    }
+
     private func endExecution() {
-        guard execution != nil else { return }
-        execution = nil
-        if !busy && executor.held.isEmpty { restoreBackground() }
+        guardedAddressTask = nil
+        executions.removeAll()
+        overlay?.model.answerConfirm(false)
         overlay?.model.endExecution()
         overlay?.controlNotice.stop()
     }
@@ -221,6 +322,7 @@ public final class ClientSession {
 
     func recordMapping(_ mapping: Mapping, seq: UInt32) {
         if latest != mapping {
+            revokeAddress()
             mappingLock.withLock { mappingSince = seq }
         }
         frames[seq] = mapping
@@ -237,6 +339,13 @@ public final class ClientSession {
         set { generationLock.withLock { _generation = newValue } }
     }
     private var _generation = UUID()
+    private var terminating = false
+    private func acceptsInput(_ ticket: UUID) -> Bool {
+        generationLock.withLock { !terminating && _generation == ticket }
+    }
+    // AX queries are read-only. An unrelated task ending must not invalidate
+    // an external client's pending table. Global stop and privacy still do.
+    private var nativeQueryGeneration = UUID()
     private let generationLock = NSLock()
 
     private func canRoute(_ command: WireCommand) -> Bool {
@@ -342,6 +451,7 @@ public final class ClientSession {
     init(config: SessionConfig, overlay: OverlayController? = nil, recording: RecordingPoster?) {
         self.config = config
         confirmCountdown = config.confirmCountdown
+        refusalLimit = SessionRefusalLimit(config.maxConsecutiveRefusals)
         speakLive = config.speakLive
         self.overlay = overlay
         executor = Executor(mode: config.mode, targetApp: config.targetApp, poster: recording, clock: clock)
@@ -377,17 +487,6 @@ public final class ClientSession {
             return self.capturer?.bound
         }
         simulation.requireCaptureBinding = config.isPrivate && config.captureEnabled
-        if overlay != nil && config.flyToTargets {
-            executor.onMotion = { [weak self] point, began in
-                guard let self else { return }
-                let stamp=BuddyModel.now
-                let token=self.generation
-                DispatchQueue.main.async { [weak self] in
-                    guard let self,self.generation==token else { return }
-                    self.overlay?.model.postedMotion(point,at:stamp,began:began)
-                }
-            }
-        }
         simulation.targetBrowser = browser
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
@@ -402,6 +501,23 @@ public final class ClientSession {
             (executor.poster as? CGEventPoster)?.gameMode = enabled
         }
         capturer?.setGameMode(enabled)
+    }
+
+    /// Update the consecutive safe-refusal pause limit live without reconnecting.
+    public func setMaxConsecutiveRefusals(_ count: Int) {
+        refusalLimit.update(count)
+        syncRefusalLimit()
+    }
+
+    /// Coalesce changes made during the handshake or a user pause. An external
+    /// brain without a verified owner proof must never receive session.settings.
+    private func syncRefusalLimit() {
+        guard brainVerified, expectedBrainProof != nil, !stopped, let sessionID else { return }
+        let count = refusalLimit.value
+        guard advertisedRefusalLimit != count else { return }
+        advertisedRefusalLimit = count
+        connection.send(Envelope(type: EventType.sessionSettings, session: sessionID, ts: clock.now(),
+                                 data: ["max_consecutive_refusals": .number(Double(count))]))
     }
 
     /// Swap the voice (Settings > Voice changed): stops the old one first.
@@ -419,6 +535,7 @@ public final class ClientSession {
     /// One Esc: stop talking and wipe the drawings (the brain hears it).
     /// Esc twice still stops everything.
     func escapePressed() {
+        guard !closed else { return }
         stopSpeaking()
         overlay?.model.clearInk()
         overlay?.drawing.store.clear(byUser: true)
@@ -427,6 +544,7 @@ public final class ClientSession {
     /// What this client tells the brain it can do.
     var capabilities: [String] {
         var c = ExCUse.capabilities
+        if addressOffer != nil { c.append(BrowserAddressGuard.capability) }
         if config.canOfferAutomaticInput && takeoverAvailable() { c.append(SessionCreate.automaticCapability) }
         if overlay != nil {
             c.append("draw")
@@ -438,6 +556,7 @@ public final class ClientSession {
     // MARK: - Lifecycle
 
     public func start() {
+        guard !closed else { return }
         KeyboardLayout.shared.warmUp()
         if gameMode && config.mode == .background { ProcessMouse.warmUp() }
         if overlay != nil { _ = noticeTarget }
@@ -448,8 +567,9 @@ public final class ClientSession {
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
-            self?.events.disconnected(why)
-            self?.close()
+            guard let self, !self.closed else { return }
+            self.events.disconnected(why)
+            self.close()
         }
         // Connect only after the takeover tap is installed in drive mode.
         if config.inputTap || config.mode == .drive || config.canOfferAutomaticInput {
@@ -464,7 +584,10 @@ public final class ClientSession {
                 }
             }
             t.onPointerDown = { [weak self] p in
-                DispatchQueue.main.async { self?.overlay?.model.manualClick(at:p) }
+                DispatchQueue.main.async {
+                    guard let self, !self.closed else { return }
+                    self.overlay?.model.manualClick(at: p)
+                }
             }
             t.onEscape = { [weak self] in
                 DispatchQueue.main.async { self?.escapePressed() }
@@ -495,15 +618,13 @@ public final class ClientSession {
     }
 
     public func close() {
-        cancelSpeech()
-        endExecution()
-        overlay?.controlNotice.stop()
+        guard !closed else { return }
+        closed = true
         stopped = true
-        stopRealtimeVideo()
+        halt(nack: nil, endAll: true)
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
-        halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
@@ -520,11 +641,14 @@ public final class ClientSession {
     }
 
     func opened() {
+        guard !closed else { return }
         let displays = Displays.all().map(Displays.info)
+        addressOffer = takeoverAvailable() ? BrowserAddressGuard.candidate(config) : nil
         let offered = capabilities
         offeredAutomaticInput = offered.contains(SessionCreate.automaticCapability)
         let create = SessionCreate(displays: displays, mode: config.mode, inputBackend: executor.inputBackend, targetApp: config.targetApp,
-                                   capture: config.captureMode, confirmations: config.confirmations, capabilities: offered)
+                                   capture: config.captureMode, confirmations: config.confirmations, capabilities: offered,
+                                   maxConsecutiveRefusals: maxConsecutiveRefusals)
         var data = (try? JSONValue.from(create)) ?? [:]
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
@@ -537,6 +661,7 @@ public final class ClientSession {
             }
             data = .object(o)
         }
+        advertisedRefusalLimit = create.max_consecutive_refusals
         connection.send(Envelope(type: EventType.sessionCreate, ts: clock.now(), data: data))
         events.log("connected to brain, mode \(config.mode.rawValue)")
         // A listener that never answers session.created gets nothing either;
@@ -557,8 +682,9 @@ public final class ClientSession {
     /// the owner token first; anything else listening on its port gets no
     /// frame, no state and no input.
     func created(_ c: SessionCreated) -> Bool {
-        if let expected = expectedBrainProof {
-            guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
+        if let token = config.ownerToken {
+            guard !token.isEmpty, let expected = expectedBrainProof,
+                  let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
                 overlay?.model.showError("检测到其他程序冒充本地服务")
                 events.disconnected(Self.unverifiedBrain)
@@ -578,7 +704,7 @@ public final class ClientSession {
         return true
     }
 
-    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Ex C-use started. Nothing was sent to it."
+    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain Wingpin started. Nothing was sent to it."
 
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
@@ -637,7 +763,7 @@ public final class ClientSession {
         let message: String
         if !permitted {
             message = "Check Screen Recording permission"
-        } else if cause.domain == "Ex C-use", cause.code == 2 {
+        } else if cause.domain == "Wingpin", cause.code == 2 {
             message = source.options.targetApp == nil ? "Choose an app to share" : "Show the shared app's window"
         } else {
             message = "Screen capture failed. Try reconnecting."
@@ -705,6 +831,7 @@ public final class ClientSession {
 
     public func resumeInput() {
         stopped = false
+        syncRefusalLimit()
         tap?.resetKillSwitch()
     }
 
@@ -909,7 +1036,7 @@ public final class ClientSession {
             guard q.window_id != nil else { return error("window_id_required") }
             guard AXPermission.trusted else { return error("accessibility_permission_required") }
         }
-        let ticket = generation
+        let ticket = nativeQueryGeneration
         let privacy = nativePrivacyEpoch
         let privateMode = config.isPrivate
         axWork.async { [weak self] in
@@ -922,12 +1049,13 @@ public final class ClientSession {
             if q.kind == "native_controls" {
                 if let scope = visible.first(where: { $0.info.id == q.window_id }),
                    let app = NSRunningApplication(processIdentifier: scope.identity.pid) {
-                    chosen = scope
-                    if AXSearch.matchingWindowCount(of: app, frame: scope.frame) != 1 {
-                        chosen = nil
-                        failure = "window_accessibility_unavailable"
-                    } else {
-                        (entries, truncated) = ElementReader.table(of:app, mapping:mapping, window:scope.frame, visible:scope.visible)
+                    do {
+                        (entries, truncated) = try ElementReader.checkedTable(of: app, mapping: mapping,
+                            window: scope.frame, visible: scope.visible)
+                    } catch let reason as AXSearch.TableFailure {
+                        failure = reason.rawValue
+                    } catch {
+                        failure = AXSearch.TableFailure.incomplete.rawValue
                     }
                     if let current = NativeWindows.revalidate(scope, privateMode:privateMode, bound:bound) {
                         if failure == nil { chosen = current }
@@ -948,12 +1076,19 @@ public final class ClientSession {
             DispatchQueue.main.async {
                 guard self.connection.isOpen else { return }
                 guard !self.stopped else { return error("stopped") }
-                guard self.generation == ticket else { return error("stale_frame") }
+                guard self.nativeQueryGeneration == ticket else { return error("stale_frame") }
                 guard self.nativePrivacyEpoch == privacy, self.framesHeld == nil else { return error("capture_held") }
                 guard self.latest == mapping, self.frames[seq] == mapping,
                       self.frames[self.lastFrameSeq] == mapping else { return error("stale_frame") }
                 if privateMode && self.capturer?.bound != bound { return error("target_app_changed") }
-                if let failure { return error(failure) }
+                if let failure {
+                    if failure == AXSearch.TableFailure.protected.rawValue || failure == AXSearch.TableFailure.incomplete.rawValue {
+                        // Revoke older native references without altering frame masking,
+                        // numbering a partial list, or invalidating ordinary Guide tables.
+                        self.nativePrivacyEpoch &+= 1
+                    }
+                    return error(failure)
+                }
                 if q.kind == "native_windows" {
                     self.send(EventType.axResult, AXResult(queryID:q.query_id, app:nil, elements:[],
                         frame:[mapping.shotW,mapping.shotH], nativeWindows:visible.map(\.info)))
@@ -1141,6 +1276,7 @@ public final class ClientSession {
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
+        revokeAddress()
         nativePrivacyEpoch &+= 1
         focusRevision &+= 1
         lastFocus = nil
@@ -1219,13 +1355,15 @@ public final class ClientSession {
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
-        guard mayTalk || env.type == EventType.sessionCreated else { return }
+        guard !closed, mayTalk || env.type == EventType.sessionCreated else { return }
         switch env.type {
         case EventType.sessionCreated:
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
+                syncRefusalLimit()
                 seenCmds.reset()  // a new session numbers its commands from 1 again
+                seenTasks.reset()
                 events.connected(c)
             }
         #if canImport(ECUWebRTC)
@@ -1235,24 +1373,27 @@ public final class ClientSession {
         case EventType.refreshFrame:
             // Resume only on request, with the original capture filter and masks.
             guard !stopped, config.captureEnabled, gameMode else { return }
-            capturer?.requestFeedbackFrame(after: clock.now())
+            capturer?.requestFeedbackFrame(after: clock.now(), fallback: true)
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
                 planning = l.label == "Thinking" || l.label == "Working"
                 if l.label == "Paused" || l.label == "Listening" || l.label == "Idle" {
-                    if l.label == "Paused" { cancelSpeech(); stopRealtimeVideo() }
                     takeoverPending = false
-                    if l.label == "Listening", l.control_active == true, !stopped {
+                    if l.label == "Paused" {
+                        halt(nack: nil, endAll: true)
+                    } else if l.label == "Listening", l.control_active == true, !stopped {
                         beginExecution(.control)
                         overlay?.controlNotice.waiting()
-                    } else {
-                        if execution == .control || l.label == "Paused" { endExecution() }
+                        if revokeInput(for: .control) { pump() }
+                    } else if executions.contains(.control) {
+                        finishExecution(.control)
+                    } else if !isExecuting {
                         overlay?.controlNotice.stop()
                         capturer?.finishFeedback()
+                        halt(nack: nil)
                     }
-                    halt(nack: nil)
                 } else if l.label == "Thinking", overlay?.controlNotice.display != nil {
                     overlay?.controlNotice.setPhase("规划中")
                 }
@@ -1269,20 +1410,76 @@ public final class ClientSession {
                     events.log("cmd \(cmd.cmd_id): delivered again, not run")
                     return false
                 }
-                if !fresh.isEmpty, c.control_active != false { beginExecution(.control) }
-                queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
+                guard !fresh.isEmpty else { return }
+                func rejectAddress() {
+                    revokeAddress()
+                    let rejected = fresh.map { commandResult($0, BrowserAddressGuard.stale) }
+                    send(EventType.commandResults, CommandResults(results: rejected))
+                }
+                if c.cmds.contains(where: \.needsAddressGuard) {
+                    if addressOffer != nil, case .task(let id)? = currentTask, c.turn == "task:" + id,
+                       c.control_active == false, c.cmds.allSatisfy({ $0.video_epoch == nil }) {
+                        guardedAddressTask = currentTask
+                    }
+                    guard !busy, inFlight == nil, inFlightBatch.isEmpty, queue.isEmpty,
+                          addressOffer != nil, !stopped, !insertPending, executions.count == 1,
+                          case .task(let id)? = currentTask, BrowserAddressGuard.matches(c, task: id)
+                    else { rejectAddress(); return }
+                } else if addressOffer != nil {
+                    revokeAddress()
+                }
+                let owner: Execution?
+                if let turn = c.turn, turn.hasPrefix("task:") {
+                    let id = String(turn.dropFirst(5))
+                    guard !id.isEmpty, executions.contains(.task(id)), c.control_active != true,
+                          fresh.allSatisfy({ $0.video_epoch == nil }) else {
+                        let rejected = fresh.map {
+                            CommandResult(cmdID: $0.cmd_id, ok: false, at: clock.now(), error: "stale_task", observed: nil)
+                        }
+                        send(EventType.commandResults, CommandResults(results: rejected))
+                        return
+                    }
+                    owner = .task(id)
+                } else if fresh.contains(where: { $0.video_epoch != nil }) {
+                    guard let epoch = fresh.first?.video_epoch, executions.contains(.video(epoch)),
+                          fresh.allSatisfy({ $0.video_epoch == epoch }) else {
+                        let rejected = fresh.map {
+                            CommandResult(cmdID: $0.cmd_id, ok: false, at: clock.now(), error: "video_revoked")
+                        }
+                        send(EventType.commandResults, CommandResults(results: rejected))
+                        return
+                    }
+                    owner = .video(epoch)
+                } else if c.control_active == true || (c.control_active == nil && currentTask == nil) {
+                    owner = .control
+                    beginExecution(.control)
+                } else {
+                    owner = currentTask  // older hubs did not tag the task in turn
+                }
+                if let protected = guardedAddressTask, owner == protected,
+                   fresh.contains(where: BrowserAddressGuard.unguardedRetry) {
+                    rejectAddress()
+                    return
+                }
+                for var cmd in fresh {
+                    if cmd.frame_seq == nil { cmd.frame_seq = c.frame_seq }
+                    commandOwners[cmd.cmd_id] = owner
+                    queue.append(cmd)
+                }
                 pump()
             }
         case EventType.safetyStarted, EventType.safetyFinished:
             if let s = try? env.payload(SafetyEvent.self) {
                 if env.type == EventType.safetyStarted {
-                    if s.activity != nil, s.control_active != false { beginExecution(.control) }
+                    if s.activity != nil, s.control_active == true || (s.control_active == nil && !isExecuting) {
+                        beginExecution(.control)
+                    }
                     if let plan = s.activity, !takeoverPending, !stopped,
                        config.mode == .background || config.mode == .drive {
                         let map = s.frame_seq.flatMap { frames[$0] } ?? latest
                         capturer?.prepareFeedback()
-                        overlay?.controlNotice.begin(on:map?.display.id ?? CGMainDisplayID(),
-                                                     activity:visiblePlan(plan),target:activeTarget(for: s.mode),preparing:true)
+                        beginControlNotice(on: map?.display.id ?? CGMainDisplayID(),
+                                           activity: plan, mode: s.mode, preparing: true)
                     }
                     preview(s)
                 } else if s.withdrawn == true || s.outcome == "block" {
@@ -1303,11 +1500,17 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
+                let owner = Execution.task(t.task_id)
                 if t.state == "active" {
-                    beginExecution(.task(t.task_id))
-                } else if execution == .task(t.task_id) {
-                    endExecution()
-                    if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                    guard executions.contains(owner) || seenTasks.take(t.task_id) else { return }
+                    beginExecution(owner)
+                } else {
+                    _ = seenTasks.take(t.task_id)
+                    let active = executions.contains(owner)
+                    finishExecution(owner)
+                    if active && !isExecuting && t.state == "done", overlay?.model.state != .error {
+                        overlay?.model.set(state: .done)
+                    }
                 }
                 events.task(t)
             }
@@ -1576,14 +1779,24 @@ public final class ClientSession {
 
     /// Run queued commands one at a time (or as a concurrent AXPress / fast batch); acknowledge each.
     func pump() {
-        guard inFlight == nil, inFlightBatch.isEmpty, !queue.isEmpty else { return }
+        guard inFlight == nil, inFlightBatch.isEmpty, let first = queue.first,
+              generationLock.withLock({ !terminating }) else { return }
+        let nextOwner = commandOwners[first.cmd_id] ?? currentTask
+        // A different client must not inherit keys or a drag held by its peer.
+        if nextOwner != inputOwner, inputOwner != nil, !executor.held.isEmpty || !simulation.held.isEmpty {
+            inFlight = queue.removeFirst()
+            finish(first, ExecOutcome(ok: false, error: "input_busy: 请先在原任务中松开按键或鼠标。", via: "none"))
+            return
+        }
+        inputOwner = nextOwner
         if stopped {
             let cmd = queue.removeFirst()
             inFlight = cmd
             busy = true
-            finish(cmd, ExecOutcome(ok: false, error: "local_pause: 已手动停止。请在菜单栏的 Ex C-use 控制台点「允许新操作」。", via: "none"))
+            finish(cmd, ExecOutcome(ok: false, error: "local_pause: 已手动停止。请在菜单栏的 Wingpin 控制台点「允许新操作」。", via: "none"))
             return
         }
+        if !isExecuting, config.flyToTargets { overlay?.model.beginTransient() }
         if !takeoverPending, let batch = takeConcurrentPressBatch() {
             inFlightBatch = batch.map(\.cmd)
             busy = true
@@ -1621,7 +1834,93 @@ public final class ClientSession {
         runReady(cmd)
     }
 
+    /// Keep at most one undisplayed drag sample on main. Every OS event is
+    /// still posted, and the initial move precedes the mouse-down notification.
+    private final class PendingDrag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pending: MotionTrail.Sample?
+
+        func offer(_ sample: MotionTrail.Sample) -> Bool {
+            lock.withLock {
+                let enqueue = pending == nil
+                pending = sample
+                return enqueue
+            }
+        }
+
+        func take() -> MotionTrail.Sample? {
+            lock.withLock {
+                defer { pending = nil }
+                return pending
+            }
+        }
+    }
+
+    /// Installed only for this command (or batch) on the serial input queue.
+    /// A rejected press cannot put the pointer into the dragging state.
+    private func observeButtons(_ backend: Executor, ticket: UUID, firstID: String) {
+        guard config.flyToTargets, overlay != nil, backend === executor,
+              backend.mode == .background || backend.mode == .drive else { return }
+        backend.onButtonChange = { [weak self] pressed in
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.generation == ticket, !self.stopped, !self.takeoverPending,
+                      (self.inFlight ?? self.inFlightBatch.first)?.cmd_id == firstID else { return }
+                self.overlay?.model.setDragging(pressed)
+            }
+        }
+    }
+
+    private func runGuardedAddress(_ cmd: WireCommand) {
+        // Consume the previous fill even if this attempt fails preflight.
+        let previous = pendingAddress
+        revokeAddress()
+        guard let request = BrowserAddressGuard.Request(cmd),
+              brainVerified, expectedBrainProof != nil, sessionID != nil, !stopped, !takeoverPending,
+              executions.count == 1, case .task(let task)? = currentTask, commandOwners[cmd.cmd_id] == .task(task),
+              !insertPending, framesHeld == nil, capturing, takeoverAvailable(), !realtimeControlEnabled,
+              let process = addressOffer, capturer?.bound == process, capturer?.stopped == false,
+              let mapping = frames[request.seq], mapping == latest, request.seq >= mappingLock.withLock({ mappingSince }),
+              executor.mode == .background, executor.held.isEmpty, backend(for: cmd) === executor else {
+            finish(cmd, BrowserAddressGuard.stale)
+            return
+        }
+        let ticket = generation
+        let revision = generationLock.withLock { addressRevision }
+        let privacy = nativePrivacyEpoch
+        beginControlNotice(on: mapping.display.id, activity: nil)
+        capturer?.prepareFeedback()
+        work.async { [weak self] in
+            guard let self, self.acceptsInput(ticket) else { return }
+            let cancelled = { [weak self] in
+                guard let self, self.generation == ticket, self.nativePrivacyEpoch == privacy,
+                      self.generationLock.withLock({ self.addressRevision == revision }),
+                      self.takeoverAvailable(), AXPermission.trusted else { return true }
+                return false
+            }
+            self.executor.cancelled = cancelled
+            defer { self.executor.cancelled = nil }
+            let (receipt, pending) = self.executor.guardedAddress(request, task: task, process: process,
+                                                                  previous: previous) {
+                BrowserAddressGuard.probe(process, mapping: mapping)
+            }
+            DispatchQueue.main.async {
+                guard self.generation == ticket, self.inFlight?.cmd_id == cmd.cmd_id else { return }
+                if receipt.ok && cancelled() {
+                    self.finish(cmd, ExecOutcome(ok: false, error: "interrupted", via: receipt.via,
+                                                 postedAt: receipt.postedAt))
+                } else {
+                    self.pendingAddress = pending
+                    self.finish(cmd, receipt)
+                }
+            }
+        }
+    }
+
     private func runReady(_ cmd:WireCommand) {
+        if cmd.needsAddressGuard {
+            runGuardedAddress(cmd)
+            return
+        }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
             insertPending = false
@@ -1664,7 +1963,7 @@ public final class ClientSession {
         }
         func announceInput() {
             guard backend === executor, ControlNotice.shouldShow(command, mode: backend.mode) else { return }
-            overlay?.controlNotice.begin(on: mapping?.display.id ?? CGMainDisplayID(), activity:visiblePlan(cmd.activity), target:activeTarget())
+            beginControlNotice(on: mapping?.display.id ?? CGMainDisplayID(), activity: cmd.activity)
             capturer?.prepareFeedback()
         }
         if command.element != nil {
@@ -1699,7 +1998,7 @@ public final class ClientSession {
         // Never block the serial input queue (and therefore Stop) on a wait.
         if case .wait(let ms) = command {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
-                guard let self, self.generation == ticket else { return }
+                guard let self, self.acceptsInput(ticket) else { return }
                 self.finish(cmd, ExecOutcome(ok: true, via: "noop", postedAt: self.clock.now()))
             }
             return
@@ -1729,7 +2028,7 @@ public final class ClientSession {
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
+            guard let self, self.acceptsInput(ticket) else { return }
             if absoluteInput, self.mappingLock.withLock({ self.mappingSince != mappingEpoch }) {
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
@@ -1738,14 +2037,39 @@ public final class ClientSession {
                 return
             }
             let cancelled = { [weak self] in
-                if self?.generation != ticket { return true }
+                guard let self, self.acceptsInput(ticket) else { return true }
                 #if canImport(ECUWebRTC)
                 if let video { return !video.isActive || !video.feed.active }
                 #endif
                 return false
             }
             backend.cancelled = cancelled
-            defer { backend.cancelled = nil }
+            // Bind motion to the action ticket captured on the main queue.
+            // Reading the generation only when a late sample arrives would
+            // accidentally give that sample the next task's authority.
+            if streamed && self.config.flyToTargets && self.overlay != nil {
+                let drag: PendingDrag?
+                if case .drag = command { drag = PendingDrag() } else { drag = nil }
+                backend.onMotion = { [weak self] point, began in
+                    let sample = MotionTrail.Sample(point: point, time: BuddyModel.now)
+                    let buffer = began ? nil : drag
+                    if let buffer, !buffer.offer(sample) { return }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == ticket, self.inFlight?.cmd_id == cmd.cmd_id,
+                              !self.stopped, !self.takeoverPending else { return }
+                        let latest = buffer?.take() ?? sample
+                        self.overlay?.model.postedMotion(latest.point, at: latest.time, began: began)
+                    }
+                }
+            }
+            // Ordinary clicks already have an acknowledged ripple. Don't post
+            // two extra UI updates for a press and release in the same click.
+            switch command {
+            case .drag, .holdMouse: self.observeButtons(backend, ticket: ticket, firstID: cmd.cmd_id)
+            default:
+                if backend.held.button != nil { self.observeButtons(backend, ticket: ticket, firstID: cmd.cmd_id) }
+            }
+            defer { backend.onButtonChange = nil; backend.onMotion = nil; backend.cancelled = nil }
             guard !cancelled() else {
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
@@ -1790,7 +2114,7 @@ public final class ClientSession {
         }
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
+            guard let self, self.acceptsInput(ticket) else { return }
             if let scoped, scoped.privacy != self.nativePrivacyEpoch {
                 DispatchQueue.main.async {
                     guard self.generation == ticket else { return }
@@ -1798,6 +2122,9 @@ public final class ClientSession {
                 }
                 return
             }
+            backend.cancelled = { [weak self] in self?.generation != ticket }
+            if backend.held.button != nil { self.observeButtons(backend, ticket: ticket, firstID: cmd.cmd_id) }
+            defer { backend.onButtonChange = nil; backend.cancelled = nil }
             let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
                                              axOnly: cmd.ax_only == true, nativeScope: scoped?.window,
                                              nativeAllowed: { [weak self] in
@@ -1839,6 +2166,7 @@ public final class ClientSession {
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome) {
         guard inFlight?.cmd_id == cmd.cmd_id else { return }  // NACKed meanwhile
+        commandOwners[cmd.cmd_id] = nil
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
@@ -1870,10 +2198,10 @@ public final class ClientSession {
         }
         // Store the command before the hub can acknowledge its receipt.
         if !out.ok { events.log("cmd \(cmd.cmd_id) (\(out.via)): \(out.error ?? "failed")") }
-        events.commandDone(cmd, out)
+        events.commandDone(cmd.forLocalCallback, out)
         send(EventType.commandResults, CommandResults(results: [result]))
         // The local note may name another app: log and show it, never send it.
-        // While the model may see Ex C-use the pill can land in a frame, so
+        // While the model may see Wingpin the pill can land in a frame, so
         // it then shows the error without the name.
         if let note = out.localNote {
             events.log("cmd \(cmd.cmd_id): \(note)")
@@ -1897,7 +2225,7 @@ public final class ClientSession {
         var seen: Set<String> = []
         var picked: [ScopedElementTarget] = []
         for cmd in queue {
-            guard cmd.cue == nil, cmd.video_epoch == nil, cmd.mode == firstMode,
+            guard !cmd.needsAddressGuard, commandOwners[cmd.cmd_id] == commandOwners[queue[0].cmd_id], cmd.cue == nil, cmd.video_epoch == nil, cmd.mode == firstMode,
                   canRoute(cmd),
                   let ref = cmd.element,
                   let parsed = CommandParser.parse(cmd.line)?.command,
@@ -1927,14 +2255,13 @@ public final class ClientSession {
             o.model.fly(to: CGPoint(x: lastCenter.x, y: lastCenter.y), rippleOnLanding: false, action: true)
         }
         if let notice = items.last?.cmd.activity ?? first.cmd.activity, backend === executor {
-            overlay?.controlNotice.begin(on: mapping?.display.id ?? CGMainDisplayID(),
-                                          activity: visiblePlan(notice), target: activeTarget())
+            beginControlNotice(on: mapping?.display.id ?? CGMainDisplayID(), activity: notice)
             capturer?.prepareFeedback()
         }
         let axItems = items.map { (node: $0.entry.ref, expected: $0.entry.snapshot, nativeScope: $0.scope?.window) }
         let scopes = items.map(\.scope)
         axWork.async { [weak self] in
-            guard let self, self.generation == ticket else { return }
+            guard let self, self.acceptsInput(ticket) else { return }
             let outcomes = backend.executeConcurrentPress(axItems, mapping: mapping) { [weak self] in
                 guard let self, self.generation == ticket else { return false }
                 return scopes.allSatisfy { $0 == nil || $0?.privacy == self.nativePrivacyEpoch }
@@ -1954,7 +2281,7 @@ public final class ClientSession {
         guard firstMode != InputMode.guide.rawValue else { return nil }
         var picked: [WireCommand] = []
         for cmd in queue {
-            guard cmd.cue == nil, cmd.element == nil, cmd.video_epoch == nil,
+            guard !cmd.needsAddressGuard, commandOwners[cmd.cmd_id] == commandOwners[queue[0].cmd_id], cmd.cue == nil, cmd.element == nil, cmd.video_epoch == nil,
                   cmd.mode == firstMode, canRoute(cmd) else { break }
             let frameMapping = cmd.frame_seq.flatMap { frames[$0] }
             let parseMapping = cmd.frame_seq == nil ? latest : frameMapping
@@ -2013,18 +2340,17 @@ public final class ClientSession {
             o.model.fly(to: g, rippleOnLanding: false, action: true)
         }
         if let notice = batch.last?.activity ?? first.activity, backend === executor {
-            overlay?.controlNotice.begin(on: latestSnapshot?.display.id ?? CGMainDisplayID(),
-                                          activity: visiblePlan(notice), target: activeTarget())
+            beginControlNotice(on: latestSnapshot?.display.id ?? CGMainDisplayID(), activity: notice)
             capturer?.prepareFeedback()
         }
         work.async { [weak self] in
-            guard let self, self.generation == ticket else { return }
-            let cancelled: () -> Bool = { [weak self] in
-                guard let self else { return true }
-                return self.generation != ticket || self.stopped || self.takeoverPending
-            }
+            guard let self, self.acceptsInput(ticket) else { return }
+            // Main owns stopped and takeoverPending. All stop paths revoke
+            // the locked ticket before draining this worker.
+            let cancelled: () -> Bool = { [weak self] in self?.acceptsInput(ticket) != true }
             backend.cancelled = cancelled
-            defer { backend.cancelled = nil }
+            if backend.held.button != nil { self.observeButtons(backend, ticket: ticket, firstID: first.cmd_id) }
+            defer { backend.onButtonChange = nil; backend.cancelled = nil }
             var results: [(WireCommand, Command?, ExecOutcome)] = []
             results.reserveCapacity(prepared.count)
             for item in prepared {
@@ -2057,6 +2383,7 @@ public final class ClientSession {
     private func finishBatch(_ items: [(cmd: WireCommand, command: Command?, out: ExecOutcome)]) {
         guard !inFlightBatch.isEmpty,
               inFlightBatch.map(\.cmd_id) == items.map(\.cmd.cmd_id) else { return }
+        for cmd in inFlightBatch { commandOwners[cmd.cmd_id] = nil }
         inFlightBatch.removeAll()
         busy = !queue.isEmpty
         if let last = items.last { lastRanCmd = last.cmd.cmd_id }
@@ -2102,6 +2429,7 @@ public final class ClientSession {
     // MARK: - Stop paths
 
     func userInput(_ d: InputArbiter.Decision) {
+        guard !closed else { return }
         switch d {
         case .ignore: return
         case .interrupt: halt(nack: .userInput)
@@ -2114,35 +2442,24 @@ public final class ClientSession {
     }
 
     public func userStop() {
+        guard !closed else { return }
         stopped = true
         halt(nack: .escape)
         onLocalPause?()
     }
 
-    /// Cancel pending work, release held input, tell the brain.
-    func halt(nack scope: NackScope?) {
+    /// Invalidate worker tickets *before* joining the input queue. A cue,
+    /// delayed wait, pending drag sample or old receipt can no longer run.
+    private func cancelCurrentInput() -> [String] {
+        generation = UUID()
+        revokeAddress()
+        overlay?.model.setDragging(false)
         controlTiming = ControlTiming()
-        let interruptPlan = scope == .userInput && interruptsOnInput && interruptiblePlan && !takeoverPending
-        if scope != nil {
-            stopRealtimeVideo()
-            cancelSpeech()
-            endExecution()
-            overlay?.controlNotice.stop()
-            capturer?.finishFeedback()
-        }
-        planning = false
-        overlay?.model.cancelPreview()  // nothing previewed runs after a stop
-        let ids = ([inFlight].compactMap { $0 } + inFlightBatch + queue).map(\.cmd_id)
-        queue.removeAll()
         insertPending = false
-        if scope == .escape {
-            voice.flush()
-            escapePressed()
-        }
         inFlight = nil
         inFlightBatch.removeAll()
-        busy = false
-        generation = UUID()
+        inputOwner = nil
+        busy = !queue.isEmpty
         let released = work.sync {
             simulation.releaseAll()
             return executor.releaseAll()
@@ -2154,7 +2471,30 @@ public final class ClientSession {
             let state: JSONValue = ["held": .array(executor.held.names.map(JSONValue.string))]
             send(EventType.clientState, state)
         }
-        if execution == nil { restoreBackground() }
+        return released
+    }
+
+    /// Cancel pending work, release held input, tell the brain.
+    func halt(nack scope: NackScope?, endAll: Bool = false) {
+        let interruptPlan = scope == .userInput && interruptsOnInput && interruptiblePlan && !takeoverPending
+        let ids = ([inFlight].compactMap { $0 } + inFlightBatch + queue).map(\.cmd_id)
+        queue.removeAll()
+        commandOwners.removeAll()
+        let released = cancelCurrentInput()
+        if scope != nil || endAll {
+            nativeQueryGeneration = UUID()
+            endExecution()
+            stopRealtimeVideo()
+            cancelSpeech()
+            capturer?.finishFeedback()
+        }
+        planning = false
+        overlay?.model.cancelPreview()  // nothing previewed runs after a stop
+        if scope == .escape {
+            voice.flush()
+            escapePressed()
+        }
+        if !isExecuting { restoreBackground() }
         guard let scope else { return }
         if interruptPlan || !ids.isEmpty || scope == .escape || !released.isEmpty {
             if scope == .userInput { takeoverPending = true }
@@ -2163,20 +2503,60 @@ public final class ClientSession {
         }
     }
 
-    /// Release held keys and buttons if the process dies with them down.
+    /// A raw signal handler may interrupt the thread inside a Swift lock or
+    /// the event poster. Use a dispatch source, never Swift in a signal handler.
     func installCrashRelease() {
-        ClientSession.current = self
-        atexit { ClientSession.current?.executor.releaseAll() }
-        for sig in [SIGINT, SIGTERM, SIGHUP] {
-            signal(sig) { s in
-                ClientSession.current?.executor.releaseAll()
-                signal(s, SIG_DFL)
-                raise(s)
-            }
-        }
+        Self.currentLock.withLock { Self.current = self }
+        _ = Self.exitSignals
     }
 
-    nonisolated(unsafe) static weak var current: ClientSession?
+    private static let currentLock = NSLock()
+    nonisolated(unsafe) private static weak var current: ClientSession?
+
+    private static let exitSignals: [DispatchSourceSignal] = {
+        atexit { ClientSession.releaseOnExit() }
+        let dispatch = DispatchQueue(label: "ex_c_use.termination", qos: .userInteractive)
+        return [SIGINT, SIGTERM, SIGHUP].map { sig in
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: dispatch)
+            signal(sig, SIG_IGN)
+            source.setEventHandler {
+                signal(sig, SIG_DFL)
+                ClientSession.releaseOnExit()
+                // A dispatch worker can inherit a masked signal. Restore the
+                // normal termination status, with a bounded fallback.
+                var set = sigset_t()
+                sigemptyset(&set)
+                sigaddset(&set, sig)
+                pthread_sigmask(SIG_UNBLOCK, &set, nil)
+                raise(sig)
+                _exit(128 + sig)
+            }
+            source.resume()
+            return source
+        }
+    }()
+
+    private static func releaseOnExit() {
+        guard let session = currentLock.withLock({ current }) else { return }
+        session.releaseForTermination()
+    }
+
+    /// CLI clients may have no main loop. Invalidate the worker immediately,
+    /// serialize release behind any in-flight event, and bound the join even if
+    /// an OS call has wedged or normal exit began on the executor queue itself.
+    func releaseForTermination(timeout: DispatchTimeInterval = .milliseconds(750)) {
+        generationLock.withLock {
+            terminating = true
+            _generation = UUID()
+        }
+        let released = DispatchSemaphore(value: 0)
+        work.async {
+            self.simulation.releaseAll()
+            self.executor.releaseAll()
+            released.signal()
+        }
+        _ = released.wait(timeout: .now() + timeout)
+    }
 }
 
 
@@ -2202,9 +2582,10 @@ extension ClientSession {
             guard takeoverAvailable(), overlay != nil, config.autoConfirm != true else { return false }
         }
         let epoch = UUID().uuidString
+        let capture = configCapture()
         guard let video = RealtimeVideoSession(epoch: epoch, receiver: receiver, clock: clock,
-                                               allowControl: allowControl,
-                                               maxBitrate: configCapture().videoBitrate,
+                                               allowControl: allowControl, maxBitrate: capture.videoBitrate,
+                                               videoWidth: capture.videoWidth, videoHeight: capture.videoHeight,
                                                onEvent: { [weak self] event in
             DispatchQueue.main.async { self?.handleRealtime(event, epoch: epoch) }
         }) else { return false }
@@ -2225,6 +2606,7 @@ extension ClientSession {
         realtimeAttached = false
         realtimeControlReady = false
         video.stop(.user)
+        if video.allowControl { finishExecution(.video(video.epoch)) }
         capturer?.setVideoFeed(nil)
         if video.allowControl { send("video.control.end", ["session_epoch": video.epoch]) }
         events.log("realtime video stopped")
@@ -2271,6 +2653,27 @@ extension ClientSession {
         }
     }
 
+    enum RealtimeAdmission: Equatable {
+        case interrupted
+        case reobserve
+        case send(UInt32)
+    }
+
+    /// A revoked session cannot recover by requesting another screenshot.
+    /// Only a live, authorized session can refresh a stale mapping or age.
+    func realtimeAdmission(_ reference: RealtimeVideoSession.Reference, authorized: Bool,
+                           now: Double, maxAge: Double) -> RealtimeAdmission {
+        guard authorized, !closed, !stopped, !takeoverPending, framesHeld == nil else {
+            return .interrupted
+        }
+        let actionSeq = reference.jpegSequence ?? lastFrameSeq
+        let age = now - reference.capturedAt
+        guard lastFrameSeq > 0, actionSeq > 0,
+              frames[actionSeq] == reference.mapping, frames[lastFrameSeq] == reference.mapping,
+              age.isFinite, age >= 0, age <= maxAge else { return .reobserve }
+        return .send(actionSeq)
+    }
+
     private func handleRealtime(_ event: RealtimeVideoSession.Event, epoch: String) {
         guard let video = realtimeVideo, video.epoch == epoch else { return }
         switch event {
@@ -2283,13 +2686,24 @@ extension ClientSession {
             // Cancel an already scheduled cue and release held input here.
             if video.allowControl { halt(nack: .userInput) } else { stopRealtimeVideo() }
         case .action(let request, let reference):
-            let actionSeq = reference.jpegSequence ?? lastFrameSeq
-            guard video.isActive, video.feed.active, realtimeControlReady, takeoverAvailable(),
-                  !stopped, !takeoverPending, framesHeld == nil, lastFrameSeq > 0, actionSeq > 0,
-                  frames[actionSeq] == reference.mapping, frames[lastFrameSeq] == reference.mapping,
-                  clock.now() - reference.capturedAt <= video.referenceMaxAge else {
-                video.complete(request.id, ok: false, status: "stale_or_blocked")
+            let authorized = video.isActive && video.feed.active && video.allowControl
+                && realtimeControlReady && capturer != nil && takeoverAvailable()
+            let actionSeq: UInt32
+            switch realtimeAdmission(reference, authorized: authorized, now: clock.now(),
+                                     maxAge: video.referenceMaxAge) {
+            case .interrupted:
+                video.complete(request.id, ok: false, status: "interrupted")
+                halt(nack: .userInput)
                 return
+            case .reobserve:
+                // The hub never saw this action. Request a new source sample
+                // only after the matching rejection was sent, never replay it.
+                if let boundary = video.complete(request.id, ok: false, status: "stale_frame") {
+                    capturer?.requestVideoFeedback(after: boundary, for: video.feed)
+                }
+                return
+            case .send(let sequence):
+                actionSeq = sequence
             }
             let lines = request.steps.compactMap { $0.line(map: reference.convert) }
             guard lines.count == request.steps.count else {
@@ -2308,6 +2722,7 @@ extension ClientSession {
                 }
                 payload["timeline"] = .array(offsets.map { .number(Double($0)) })
             }
+            beginExecution(.video(epoch))
             send("video.control.action", payload)
         }
     }

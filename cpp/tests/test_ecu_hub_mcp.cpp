@@ -4,6 +4,7 @@
 #include "ecu_json.hpp"
 #include "ecu_mcp.hpp"
 #include "ecu_ws.hpp"
+#include "ecu_safety.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -277,6 +278,12 @@ int main() {
                                 item["error"] = "event_tap_failed";
                             } else {
                                 item["ok"] = true;
+                                // An acknowledged planner action must be followed by its own
+                                // observation. A frame sent for an earlier refusal cannot prove it.
+                                const auto* turn = msg->get("data")->get("turn");
+                                if (turn && turn->as_string_or("").starts_with("task:") &&
+                                    c.get("feedback_frame") && c.get("feedback_frame")->as_bool())
+                                    emit_diff_jpeg.store(true);
                             }
                             arr.as_array().push_back(std::move(item));
                         }
@@ -721,6 +728,25 @@ int main() {
         if (sse_thread.joinable()) sse_thread.join();
         if (saved_key.empty()) ::unsetenv("OPENAI_API_KEY"); else ::setenv("OPENAI_API_KEY", saved_key.c_str(), 1);
         if (saved_url.empty()) ::unsetenv("OPENAI_BASE_URL"); else ::setenv("OPENAI_BASE_URL", saved_url.c_str(), 1);
+    }
+
+    {
+        // A multibyte character followed by backspace leaves all 4096 bytes
+        // available, but a genuine overflow still requires confirmation.
+        ecu::safety::SafetyGate gate;
+        auto parsed = [](const std::string& line) {
+            const auto result = ecu::commands::parse_line(line);
+            assert(result && std::holds_alternative<ecu::commands::ParsedCommand>(*result));
+            return std::get<ecu::commands::ParsedCommand>(*result);
+        };
+        gate.record_executed(parsed("type \"键\""), {});
+        gate.record_executed(parsed("press backspace"), {});
+        const auto text = parsed("type \"" + std::string(1024, 'z') + "\"");
+        for (int i = 0; i != 4; ++i) gate.record_executed(text, {});
+        const auto enter = parsed("press return");
+        assert(gate.evaluate(enter, true, {}, "").action == "allow");
+        gate.record_executed(parsed("type \"x\""), {});
+        assert(gate.evaluate(enter, true, {}, "").action == "confirm");
     }
 
     // 4e. Test SafetyGate deny, confirm.request/reply (allow + cancel), and held-modifier merge

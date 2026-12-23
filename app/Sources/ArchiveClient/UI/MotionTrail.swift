@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// A small history of the displayed ECU tip, never of the system pointer.
+/// A small history of the displayed WPin tip, never of the system pointer.
 public struct MotionTrail: Sendable {
     public struct Stroke: Sendable, Equatable {
         public var points: [CGPoint]

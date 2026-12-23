@@ -37,10 +37,14 @@ std::optional<uint32_t> nv12Sequence(CVPixelBufferRef buffer, size_t width, size
     return sequence;
 }
 
+constexpr uint64_t canvasKey(uint32_t width, uint32_t height) {
+    return (static_cast<uint64_t>(width) << 32) | height;
+}
+
 constexpr NSUInteger maxMessage = 16384;
 constexpr uint64_t maxQueue = 65536;
 NSError *failed() {
-    return [NSError errorWithDomain:@"Ex C-use WebRTC" code:1 userInfo:nil];
+    return [NSError errorWithDomain:@"Wingpin WebRTC" code:1 userInfo:nil];
 }
 
 bool loopbackCandidate(NSString *line) {
@@ -67,25 +71,47 @@ NSString *localCandidates(NSString *sdp) {
 }
 }
 
+// The macOS WebRTC factory advertises H.264 Level 3.1 by default. VideoToolbox
+// rejects the larger WPin canvases at that level. Only the local WPin pair uses
+// Level 5.1 (1920×1248 at 60 fps); leave public service negotiation untouched.
+static NSArray<RTCVideoCodecInfo *> *h264Codecs(NSArray<RTCVideoCodecInfo *> *offered, BOOL localECU) {
+    NSMutableArray<RTCVideoCodecInfo *> *result = [NSMutableArray array];
+    for (RTCVideoCodecInfo *codec in offered) {
+        if (![codec.name isEqualToString:@"H264"]) continue;
+        NSString *value = codec.parameters[@"profile-level-id"];
+        if (!localECU || value.length != 6) {
+            [result addObject:codec];
+            continue;
+        }
+        RTCH264ProfileLevelId *profile = [[RTCH264ProfileLevelId alloc] initWithHexString:value];
+        if (!profile || profile.level >= RTCH264Level5_1) {
+            [result addObject:codec];
+            continue;
+        }
+        NSMutableDictionary *parameters = [codec.parameters mutableCopy];
+        parameters[@"profile-level-id"] =
+            [[RTCH264ProfileLevelId alloc] initWithProfile:profile.profile level:RTCH264Level5_1].hexString;
+        [result addObject:[[RTCVideoCodecInfo alloc] initWithName:codec.name parameters:parameters
+                                                scalabilityModes:codec.scalabilityModes]];
+    }
+    return result;
+}
+
 @interface ECUH264Encoder : RTCDefaultVideoEncoderFactory
+@property (nonatomic) BOOL localECU;
 @end
 @implementation ECUH264Encoder
 - (NSArray<RTCVideoCodecInfo *> *)supportedCodecs {
-    NSMutableArray<RTCVideoCodecInfo *> *result = [NSMutableArray array];
-    for (RTCVideoCodecInfo *codec in super.supportedCodecs)
-        if ([codec.name isEqualToString:@"H264"]) [result addObject:codec];
-    return result;
+    return h264Codecs(super.supportedCodecs, _localECU);
 }
 @end
 
 @interface ECUH264Decoder : RTCDefaultVideoDecoderFactory
+@property (nonatomic) BOOL localECU;
 @end
 @implementation ECUH264Decoder
 - (NSArray<RTCVideoCodecInfo *> *)supportedCodecs {
-    NSMutableArray<RTCVideoCodecInfo *> *result = [NSMutableArray array];
-    for (RTCVideoCodecInfo *codec in super.supportedCodecs)
-        if ([codec.name isEqualToString:@"H264"]) [result addObject:codec];
-    return result;
+    return h264Codecs(super.supportedCodecs, _localECU);
 }
 @end
 
@@ -107,6 +133,7 @@ NSString *localCandidates(NSString *sdp) {
     std::atomic_bool _closed;
     std::atomic_bool _revoked;
     std::atomic_bool _notified;
+    std::atomic<uint64_t> _expectedCanvas;
 }
 
 - (instancetype)initWithLoopbackOnly:(BOOL)loopbackOnly publisher:(BOOL)publisher audio:(BOOL)audio label:(NSString *)label {
@@ -116,8 +143,11 @@ NSString *localCandidates(NSString *sdp) {
     dispatch_once(&once, ^{ RTCInitializeSSL(); RTCSetMinDebugLogLevel(RTCLoggingSeverityError); });
     _loopbackOnly = loopbackOnly;
     _label = [label copy];
-    _factory = [[RTCPeerConnectionFactory alloc] initWithEncoderFactory:[ECUH264Encoder new]
-                                                        decoderFactory:[ECUH264Decoder new]];
+    _expectedCanvas = 0;
+    ECUH264Encoder *encoder = [ECUH264Encoder new];
+    ECUH264Decoder *decoder = [ECUH264Decoder new];
+    encoder.localECU = decoder.localECU = loopbackOnly && [label isEqualToString:@"ecu-control"];
+    _factory = [[RTCPeerConnectionFactory alloc] initWithEncoderFactory:encoder decoderFactory:decoder];
     if (loopbackOnly) {
         RTCPeerConnectionFactoryOptions *options = [RTCPeerConnectionFactoryOptions new];
         options.ignoreWiFiNetworkAdapter = YES;
@@ -157,6 +187,14 @@ NSString *localCandidates(NSString *sdp) {
     if (!self.channel) return nil;
     self.channel.delegate = self;
     return self;
+}
+
+- (BOOL)expectVideoWidth:(NSInteger)width height:(NSInteger)height {
+    if (!_loopbackOnly || _closed || _revoked || self.source || self.isReady ||
+        !((width == 1024 && height == 664) || (width == 1440 && height == 936) ||
+          (width == 1920 && height == 1248))) return NO;
+    uint64_t unset = 0;
+    return _expectedCanvas.compare_exchange_strong(unset, canvasKey(width, height));
 }
 
 - (void)dealloc { [self close]; }
@@ -354,20 +392,26 @@ NSString *localCandidates(NSString *sdp) {
 - (void)setSize:(CGSize)size {}
 - (void)renderFrame:(RTCVideoFrame *)frame {
     if (_closed || _revoked || !frame) return;
+    const auto configured = _expectedCanvas.load();
+    if (canvasKey(frame.width, frame.height) != (configured ? configured : canvasKey(1024, 664))) return;
     auto *pixels = [frame.buffer isKindOfClass:RTCCVPixelBuffer.class] ? (RTCCVPixelBuffer *)frame.buffer : nil;
+    // Never pair metadata for one geometry with a cropped, scaled, or larger
+    // backing surface. The receiver passes the original CVPixelBuffer onward.
+    if (pixels && ([pixels requiresCropping] || [pixels requiresScalingToWidth:frame.width height:frame.height] ||
+                   CVPixelBufferGetWidth(pixels.pixelBuffer) != static_cast<size_t>(frame.width) ||
+                   CVPixelBufferGetHeight(pixels.pixelBuffer) != static_cast<size_t>(frame.height))) return;
     void (^render)(CVPixelBufferRef, int64_t) = self.onFrame;
     if (pixels && render) render(pixels.pixelBuffer, frame.timeStampNs);
     void (^decoded)(uint32_t, int64_t) = self.onFrameSequence;
-    if (!decoded || frame.width != 1024 || frame.height != 664) return;
-    auto fromPlane = pixels && ![pixels requiresCropping] &&
-                     ![pixels requiresScalingToWidth:frame.width height:frame.height]
+    if (!decoded) return;
+    auto fromPlane = pixels
         ? nv12Sequence(pixels.pixelBuffer, frame.width, frame.height) : std::nullopt;
     uint32_t sequence = 0;
     if (fromPlane.has_value()) {
         sequence = *fromPlane;
     } else {
         id<RTCI420Buffer> planar = [frame.buffer toI420];
-        if (!planar || !planar.dataY || planar.strideY < 1024 ||
+        if (!planar || !planar.dataY || planar.strideY < frame.width ||
             planar.width != frame.width || planar.height != frame.height) return;
         sequence = readSequence(planar.dataY + (frame.height - 8) * planar.strideY);
     }

@@ -1,0 +1,6 @@
+"NSScreenCaptureUsageDescription" = "Wingpin views the screen or window you share to locate controls and verify actions.";
+"NSMicrophoneUsageDescription" = "Wingpin listens only while you hold the talk key or use live voice.";
+"NSSpeechRecognitionUsageDescription" = "If the selected speech service is unavailable, Wingpin uses Apple’s on-device speech recognition without uploading audio.";
+"NSAppleEventsUsageDescription" = "Wingpin controls the apps you choose as directed by you.";
+"NSAccessibilityUsageDescription" = "Wingpin needs control access to click and type, and to stop immediately when you use the mouse or keyboard.";
+"NSHumanReadableCopyright" = "MIT License";

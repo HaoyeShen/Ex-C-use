@@ -1,4 +1,4 @@
-"""为已签名的 Ex C-use 制作本地分发镜像。不会重新签名或安装输入的应用。"""
+"""为已签名的 Wingpin 制作本地分发镜像。不会重新签名或安装输入的应用。"""
 import argparse
 import hashlib
 import os
@@ -11,7 +11,7 @@ import tempfile
 import dmgbuild
 
 ROOT = Path(__file__).resolve().parents[2]
-NAME = "Ex C-use.app"
+NAME = "Wingpin.app"
 
 
 def run(*args):
@@ -25,15 +25,15 @@ def digest(file):
 
 def verify(app):
     if app.name != NAME or app.is_symlink():
-        raise SystemExit("请提供 Ex C-use.app 的真实路径。")
+        raise SystemExit("请提供 Wingpin.app 的真实路径。")
     meta = plistlib.loads((app / "Contents/Info.plist").read_bytes())
     version = meta["CFBundleShortVersionString"]
     if (meta["CFBundleIdentifier"] != "local.ex-c-use" or
-            meta["CFBundleExecutable"] != "Ex C-use" or
+            meta["CFBundleExecutable"] != "Wingpin" or
             not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)):
         raise SystemExit("应用标识、主程序名或版本不符。")
     run("/usr/bin/codesign", "--verify", "--strict", "--deep", app)
-    for binary in ("Ex C-use", "ecu-hub", "ecu-mcp", "ecu-connect"):
+    for binary in ("Wingpin", "ecu-hub", "ecu-mcp", "ecu-connect"):
         run("/usr/bin/lipo", app / "Contents/MacOS" / binary, "-verify_arch", "arm64")
     return version
 
@@ -94,7 +94,7 @@ def main():
     if out.is_relative_to(app.resolve()):
         raise SystemExit("请把镜像输出到应用包之外。")
     out.mkdir(parents=True, exist_ok=True)
-    filename = f"Ex-C-use-{version}-macOS-arm64.dmg"
+    filename = f"Wingpin-{version}-macOS-arm64.dmg"
     final = out / filename
     sums = out / (filename + ".sha256")
     if os.path.lexists(final) or os.path.lexists(sums):
@@ -103,7 +103,7 @@ def main():
         work = Path(tmp)
         image = work / filename
         run("/usr/bin/swift", ROOT / "app/scripts/dmg-background.swift", work, version)
-        dmgbuild.build_dmg(str(image), f"Ex C-use {version}", settings={
+        dmgbuild.build_dmg(str(image), f"Wingpin {version}", settings={
             "format": "ULMO",
             "compression_level": 7,
             "files": [str(app)],

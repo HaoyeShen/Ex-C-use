@@ -24,7 +24,7 @@ def discovery(binary):
             rpc = MCP(mcp)
             try:
                 rpc.reply(rpc.request("initialize", dict(protocolVersion="2025-03-26",
-                    capabilities={}, clientInfo=dict(name="ECU fixture", version="1"))))
+                    capabilities={}, clientInfo=dict(name="WPin fixture", version="1"))))
                 rpc.request("notifications/initialized")
                 for _ in range(2):
                     assert "未连接" in rpc.call("decide", failure=True, questions=[])

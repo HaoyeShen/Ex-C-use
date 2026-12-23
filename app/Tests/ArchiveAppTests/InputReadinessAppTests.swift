@@ -4,7 +4,7 @@ import ArchiveCore
 import Testing
 @testable import ArchiveApp
 
-/// A request made while Ex C-use.app lacks a grant is not queued or sent: the
+/// A request made while Wingpin.app lacks a grant is not queued or sent: the
 /// answer card names the missing grant, and the status for `ecu-client doctor` is
 /// recorded either way.
 private final class CountingMic: MicrophoneStreaming {
@@ -106,4 +106,34 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     s.quietSessions = true
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
+}
+
+@MainActor @Test func personalTaskWaitsForConsentExactlyOnceAndNeverCrossesModels() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: true, microphone: .denied))
+    s.keyIsSaved = { $0 == "OPENAI_API_KEY" }
+    s.provider = "MCP"
+    s.consent = Disclosure.Consent(accepted: [])
+    let text = "review the sample"
+    s.draft = text
+    s.ask(text)
+    #expect(s.needsDisclosure && s.wantsPersonalDisclosure && s.draft.isEmpty)
+    s.ask(text)
+    #expect(s.pendingText.count == 1)
+    s.consent.accept(s.shownRecipients)
+    #expect(s.takeConsentedRequests() == [PendingText(text: text, provider: "openai:gpt-6-luna")])
+    #expect(s.takeConsentedRequests().isEmpty)
+
+    s.consent = Disclosure.Consent(accepted: [])
+    s.ask(text)
+    #expect(s.takeConsentedRequests().isEmpty)
+    #expect(s.draft == text)
+    s.ask(text)
+    s.personalModel = "other"
+    s.consent.accept(s.shownRecipients)
+    #expect(s.takeConsentedRequests().isEmpty)
+    #expect(s.answerIsProblem && s.draft == text)
+
+    s.draft = "new draft"
+    s.ask("previous task", replay: true)
+    #expect(s.draft == "new draft")
 }

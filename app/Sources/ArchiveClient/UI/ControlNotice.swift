@@ -7,8 +7,14 @@ final class ControlNotice: ObservableObject {
     @Published private(set) var display: CGDirectDisplayID?
     @Published private(set) var expanded = false
     @Published var edge = true
-    private(set) var plan = ControlPlan(action:"桌面操作")
-    private(set) var destination = ""
+    struct Caption: Equatable {
+        var plan = ControlPlan(action: "桌面操作")
+        var target = ""
+    }
+    private var chinese = Caption()
+    private var english = Caption()
+    var plan: ControlPlan { ECUL10n.isEnglish ? english.plan : chinese.plan }
+    var destination: String { ECUL10n.isEnglish ? english.target : chinese.target }
     private(set) var phase = "准备中"
     var onStop: (() -> Void)?
     // A control session includes the quiet time between two inputs. Only its
@@ -20,11 +26,15 @@ final class ControlNotice: ObservableObject {
     }
 
     func begin(on id: CGDirectDisplayID, activity: ControlPlan?, target: String, preparing: Bool = false) {
+        let fixed = Caption(plan: activity ?? ControlPlan(action: "桌面操作"), target: target)
+        begin(on: id, preparing: preparing, chinese: fixed, english: fixed)
+    }
+
+    func begin(on id: CGDirectDisplayID, preparing: Bool, chinese: Caption, english: Caption) {
         if !preparing { hasInput = true }
-        let current = activity ?? ControlPlan(action:"桌面操作")
-        if expanded, plan != current || target != destination { objectWillChange.send() }
-        if plan != current { plan = current }
-        if target != destination { destination = target }
+        if expanded, self.chinese != chinese || self.english != english { objectWillChange.send() }
+        self.chinese = chinese
+        self.english = english
         setPhase(preparing ? "准备中" : "执行中")
         if display != id { display = id }
     }
@@ -61,8 +71,8 @@ final class ControlNotice: ObservableObject {
         hasInput = false
         if display != nil { display = nil }
         if expanded { expanded = false }
-        plan = ControlPlan(action:"桌面操作")
-        destination = ""
+        chinese = Caption()
+        english = Caption()
         phase = "准备中"
     }
 
@@ -79,7 +89,8 @@ final class ControlNotice: ObservableObject {
 }
 
 public struct ControlBanner: View {
-    public static let title = "ECU正在控制您的电脑"
+    @ObservedObject private var language = OverlayLanguage.shared
+    public static var title: String { ECUL10n.choose("WPin 正在控制您的电脑", "WPin is controlling your Mac") }
     public static func width(_ expanded: Bool) -> CGFloat { expanded ? 330 : 250 }
     private let fixedPhase: Double?
     private let expanded: Bool
@@ -118,8 +129,8 @@ public struct ControlBanner: View {
                 AzurePointer(state:.working,micLevel:0).frame(width:36,height:36).scaleEffect(0.69)
             }.frame(width:28,height:28).padding(.leading,7).padding(.trailing,8)
                 .accessibilityHidden(true)
-            (Text("ECU").foregroundColor(blue).font(.custom("AvenirNext-HeavyItalic",size:16))
-              + Text("正在控制您的电脑").foregroundColor(navy).font(.system(size:14,weight:.bold)))
+            (Text("WPin").foregroundColor(blue).font(.custom("AvenirNext-HeavyItalic",size:16))
+              + Text(ECUL10n.choose("正在控制您的电脑", " is in control")).foregroundColor(navy).font(.system(size:14,weight:.bold)))
                 .lineLimit(1).fixedSize().accessibilityLabel(Self.title)
             Spacer(minLength:2)
             if let fixedPhase { signal(fixedPhase) }
@@ -134,35 +145,36 @@ public struct ControlBanner: View {
                     .rotationEffect(.degrees(expanded ? 180:0))
                     .frame(width:40,height:38).contentShape(Rectangle())
             }.buttonStyle(.plain).padding(.trailing,2)
-                .accessibilityLabel(expanded ? "收起操作计划":"展开操作计划")
+                .accessibilityLabel(ECUL10n.text(expanded ? "收起操作计划" : "展开操作计划"))
         }.frame(height:42)
     }
 
     private var details: some View {
         VStack(alignment:.leading,spacing:0) {
             HStack(spacing:7) {
-                Text(plan.client ?? "ECU").lineLimit(1)
+                Text(plan.client ?? "WPin").lineLimit(1)
                 Image(systemName:"arrow.right").font(.system(size:11,weight:.bold))
-                Text(target.isEmpty ? "共享画面" : target).lineLimit(1)
+                Text(verbatim: target.isEmpty ? ECUL10n.text("共享画面") : target).lineLimit(1)
                 Spacer(minLength:4)
                 Button(action:stop) {
                     HStack(spacing:5) {
                         Image(systemName:"stop.fill").font(.system(size:9,weight:.heavy))
-                        Text("停止")
+                        Text(ECUL10n.text("停止"))
                     }.font(.system(size:12,weight:.bold))
                         .foregroundStyle(Color(nsColor:NSColor(hex:0xCE2444)))
                         .frame(width:67,height:28)
                         .background(Color(nsColor:NSColor(hex:0xFFECF1)),in:Capsule()).contentShape(Capsule())
-                }.buttonStyle(.plain).accessibilityLabel("立即停止控制")
+                }.buttonStyle(.plain).accessibilityLabel(ECUL10n.text("立即停止控制"))
             }.font(.system(size:13,weight:.bold)).foregroundStyle(blue).frame(height:32)
-            Text(plan.intent ?? plan.action)
+            let action = plan.action == "桌面操作" ? ECUL10n.text("桌面操作") : plan.action
+            Text(verbatim: plan.intent ?? action)
                 .font(.system(size:16,weight:.bold)).foregroundStyle(navy)
                 .lineLimit(2).frame(maxWidth:.infinity,minHeight:40,alignment:.leading)
                 .padding(.vertical,3)
             HStack(spacing:7) {
-                Text(status).foregroundStyle(blue)
+                Text(ECUL10n.text(status)).foregroundStyle(blue).lineLimit(1)
                 if plan.intent != nil {
-                    Text(plan.action).foregroundStyle(navy).lineLimit(1)
+                    Text(verbatim: action).foregroundStyle(navy).lineLimit(1)
                 }
                 Spacer(minLength:1)
                 if plan.total > 1 {
@@ -172,7 +184,7 @@ public struct ControlBanner: View {
             if let next = plan.next {
                 HStack(spacing:7) {
                     Image(systemName:"arrow.turn.down.right").foregroundStyle(blue)
-                    Text("接下来  " + next).lineLimit(1).foregroundStyle(navy)
+                    Text(verbatim: ECUL10n.choose("接下来  ", "Next  ") + next).lineLimit(1).foregroundStyle(navy)
                 }.font(.system(size:12,weight:.medium)).frame(height:22)
             }
         }.padding(.leading,17).padding(.trailing,12).padding(.top,7).padding(.bottom,14)
@@ -196,6 +208,7 @@ public struct ControlBanner: View {
 }
 
 struct ControlNoticeLayer: View {
+    @ObservedObject var language = OverlayLanguage.shared
     @ObservedObject var notice: ControlNotice
     let screenID: CGDirectDisplayID
     let top: CGFloat

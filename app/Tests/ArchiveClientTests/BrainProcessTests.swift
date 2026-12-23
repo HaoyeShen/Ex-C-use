@@ -143,7 +143,7 @@ struct NativeHubFixture {
     func localSpeechStartsTheNativeHubWithItsLanguage() throws {
         let fm = FileManager.default
         let home = URL(fileURLWithPath: "/private/tmp/ecu-\(UUID().uuidString)")
-        let bundle = home.appendingPathComponent("Ex C-use.app")
+        let bundle = home.appendingPathComponent("Wingpin.app")
         let macOS = bundle.appendingPathComponent("Contents/MacOS")
         try fm.createDirectory(at: macOS, withIntermediateDirectories: true,
                                attributes: [.posixPermissions: 0o700])
@@ -266,7 +266,7 @@ struct NativeHubFixture {
 
     @Test func notInstalledSaysWhatToRun() {
         let b = BrainProcess()
-        b.bundlePath = "/nonexistent/app/build/Ex C-use.app"
+        b.bundlePath = "/nonexistent/app/build/Wingpin.app"
         b.logURL = scratchLog("missing")
         #expect(b.start(host: "127.0.0.1", port: freePort(), providerSpec: "fake:demo", keys: [:])
             == .failed(BrainLaunch.notInstalledMessage))
@@ -288,7 +288,7 @@ struct NativeHubFixture {
 
     @Test func userRunBrainGetsNoKeys() {
         let b = BrainProcess()
-        b.isArchiveBrain = { _, _ in true }  // a Ex C-use brain someone else started
+        b.isArchiveBrain = { _, _ in true }  // a Wingpin brain someone else started
         b.logURL = scratchLog("foreign")
         let port = freePort()
         let fd = foreignListener(port: port)
@@ -304,7 +304,7 @@ struct NativeHubFixture {
         #expect(!asked && b.process == nil)
     }
 
-    // MARK: Only a real Ex C-use brain on the port
+    // MARK: Only a real Wingpin brain on the port
 
     /// A port whose next one is free too, for the moved-brain tests.
     func freePortPair() -> Int {
@@ -340,12 +340,12 @@ struct NativeHubFixture {
     @Test func anotherProgramOnThePortIsNotUsedAndAllPortsTakenSaysSo() {
         let b = BrainProcess()
         b.logURL = scratchLog("taken")
-        b.bundlePath = "/nonexistent/app/build/Ex C-use.app"
+        b.bundlePath = "/nonexistent/app/build/Wingpin.app"
         b.isArchiveBrain = { _, _ in false }
         let port = freePortPair()
         let fd = foreignListener(port: port)
         defer { close(fd) }
-        // Not a Ex C-use brain: never .alreadyRunning; ours is started next to
+        // Not a Wingpin brain: never .alreadyRunning; ours is started next to
         // it (here the brain is not installed, so the start says so).
         #expect(ensure(b, port: port, spec: "fake:demo", keys: { [:] }) == .failed(BrainLaunch.notInstalledMessage))
         #expect(b.lastCommand == nil)

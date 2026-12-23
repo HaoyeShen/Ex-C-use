@@ -6,7 +6,7 @@ import Testing
 /// provider that works on this Mac (model_picks.json), and never on a model
 /// that failed a safety check.
 @Suite struct FirstWorkingModelTests {
-    /// The repo's picks file, the one bundle.sh copies into Ex C-use.app.
+    /// The repo's picks file, the one bundle.sh copies into Wingpin.app.
     static let repoPicksURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("app/Resources/model_picks.json")
     let picks = ModelPicks.load(from: [FirstWorkingModelTests.repoPicksURL])
@@ -63,9 +63,9 @@ import Testing
     }
 
     @Test func theAppLooksInItsResourcesThenInTheRepoItWasBuiltFrom() {
-        let urls = ModelPicks.candidates(resources: URL(fileURLWithPath: "/Applications/Ex C-use.app/Contents/Resources"),
-                                         bundlePath: "/opt/builds/ex_c_use/app/build/Ex C-use.app")
-        #expect(urls.map(\.path) == ["/Applications/Ex C-use.app/Contents/Resources/model_picks.json",
+        let urls = ModelPicks.candidates(resources: URL(fileURLWithPath: "/Applications/Wingpin.app/Contents/Resources"),
+                                         bundlePath: "/opt/builds/ex_c_use/app/build/Wingpin.app")
+        #expect(urls.map(\.path) == ["/Applications/Wingpin.app/Contents/Resources/model_picks.json",
                                      "/opt/builds/ex_c_use/app/Resources/model_picks.json"])
     }
 

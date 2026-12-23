@@ -11,7 +11,18 @@ public enum BrainLaunch {
         public let vendor: String  // brain spec prefix
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
-        public let keyHint: String  // where to get a key, plain words
+        private let keyHintSource: String
+        // Providers live for the process lifetime. Resolve the presentation
+        // string on read so switching languages never changes provider identity.
+        public var keyHint: String { ECUL10n.text(keyHintSource) }
+
+        init(name: String, vendor: String, keyAccount: String?, defaultModel: String, keyHint: String) {
+            self.name = name
+            self.vendor = vendor
+            self.keyAccount = keyAccount
+            self.defaultModel = defaultModel
+            keyHintSource = keyHint
+        }
         /// Replays a fixed script without looking at the screen: dry run only.
         public var scripted: Bool { vendor == "fake" }
     }
@@ -42,7 +53,7 @@ public enum BrainLaunch {
 
     public static let providers: [Provider] = [
         Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
-                 defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
+                 defaultModel: "anthropic/claude-haiku-5.5", keyHint: "一个密钥接入多个模型，前往 openrouter.ai/keys"),
         Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
                  defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
         Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
@@ -52,9 +63,9 @@ public enum BrainLaunch {
         Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
                  defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
         Provider(name: "Local", vendor: "ollama", keyAccount: nil,
-                 defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
+                 defaultModel: "qwen3-vl:4b-instruct", keyHint: "使用本机 Ollama 运行，无需密钥"),
         Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
-                 defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+                 defaultModel: "default", keyHint: "使用本机 Codex CLI 登录，无需 API 密钥"),
         Provider(name: "MCP", vendor: "archive-external", keyAccount: nil,
                  defaultModel: "external", keyHint: "使用已接入客户端的模型"),
         Provider(name: "Codex API Key", vendor: "codex-key", keyAccount: nil,
@@ -66,7 +77,7 @@ public enum BrainLaunch {
         Provider(name: "Gemini CLI", vendor: "gemini-cli", keyAccount: nil,
                  defaultModel: "default", keyHint: "使用本机 Gemini CLI 命令行"),
         Provider(name: "Demo", vendor: "fake", keyAccount: nil,
-                 defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+                 defaultModel: "demo", keyHint: "使用内置演示脚本，无需密钥或联网"),
     ]
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
@@ -152,21 +163,21 @@ public enum BrainLaunch {
     /// would start. That program gets no session.
     public static func foreignListenerNote(url: String) -> String {
         let place = localEndpoint(url).map { "port \($0.port)" } ?? "the brain's port"
-        return "A Ex C-use brain this app did not start is using \(place), so Ex C-use did not connect to it. "
+        return "A Wingpin brain this app did not start is using \(place), so Wingpin did not connect to it. "
             + "Quit that brain, or to use a brain you started yourself, turn off Start the brain automatically "
             + "in Settings > Brain."
     }
 
     /// The brain URL's port and the next `count` are all held by other programs.
     public static func portsTakenMessage(port: Int, count: Int) -> String {
-        "Port \(port) and the next \(count) are used by other programs (not a Ex C-use brain), so Ex C-use's brain "
+        "Port \(port) and the next \(count) are used by other programs (not a Wingpin brain), so Wingpin's brain "
             + "could not start. Quit one of them (to see which: lsof -nP -iTCP:\(port) -sTCP:LISTEN), "
             + "or set another port in Settings > Brain."
     }
 
     /// What the app says when auto-start is on but the brain it started is
     /// not there to prove itself; it opens no session then.
-    public static let ownBrainMissingNote = "The brain Ex C-use started is not running, so Ex C-use did not connect. Retry, "
+    public static let ownBrainMissingNote = "The brain Wingpin started is not running, so Wingpin did not connect. Retry, "
         + "or to use a brain you started yourself, turn off Start the brain automatically in Settings > Brain."
 
     /// Constant-time comparison of two proofs.
@@ -193,7 +204,7 @@ public enum BrainLaunch {
         let p = provider(named: name)
         var note = "Using the brain already running at \(brainURL)."
         if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in Ex C-use, but this brain was started outside the app and uses its own environment (\(account))."
+            note += " Your \(p.name) key is saved in Wingpin, but this brain was started outside the app and uses its own environment (\(account))."
         }
         return note
     }
@@ -283,14 +294,14 @@ public enum BrainLaunch {
 
     /// What to run once before the Local model works: the exact `ollama pull`
     /// for the model that will be used (the default when the field is empty).
-    /// Ex C-use never downloads it, so the onboarding names the command.
+    /// Wingpin never downloads it, so the onboarding names the command.
     public static func localPullHint(model: String) -> String {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")
         let name = m.isEmpty ? local.defaultModel : m
         let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
         return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
-            + "Terminal\(size). Ex C-use never downloads it for you."
+            + "Terminal\(size). Wingpin never downloads it for you."
     }
 
     /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
@@ -337,7 +348,7 @@ public enum BrainLaunch {
         return path
     }
 
-    /// The repo root when the app runs from `<root>/app/build/Ex C-use.app`.
+    /// The repo root when the app runs from `<root>/app/build/Wingpin.app`.
     public static func rootNextTo(bundlePath: String) -> String {
         URL(fileURLWithPath: bundlePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().path
@@ -411,23 +422,23 @@ public enum BrainLaunch {
                        arguments: arguments)
     }
 
-    public static let notInstalledMessage = "找不到可执行的内置服务 ecu-hub，请重新安装 Ex C-use。"
+    public static var notInstalledMessage: String { ECUL10n.text("找不到可执行的内置服务 ecu-hub，请重新安装 Wingpin。") }
 
     public static func explain(logTail: String, port: Int) -> String {
         let t = logTail
         if t.contains("Library not loaded") || t.contains("code signature") || t.contains("Bad CPU type") {
-            return "Ex C-use 内置服务组件受损，请重新安装或替换应用。"
+            return ECUL10n.text("Wingpin 内置服务组件受损，请重新安装或替换应用。")
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "端口 \(port) 已被其他程序占用，请退出占用程序或在设置中更换地址。"
+            return ECUL10n.choose("端口 \(port) 已被其他程序占用，请退出占用程序或在设置中更换地址。", "Port \(port) is in use. Close the other program or change the address in Settings.")
         }
         if t.contains("must be private") {
-            return "目录 ~/.ex-c-use 权限过宽，请执行：chmod 700 ~/.ex-c-use"
+            return ECUL10n.text("目录 ~/.ex-c-use 权限过宽，请执行：chmod 700 ~/.ex-c-use")
         }
         let last = t.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.last { !$0.isEmpty }
         if let last, !last.isEmpty {
-            return "本地服务已停止：\(last.prefix(160))"
+            return ECUL10n.choose("本地服务已停止：\(last.prefix(160))", "Local service stopped — \(last.prefix(160))")
         }
-        return "本地服务未能启动，请查看 ~/Library/Logs/Ex C-use/brain.log"
+        return ECUL10n.text("本地服务未能启动，请查看 ~/Library/Logs/Ex C-use/brain.log")
     }
 }

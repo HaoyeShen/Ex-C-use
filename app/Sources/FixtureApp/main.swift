@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// FixtureApp: a tiny, deterministic target for Ex C-use's input tests.
+// FixtureApp: a tiny, deterministic target for Wingpin's input tests.
 // A search field, a Search button, a result label, and a Send button that asks
 // for confirmation. An Archive button, a More popover (with its own Archive
 // and a password field) and an Actions menu test transient targets; set

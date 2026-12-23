@@ -165,7 +165,7 @@ void LiveController::start(const std::string& provider_spec, bool speak) {
         ecu::json::Value sys = ecu::json::Value::object();
         ecu::json::Value sparts = ecu::json::Value::array();
         ecu::json::Value sp = ecu::json::Value::object();
-        sp["text"] = "You are Ex C-use (ECU), a concise macOS voice and screen assistant. "
+        sp["text"] = "You are Wingpin (WPin), a concise macOS voice and screen assistant. "
                      "Reply in Chinese when addressed in Chinese, keep replies brief, "
                      "and invoke function tools when action is requested.";
         sparts.as_array().push_back(std::move(sp));
@@ -203,7 +203,7 @@ void LiveController::start(const std::string& provider_spec, bool speak) {
         mods.as_array().push_back("text");
         if (speak) mods.as_array().push_back("audio");
         sess["modalities"] = std::move(mods);
-        sess["instructions"] = "You are Ex C-use (ECU), a concise macOS voice and screen assistant. "
+        sess["instructions"] = "You are Wingpin (WPin), a concise macOS voice and screen assistant. "
                                "Keep replies brief and clear.";
         sess["input_audio_format"] = "pcm16";
         init_msg["session"] = std::move(sess);
