@@ -1017,7 +1017,16 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         jpeg(CIImage(cvPixelBuffer: pb), quality: quality, context: context)
     }
 
+    private static let jpegColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
     static func jpeg(_ img: CIImage, quality: Double, context: CIContext) -> Data? {
+        if let data = context.jpegRepresentation(
+            of: img,
+            colorSpace: jpegColorSpace,
+            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality]
+        ) {
+            return data
+        }
         guard let cg = context.createCGImage(img, from: img.extent) else { return nil }
         return jpeg(cg, quality: quality)
     }
