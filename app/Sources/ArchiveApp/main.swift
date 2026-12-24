@@ -307,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)
         state.shortcutNote = !taken.isEmpty
-            ? ECUL10n.choose("\(taken.joined(separator: "、")) 已被其他应用占用，请在「操作体验 → 快捷键」中更改。", "\(taken.joined(separator: ", ")) is already in use. Choose another shortcut under Controls → Shortcuts.")
+            ? ECUL10n.choose("\(taken.joined(separator: "、")) 已被其他应用占用，请在「操作体验 → 高级设置 → 快捷键」中更改。", "\(taken.joined(separator: ", ")) is already in use. Choose another shortcut under Controls → Advanced → Shortcuts.")
             : (held ? SystemShortcuts.note(talk) : nil)
     }
 
@@ -342,11 +342,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
-    @objc func togglePopover() {
+    @MainActor @objc func togglePopover() {
         guard let b = statusItem?.button else { return }
         if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
             popover.performClose(nil)
-            statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
+            WingpinMenu.show(statusMenu(), at: b)
             return
         }
         if !state.onboarded {show("onboarding");return}
@@ -360,21 +360,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// Right-click (or Control-click) on the menu-bar icon.
-    func statusMenu() -> NSMenu {
-        let m = NSMenu()
-        m.autoenablesItems = false
-        let preview = NSMenuItem(title:ECUL10n.text("预览点击特效…"),action:#selector(previewCursor),keyEquivalent:"")
-        preview.target = self
-        m.addItem(preview)
-        let onboarding = NSMenuItem(title: ECUL10n.text("新手上手引导…"), action: #selector(openOnboardingWindow), keyEquivalent: "")
-        onboarding.target = self
-        m.addItem(onboarding)
-        m.addItem(.separator())
-        let settings = NSMenuItem(title: ECUL10n.text("接入与设置…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
-        settings.target = self
-        m.addItem(settings)
-        m.addItem(withTitle: ECUL10n.text("退出 Wingpin"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        return m
+    func statusMenu() -> [WingpinMenu.Item] {
+        [
+            .init(ECUL10n.text("预览点击特效…"), symbol: "cursorarrow.rays") { [weak self] in self?.previewCursor() },
+            .init(ECUL10n.text("新手上手引导…"), symbol: "sparkles") { [weak self] in self?.openOnboardingWindow() },
+            .init(ECUL10n.text("接入与设置…"), symbol: "gearshape", shortcut: "⌘,") { [weak self] in self?.openSettingsWindow() },
+            .init(ECUL10n.text("退出 Wingpin"), symbol: "power", destructive: true, shortcut: "⌘Q") { NSApp.terminate(nil) }
+        ]
     }
 
     @objc func openSettingsWindow() { show("settings") }
@@ -423,7 +415,7 @@ enum AppWindows {
     static func make(_ name: String, state: AppState, swap: SwapModel? = nil,
                      links: HarnessInventory = .shared, onboardingDone: @escaping () -> Void = {}) -> NSWindow {
         let hub=ArchiveHub(state:state,kind:name,swap:swap,links:links,done:onboardingDone)
-        let size=ArchiveHub.size
+        let size=hub.windowSize
         let w=NSWindow(contentRect:NSRect(origin:.zero,size:size),
                        styleMask:[.titled,.closable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         w.title="Wingpin"

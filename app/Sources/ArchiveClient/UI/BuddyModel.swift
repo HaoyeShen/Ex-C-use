@@ -86,11 +86,23 @@ public final class BuddyModel: ObservableObject {
     @Published public var state: BuddyState = .idle
     @Published public var labelText: String = ""
     @Published public private(set) var pose = Pose()
-    @Published public var bubble: Bubble?
+    @Published public var bubble: Bubble? { didSet { retiredBubble = false } }
+    private var retiredBubble = false
+    var presentedBubble: Bubble? { retiredBubble ? nil : bubble }
     @Published public var confirm: Confirm?
     @Published public var micLevel: Double = 0
     @Published public var ink: [Ink] = []
-    @Published public var visible = true { didSet { if !visible { clearEffects() } } }
+    @Published public var visible = true { didSet { if !visible { clearEffects(); setAdditionalTips([]) } } }
+    // Other actuator targets are visual only. They never move the hardware
+    // pointer and never own the prompt, speech bubble, or approval controls.
+    @Published public private(set) var additionalTips: [CGPoint] = []
+
+    func setAdditionalTips(_ tips: [CGPoint]) {
+        let next = visible && pointerActivity != .ended ? tips.filter { $0.x.isFinite && $0.y.isFinite } : []
+        guard next != additionalTips else { return }
+        additionalTips = next
+        requestFrame?()
+    }
     @Published public var skin: PointerSkin = .azure { didSet { if skin != oldValue { clearEffects() } } }
     @Published public var sparkLevel: SparkLevel = .full { didSet { if sparkLevel == .off { clearEffects() } } }
     public var manualSparks = false
@@ -130,22 +142,41 @@ public final class BuddyModel: ObservableObject {
     @Published private var pointerActivity: PointerActivity = .transient
     private var beforePreview: CGPoint?
 
+    // Presentation only. During a pause input is already revoked. A repeated
+    // Paused acknowledgement must not extend the original deadline or rearm it.
+    static let pauseSeconds: Double = 10
+    @Published private(set) var pauseUntil: Double?
+    var acceptsPauseLabel: Bool { pointerActivity != .ended || state == .paused }
+    var showsStatusPill: Bool {
+        guard visible, !labelText.isEmpty else { return false }
+        return state == .error || state == .done || (state == .paused && pauseUntil != nil)
+    }
+
+    func dismissPause() {
+        guard state == .paused else { return }
+        set(state: .idle)
+    }
+
     func beginExecution() {
+        dismissPause()
+        if pointerActivity != .executing { setAdditionalTips([]) }
         pointerActivity = .executing
     }
 
     /// A fresh, standalone command may briefly show the pointer. A late
     /// movement sample from the previous command must never wake it.
     func beginTransient() {
+        dismissPause()
         if pointerActivity == .ended { pointerActivity = .transient }
     }
 
-    func endExecution() {
+    func endExecution(paused: Bool = false) {
         // Freeze at the last rendered position. Do not finish a planned flight
         // or trace after the user has received the terminal task update.
         // A speculative preview was never a real input location.
         let tip = beforePreview ?? pose.tip
         pointerActivity = .ended
+        if !paused { setAdditionalTips([]) }
         setDragging(false)
         beforePreview = nil
         previewing = false
@@ -157,6 +188,11 @@ public final class BuddyModel: ObservableObject {
         lastShown = -.infinity
         activityUntil = -.infinity
         clearEffects()
+        if bubble?.style == .say { retiredBubble = true }
+        if !paused { pillRect = nil; pillDisplay = nil }
+        // Do not leave the previous task's caption on screen. The answer
+        // stays available in the console, independent Live transcripts remain.
+        set(state: paused ? .paused : .idle)
         pose = Pose(tip: tip, time: pose.time)
         let pending = landing
         landing.removeAll()
@@ -165,17 +201,20 @@ public final class BuddyModel: ObservableObject {
     }
 
     var displayOpacity: Double {
-        if pointerActivity == .executing || confirm != nil { return 1 }
+        if confirm != nil { return 1 }
+        if state == .paused { return pauseUntil == nil ? 0 : 1 }
+        if pointerActivity == .executing { return 1 }
         if pointerActivity == .ended { return 0 }
-        if followPointer || state != .idle || bubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
+        if followPointer || state != .idle || presentedBubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
             || holdUntil != nil || pose.time < activityUntil { return 1 }
         if Theme.Motion.reduce { return 0 }
         return max(0,min(1,1-(pose.time-lastShown)/0.2))
     }
     // When parked the model need not wake SwiftUI every 16 ms.
     var canRest: Bool {
-        (!followPointer || pointerActivity != .transient) && state == .idle &&
-        bubble == nil && confirm == nil && flight == nil && !previewing &&
+        (!followPointer || pointerActivity != .transient) &&
+        (state == .idle || (state == .paused && pauseUntil == nil)) &&
+        presentedBubble == nil && confirm == nil && flight == nil && !previewing &&
         holdUntil == nil && tracePath == nil && ink.isEmpty && sparks.isEmpty && ripple == nil &&
         burstStart == nil && landing.isEmpty && rawLevel == 0 && micLevel < 0.01 &&
         (displayOpacity == 0 || (pointerActivity == .executing && pose.trail.points.isEmpty))
@@ -199,6 +238,7 @@ public final class BuddyModel: ObservableObject {
     }
 
     func rehome() {
+        setAdditionalTips([])
         history.reset()
         flight = nil
         velocity = .zero
@@ -219,6 +259,15 @@ public final class BuddyModel: ObservableObject {
 
     public func set(state s: BuddyState, text: String? = nil) {
         let changed = s != state
+        if changed, s == .paused {
+            pauseUntil = clock() + Self.pauseSeconds
+            requestFrame?()
+        } else if changed, state == .paused {
+            pauseUntil = nil
+            setAdditionalTips([])
+            pillRect = nil
+            pillDisplay = nil
+        }
         state = s
         labelText = text ?? s.protocolLabel
         if changed {
@@ -465,14 +514,15 @@ public final class BuddyModel: ObservableObject {
 
     public func clickRipple(at p: CGPoint) { pulse(at:p, time:Self.now) }
 
-    func pulse(at p: CGPoint, time: Double, simulation: Bool = false, count: Int = 1) {
+    func pulse(at p: CGPoint, time: Double, simulation: Bool = false, count: Int = 1,
+               limit: Int = BuddyModel.sparkLimit) {
         guard visible, sparkLevel != .off, p.x.isFinite, p.y.isFinite else { return }
         ripple = (p,time)
         for index in 0..<max(1,min(3,count)) {
             sparkSerial &+= 1
             sparks.append(ClickSpark(id:sparkSerial,point:p,time:time+0.105*Double(index),simulation:simulation))
         }
-        if sparks.count > Self.sparkLimit { sparks.removeFirst(sparks.count-Self.sparkLimit) }
+        if sparks.count > limit { sparks.removeFirst(sparks.count - limit) }
     }
 
     func manualClick(at p: CGPoint) {
@@ -482,7 +532,7 @@ public final class BuddyModel: ObservableObject {
 
     // A successful executor result, including a distinct hollow dry-run
     // marker. Movement, scrolling and safety previews cannot fake a click.
-    func didExecute(_ command: Command, result: ExecOutcome) {
+    func didExecute(_ command: Command, result: ExecOutcome, batchSize: Int = 1) {
         guard pointerActivity != .ended, result.ok, let p = result.cursor else { return }
         let count: Int
         switch command {
@@ -491,7 +541,10 @@ public final class BuddyModel: ObservableObject {
         case .pressElement: count = 1
         default: return
         }
-        pulse(at:p, time:Self.now, simulation:result.via == "dry-run", count:count)
+        // A normal single action keeps the historical six-spark budget. A
+        // confirmed multi-point batch can show up to three pulses per target.
+        pulse(at: p, time: Self.now, simulation: result.via == "dry-run", count: count,
+              limit: max(Self.sparkLimit, 3 * min(batchSize, 32)))
     }
 
     /// Only the executor may feed streamed motion. Re-starting an easing
@@ -524,6 +577,11 @@ public final class BuddyModel: ObservableObject {
         // A timed-out confirmation can update the pose synchronously. Resolve
         // it before taking the frame snapshot, or this step overwrites the park.
         if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }
+        if let deadline = pauseUntil, t >= deadline {
+            pauseUntil = nil
+            setAdditionalTips([])
+            if confirm == nil { pillRect = nil; pillDisplay = nil }
+        }
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         var p = pose
@@ -598,7 +656,7 @@ public final class BuddyModel: ObservableObject {
         if let r = ripple, t - r.time > 0.6 { ripple = nil }
         if !sparks.isEmpty { sparks.removeAll { t >= $0.time + ClickSpark.duration } }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
-        if state != .idle || bubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
+        if state != .idle || presentedBubble != nil || confirm != nil || previewing || flight != nil || tracePath != nil
             || holdUntil != nil || t < activityUntil { lastShown = t }
         pose = p
         // An arrival can synchronously stop the task and discard all other

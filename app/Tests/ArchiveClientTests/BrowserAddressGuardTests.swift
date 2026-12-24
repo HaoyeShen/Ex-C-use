@@ -241,6 +241,30 @@ import Testing
         }
     }
 
+    @Test func delayedOmniboxValuesNeedExactBytesAndContinuousFocus() throws {
+        let fill = try #require(Guard.Request(command("fill", 3)))
+        for problem in ["none", "suffix", "loss", "cancel"] {
+            let (executor, poster) = fixture()
+            let bar = FakeBar()
+            var sleeps = 0
+            bar.onSet = { [weak bar] in bar?.value = "previous" }
+            executor.axTypeSettleTimeout = 0.05
+            executor.axTypeSleep = { [weak executor] _ in
+                sleeps += 1
+                if sleeps == 2 {
+                    if problem == "loss" { bar.focused = false }
+                    if problem == "cancel" { executor?.cancelled = { true } }
+                    bar.value = fill.url + (problem == "suffix" ? "\n" : "")
+                }
+            }
+            let (receipt, next) = executor.guardedAddress(fill, task: "7", process: process, previous: nil) { bar.snapshot }
+            #expect(receipt.ok == (problem == "none"))
+            #expect((next != nil) == receipt.ok)
+            #expect(bar.writes == 1 && poster.log.isEmpty)
+            if problem != "suffix" { #expect(sleeps == 2) }
+        }
+    }
+
     @Test func uncertainWritesAreNeverRetriedOrSubmitted() throws {
         let fill = try #require(Guard.Request(command("fill", 3)))
         for change: (Executor, FakeBar) -> Void in [

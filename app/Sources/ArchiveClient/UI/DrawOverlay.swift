@@ -353,13 +353,23 @@ public final class DrawOverlayController {
     }
 
     func menu(for id: String, event: NSEvent, in panel: DrawPanel) {
-        let m = NSMenu(title: "Drawing")
-        m.addItem(BlockMenuItem("Erase this drawing") { [weak self] in self?.store.dismiss(id: id) })
-        if let w = store.items.first(where: { $0.id == id })?.window {
-            m.addItem(BlockMenuItem("Erase drawings in this window") { [weak self] in self?.store.dismiss(window: w, byUser: true) })
+        MainActor.assumeIsolated {
+            guard let view = panel.contentView else { return }
+            var actions: [WingpinMenu.Item] = [
+                .init(ECUL10n.choose("清除这条标注", "Erase this drawing"), symbol: "eraser") { [weak self] in
+                    self?.store.dismiss(id: id)
+                }
+            ]
+            if let w = store.items.first(where: { $0.id == id })?.window {
+                actions.append(.init(ECUL10n.choose("清除窗口内的标注", "Erase drawings in this window"),
+                                     symbol: "macwindow") { [weak self] in
+                    self?.store.dismiss(window: w, byUser: true)
+                })
+            }
+            actions.append(.init(ECUL10n.choose("清除全部标注", "Erase all drawings"), symbol: "trash",
+                                 destructive: true) { [weak self] in self?.store.clear(byUser: true) })
+            WingpinMenu.show(actions, at: view, screenPoint: panel.convertPoint(toScreen: event.locationInWindow))
         }
-        m.addItem(BlockMenuItem("Erase all drawings") { [weak self] in self?.store.clear(byUser: true) })
-        if let v = panel.contentView { NSMenu.popUpContextMenu(m, with: event, for: v) }
     }
 
     // MARK: following windows and elements
@@ -466,18 +476,6 @@ struct DrawLayerView: View {
         }
         return bounds.intersects(it.place.rect.insetBy(dx: -40, dy: -40)) || bounds.contains(it.place.anchor)
     }
-}
-
-final class BlockMenuItem: NSMenuItem {
-    let block: () -> Void
-    init(_ title: String, _ block: @escaping () -> Void) {
-        self.block = block
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-    }
-
-    required init(coder: NSCoder) { fatalError("not used") }
-    @objc func run() { block() }
 }
 
 /// Password fields of an app: their frames only (never their values), so

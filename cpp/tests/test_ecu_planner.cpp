@@ -2,6 +2,7 @@
 #include "ecu_hub.hpp"
 #include "ecu_json.hpp"
 #include "ecu_live.hpp"
+#include "ecu_live_flow.hpp"
 #include "ecu_notes.hpp"
 #include "ecu_planner.hpp"
 #include "ecu_point.hpp"
@@ -233,6 +234,53 @@ void test_notes_and_cli() {
     fs::remove_all(mdir);
 }
 
+void test_live_backpressure() {
+    using namespace std::chrono_literals;
+    using Flow = ecu::live::MediaFlow;
+    Flow flow;
+    const auto start = Flow::Time{} + 20s;
+    const std::vector<uint8_t> packet(1920, 17); // 40 ms, mono PCM16
+    assert(flow.begin_image(start, 2s));
+    assert(!flow.begin_image(start + 1s, 2s));
+    assert(!flow.begin_audio(start + 40ms, packet.data(), packet.size()));
+    assert(!flow.begin_audio(start + 80ms, packet.data(), packet.size()));
+    assert(flow.deadline() == start + Flow::timeout);
+    auto next = flow.complete(true, start + 95ms, true);
+    assert(next.size() == 2 * packet.size() && next.front() == 17 && next.back() == 17);
+    assert(flow.buffered() == 0 && flow.deadline() == start + 95ms + Flow::timeout);
+    assert(flow.complete(false, start + 100ms, true).empty());
+    assert(!flow.deadline());
+    // Original 64 packet ceiling was reached even if a single large image stalled.
+    assert(flow.begin_image(start + 2s, 2s));
+    for (int n = 0; n != 80; ++n) {
+        assert(!flow.begin_audio(start + 2s + n * 40ms, packet.data(), packet.size()));
+        assert(flow.buffered() <= Flow::max_bytes);
+    }
+    assert(flow.complete(true, start + 5200ms, true).empty());
+    assert(!flow.begin_image(start + 5400ms, 2s)); // let speech recover first
+    assert(flow.begin_audio(start + 5400ms, packet.data(), packet.size()));
+    assert(!flow.begin_audio(start + 5420ms, packet.data(), packet.size()));
+    flow.discard();  // privacy epoch change
+    assert(flow.complete(false, start + 5440ms, true).empty());
+    assert(!flow.deadline());
+    assert(flow.begin_audio(start + 11s, packet.data(), packet.size()));
+    assert(flow.begin_image(start + 11005ms, 2s));
+    assert(!flow.begin_audio(start + 11015ms, packet.data(), packet.size()));
+    assert(flow.complete(true, start + 11020ms, false).empty());
+    assert(flow.buffered() == 0);
+    assert(flow.complete(false, start + 11040ms, true).empty());
+    assert(!flow.deadline() && !flow.expired(start + 60s));
+
+    // The first unfinished write owns the deadline even if the completion
+    // handler runs before a delayed watchdog.
+    assert(flow.begin_audio(start + 70s, packet.data(), packet.size()));
+    assert(flow.begin_image(start + 70s + 10ms, 2s));
+    assert(!flow.expired(start + 78s - 1ms));
+    assert(flow.expired(start + 78s));
+    flow = Flow{};  // close and reconnect
+    assert(!flow.expired(start + 80s) && flow.buffered() == 0);
+}
+
 void test_live_controller_fake() {
     std::vector<std::pair<std::string, Value>> events;
     ecu::live::LiveCallbacks cb;
@@ -299,6 +347,29 @@ void test_planner_sse_backends() {
     assert(prompt.find("press cmd+l") != std::string::npos);
     assert(prompt.find("press return") != std::string::npos);
     assert(prompt.find("地址栏") != std::string::npos);
+    {
+        using ecu::planner::build_system_prompt;
+        const auto dry = build_system_prompt(1280, 800, "dry-run", {});
+        assert(dry.find("不可声称已改变桌面") != std::string::npos);
+        assert(dry.find("最新图证实全部目标") == std::string::npos);
+        ecu::planner::FrameSnapshot form;
+        form.app_only = true;
+        form.target_app = "Fixture";
+        const auto isolated = build_system_prompt(1024, 640, "auto", {}, &form, true);
+        for (const auto* marker : {"后台", "drive press", "仅共享一个应用", "只填写", "禁用回车", "第一个未完成",
+                                   "本轮没有可用控件表", "回执 ok", "note 会暂停", "不重复提交"})
+            assert(isolated.find(marker) != std::string::npos);
+        for (const auto* marker : {"open \"", "cmd+space", "press return", "press #N", "Chrome"})
+            assert(isolated.find(marker) == std::string::npos);
+        form.native_table_id = "new";
+        form.native_controls_text = "#1 Continue";
+        const auto normal = build_system_prompt(1024, 640, "background", {}, &form);
+        assert(normal.find("press #N") != std::string::npos && normal.find("press return") != std::string::npos);
+        assert(normal.find("Chrome") == std::string::npos && normal.find("drive ") == std::string::npos);
+        const auto guide = build_system_prompt(1024, 640, "guide", {}, &form);
+        assert(guide.find("point X Y") != std::string::npos && guide.find("不执行输入") != std::string::npos);
+        assert(guide.find("click X Y") == std::string::npos && guide.find("press #N") == std::string::npos);
+    }
     assert(executed.size() == 2 && executed[0] == "click 42 84" && executed[1] == "wait 10");
 
     {
@@ -507,6 +578,7 @@ void test_planner_sse_backends() {
 
 int main() {
     test_notes_and_cli();
+    test_live_backpressure();
     test_live_controller_fake();
     test_planner_sse_backends();
     std::cout << "test_ecu_planner PASS\n";

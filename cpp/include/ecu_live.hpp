@@ -17,6 +17,8 @@ struct LiveCallbacks {
     std::function<bool(const std::vector<std::string>& lines, std::string& detail_out)> act_lines;
     std::function<void(const std::string& op, const std::string& text, std::string& reply_out)> task_op;
     std::function<bool()> privacy_held;
+    // 24 kHz, mono, signed little-endian PCM16. Only sent on explicit opt-in.
+    std::function<void(const uint8_t*, size_t)> voice;
     std::function<std::string()> latest_jpeg_b64;
 };
 
@@ -32,7 +34,7 @@ public:
     LiveController& operator=(const LiveController&) = delete;
 
     /// Starts or switches a Live session; emits `live.state` asynchronously or synchronously.
-    void start(const std::string& provider_spec, bool speak);
+    void start(const std::string& provider_spec, bool speak, const std::string& live_id = "");
 
     /// Stops any active Live session and emits `live.state` with `on: false`.
     void stop(bool notify = true, const std::string& error_reason = "");
@@ -40,20 +42,15 @@ public:
     /// Feeds incoming binary media frame (0x01 JPEG or 0x04 Live PCM16 audio) to an active session.
     void push_media(uint8_t kind, const uint8_t* payload, size_t len);
 
-    bool is_active() const { return active_.load(); }
+    // Called after a privacy transition, outside the session's state lock.
+    void discard_pending_media();
+    bool is_active() const;
     std::string active_provider() const;
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> impl_;
-    LiveCallbacks cb_;
-    std::atomic<bool> active_{false};
-    mutable std::mutex mu_;
-    std::string provider_;
-    bool speak_ = false;
-    uint64_t generation_ = 0;
-
-    void handle_remote_text(uint64_t gen, const std::string& json_text);
+    // NSURLSession callbacks lock a weak reference and verify the generation.
+    std::shared_ptr<Impl> impl_;
 };
 
 }  // namespace ecu::live

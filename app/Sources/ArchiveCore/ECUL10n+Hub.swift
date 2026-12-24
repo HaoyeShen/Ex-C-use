@@ -119,7 +119,7 @@ extension ECUL10n {
         "人类接管优先": "Take over at any time",
         "在前台模式或演示时移动鼠标，控制权会立即交还给你。": "Move your mouse during foreground control or a demo to regain control immediately.",
         "随时重看引导": "Reopen this guide",
-        "日后可在菜单栏右键或「操作体验 → 新手引导」再次打开本向导。": "Right-click the menu bar icon or open Controls → Setup guide.",
+        "日后可在菜单栏右键或「操作体验 → 高级设置 → 新手引导」再次打开本向导。": "Right-click the menu bar icon or open Controls → Advanced → Setup guide.",
         "当前准备状态": "Current setup",
         "共享方式": "Sharing",
         "待指定应用": "Choose an app",

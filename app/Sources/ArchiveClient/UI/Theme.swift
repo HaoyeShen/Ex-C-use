@@ -93,9 +93,16 @@ public enum Theme {
     }
 
     public enum Buddy {
-        public static let size: CGFloat = 28
+        // The vector artwork stays in its original coordinate system. Scale
+        // its body, drop and strokes about the fixed input hotspot.
+        static let artboard: CGFloat = 28
+        public static let size: CGFloat = 32
         public static let tip = CGPoint(x: 3, y: 3)
-        public static let tipToCenter = CGSize(width: 13, height: 13)
+        public static let anchor = UnitPoint(x: tip.x / size, y: tip.y / size)
+        public static let tipToCenter = CGSize(width: size * 0.5 - tip.x, height: size * 0.5 - tip.y)
+        public static func center(at point: CGPoint) -> CGPoint {
+            CGPoint(x: point.x + tipToCenter.width, y: point.y + tipToCenter.height)
+        }
         public static let restOffset = CGSize(width: 24, height: 20)
         public static let breathPeriod: Double = 3.6
         /// Reach nearby controls promptly. Saturate long flights on wide displays.

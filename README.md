@@ -2,7 +2,7 @@
 
 **Wingpin（WPin）** 是面向 Apple Silicon Mac 的桌面助手。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
 
-**[下载 Wingpin 1.3.22 · 构建 26（DMG，22.3 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.22)
+**[下载 Wingpin 1.3.23 · 构建 27（DMG，22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
 
 适用于 **Apple Silicon · macOS 14 及以上**。采用自研 C++20 后端、Swift 原生客户端和 WebRTC 实时视觉通道，运行时无需 Python。
 
@@ -15,30 +15,32 @@
 
 ## 这一版有什么变化
 
-- **统一深浅外观**　设置首页、接入中心、各分区、任务详情和首次引导共用同一层彩色背景。点击按钮时有回弹，切页时高光沿卡片边缘移动。macOS 26 支持原生交互玻璃，开启「减弱动态效果」后只保留短暂淡入淡出。
-- **自动检测客户端**　接入中心只列出已适配且检测到的客户端。即使列表为空，安装或卸载后也能自动刷新。应用运行状态和 MCP 加载状态分开显示，扫描不会改写配置或技能。
-- **稳定性与可读性**　重复刷新时合并扫描，忽略旧版进程留下的连接标记。改进中英文按钮和输入框的显示，密钥继续使用系统安全输入框。
+- **清理任务记录**　可以删除单条记录、清理搜索结果或清空已结束的任务。修复确认框中「删除」按不下去的问题。确认前会显示范围，运行中和排队中的任务会保留。
+- **控制台与预览**　从六张卡片查看共享范围、接入状态、系统权限、任务模型、任务记录和操作体验。常用项直接显示，其他选项收进高级设置。共享预览复用通过隐私检查的画面，暂停操控或撤销共享时隐藏。
+- **操作与反馈**　改进 Chrome 单网址任务的回车校验、原生按钮点击后的画面核对和多指针显示。任务结束时立即清除指针和状态提示，暂停时保留 10 秒。
+- **实时协作**　短暂网络阻塞时优先发送近期语音，降低图片发送频率。连续 8 秒无法完成写入时仍会停止共享。
 
-[上一版 1.3.21 更新说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.21) 覆盖模型列表、界面语言、回车操作、指针和实时视觉优化。
+<p align="center">
+  <img src="docs/images/settings.png" width="980" alt="Wingpin 深浅色控制台和共享预览，使用合成画面">
+</p>
 
-[安装](#安装) · [使用指南](docs/guide.md) · [单变量 A/B 实测](benchmarks/单变量AB优化实测.md) · [延迟实测与样本](benchmarks/实时反馈延迟.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json)
+[安装](#安装) · [使用指南](docs/guide.md) · [延迟对照与复测](benchmarks/latency.md) · [从源码构建](#从源码构建) · [测试与验证](docs/testing.md) · [通信协议](protocol/ex_c_use-protocol.v1.json) · [上一版更新](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.22)
 
 <details>
-<summary>查看展开的浮窗和接入设置</summary>
+<summary>查看任务浮窗和清理确认框</summary>
 
 <p align="center">
-  <img src="docs/images/glass-expanded.png" width="47%" alt="展开后的任务进度与操作模式，使用示例数据">
-  <img src="docs/images/automatic.png" width="43%" alt="自动模式下的任务步骤与停止按钮">
+  <img src="docs/images/glass-expanded.png" width="380" alt="展开后的任务进度、模式与停止按钮，使用示例数据">
 </p>
 <p align="center">
-  <img src="docs/images/settings.png" width="940" alt="Wingpin 统一深浅外观，依次展示设置、接入、共享权限和任务详情。使用示例数据。">
+  <img src="docs/images/history.png" width="980" alt="使用合成记录展示任务卡片和当前窗口内的删除确认，两条已结束任务可删除，其余任务保留">
 </p>
 
 </details>
 
 ## 安装
 
-1. 升级前先停止任务并退出旧版。打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Wingpin/999eb5d135bc54bfbd4007b912bf223d6edf72d5/v1.3.22/Wingpin-1.3.22-macOS-arm64.dmg)，将 **Wingpin** 拖入 **Applications（应用程序）**，从「应用程序」启动。
+1. 升级前先停止任务并退出旧版。打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)，将 **Wingpin** 拖入 **Applications（应用程序）**，从「应用程序」启动。
 2. 应用更名后沿用原有偏好、钥匙串服务标识和 MCP 工具名。请在「接入中心」检查已有客户端的启动路径，重新接入仍指向旧名称的客户端，然后重启对应的 MCP 会话。
 3. 本版使用本机临时签名，未经 Apple 公证。请先核对来源和校验值。首次启动或升级时 macOS 可能要求重新授权屏幕录制和辅助功能。
 
@@ -48,10 +50,10 @@
 将同一版本的 DMG 和 `.sha256` 文件放在同一目录，再在终端进入该目录。结果应为 `OK`。
 
 ```sh
-shasum -a 256 -c Wingpin-1.3.22-macOS-arm64.dmg.sha256
+shasum -a 256 -c Wingpin-1.3.23-macOS-arm64.dmg.sha256
 ```
 
-镜像的 SHA-256 为 `6083a8dfe9197b51de218e4d2e40649e28748711df77c56c90a6172f1ba4fe53`。
+镜像的 SHA-256 为 `efb3221e51961259c77e6904bda29e17fa7a3ff1b65bbd074f6fb805e0d780a5`。
 
 </details>
 
@@ -107,9 +109,9 @@ python -I -B benchmarks/check.py
 | [cpp](cpp) | C++20 本地服务、规划器、语音、MCP 网关与接入工具 |
 | [app/scripts](app/scripts) | 原生构建、DMG 打包及隔离测试 |
 | [protocol](protocol) | 客户端与本地服务之间的消息格式 |
-| [benchmarks](benchmarks) | 合成测试的历史数据、测量方法及复算脚本 |
+| [benchmarks](benchmarks) | 隔离测试窗口、数值样本、测量方法和复算脚本 |
 
-应用标识为 `local.ex-c-use`，当前构建号为 `26`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.22-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
+应用标识为 `local.ex-c-use`，当前构建号为 `27`。MCP 服务名为 `ex_c_use`，服务端版本为 `1.3.23-cpp20`，提供 14 个工具。工具注册后，应用仍需建立共享会话才能访问选定窗口。
 
 ## 许可
 

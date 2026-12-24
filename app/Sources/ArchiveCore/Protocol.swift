@@ -243,18 +243,53 @@ public struct LiveStart: Codable, Equatable, Sendable {
     /// Play the live model's voice. Spoken replies are opt-in: the brain sends
     /// no voice unless this is true.
     public var speak: Bool?
-    public init(provider: String? = nil, speak: Bool? = nil) {
+    /// Correlate readiness and cancellation across quick off/on changes.
+    public var live_id: String?
+    public init(provider: String? = nil, speak: Bool? = nil, liveID: String? = nil) {
         self.provider = provider
         self.speak = speak
+        self.live_id = liveID
     }
 }
 
 public struct LiveState: Codable, Equatable, Sendable {
     public var on: Bool
+    public var live_id: String? = nil
     public var provider: String?
     public var fps: Double?
     public var audio_kind: UInt8?
     public var error: String?
+
+    /// Only fixed server notices are translated, never user content or transcripts.
+    public static func localizedError(_ message: String) -> String {
+        guard ECUL10n.isEnglish else { return message }
+        switch message {
+        case "已启用本地语音转写，无法同时开启实时协作。": return "Local speech recognition is enabled. Live is off."
+        case "隐私保护暂停中，暂时无法开启实时协作。": return "Privacy protection paused sharing. Live is unavailable."
+        case "实时模型认证失败，请检查实时模型的密钥。", "实时模型认证失败，请检查密钥和账号权限。":
+            return "Live authentication failed. Check the Live key and account permissions."
+        case "实时模型不可用，请检查模型名称和账号权限。": return "Check the Live model name and your access to it."
+        case "实时服务拒绝了请求，请检查实时模型、访问权限与服务地址。": return "The service refused Live. Check the model, permissions and endpoint."
+        case "实时模型未能生成回复，请检查账号权限与额度。": return "Live could not respond. Check your account permissions and quota."
+        case "实时服务请求过多或额度不足，请稍后重试。": return "Live hit a rate or quota limit. Try again later."
+        case "实时连接已断开，请检查网络、服务地址和实时模型。": return "Live disconnected. Check your network, endpoint and Live model."
+        case "实时连接发送积压，已停止共享，请重新连接。": return "Sharing stopped because the connection fell behind. Reconnect to Live."
+        case "实时连接连续 8 秒无法发送，已停止共享。请检查网络后重新连接。":
+            return "Live could not send for eight seconds. Sharing stopped. Check your network and reconnect."
+        case "实时模型额度不足，请检查账号余额或使用上限。": return "Live quota exhausted. Check your balance or usage limits."
+        case "实时服务请求受限，请稍后重试。": return "Live rate limit reached. Try again later."
+        case "实时服务暂时繁忙，请稍后重试。": return "The Live service is busy. Try again later."
+        case "实时服务出现内部错误，请稍后重试。": return "Live encountered a server error. Try again later."
+        case "当前服务不支持所选实时参数，请核对模型和服务地址。": return "Unsupported Live settings. Check the model and endpoint."
+        case "当前服务未提供实时连接，请核对服务地址和模型。": return "Live is unavailable at this endpoint. Check the address and model."
+        case "实时模型名称无效。": return "Invalid Live model name."
+        case "不支持此实时模型，请在“任务模型”中重新选择。": return "Unsupported Live model. Choose another one under Task Model."
+        case "请在“任务模型”中为实时模型设置有效的密钥。": return "Add a valid key for the Live model under Task Model."
+        case "实时服务地址无效，远程连接需要使用 HTTPS 或 WSS。": return "Invalid Live address. Remote services require HTTPS or WSS."
+        case "实时模型未在 12 秒内确认会话，已停止共享，请检查服务地址。": return "Live did not confirm within 12 seconds. Sharing stopped. Check the endpoint."
+        default: return message
+        }
+    }
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {
@@ -545,8 +580,19 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var decider: String?
     /// The brain's speech-to-text spec. Absent from older brains.
     public var stt: String? = nil
-    /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
+    /// Press-to-talk transcription runs on this Mac, independently of Live.
     public var voice_local: Bool?
+    /// Server policy only. It does not replace local preferences or recipient consent.
+    public var live_allowed: Bool? = nil
+
+    /// Old servers used voice_local for both jobs. A contradictory local STT
+    /// selection must never authorize cloud streaming.
+    public var permitsLive: Bool {
+        if let stt, !stt.isEmpty, stt != "off",
+           voice_local == true || stt == "whisper-local" || stt.hasPrefix("whisper-local:") ||
+           LocalSpeechModel.named(stt) != nil { return false }
+        return live_allowed ?? (voice_local != true)
+    }
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
@@ -817,7 +863,7 @@ public enum ArchiveProfile {
 }
 
 public enum ExCUse {
-    public static let version = "1.3.22"
+    public static let version = "1.3.23"
     public static let clientName = "Wingpin.app/\(version)"
     /// Value put in kCGEventSourceUserData on every event Wingpin posts, so the
     /// listen-only tap can tell agent input from user input.

@@ -105,6 +105,68 @@ import Testing
         #expect(input.writes.count == 1 && ex.postedCount == 0)
     }
 
+    @Test func bridgeThatCannotReplaceIsIdentifiedBeforeAnyWrite() {
+        let ex = executor(), input = Field()
+        var field = input.field()
+        field.isSettable = { $0 == kAXSelectedTextRangeAttribute }
+        #expect(ex.selectAll(field: field, pid: 42, planned: []) { _ in true }.ok)
+        let result = ex.execute(.type(text: "new"), mapping: nil)
+        #expect(!result.ok && result.error == "replacement_unsupported" && result.via == "none")
+        #expect(input.writes.isEmpty && ex.postedCount == 0 && ex.selectedAll == nil)
+    }
+
+    @Test func delayedReplacementDoesNotRepeatAndStopsOnRevocation() {
+        for change in ["exact", "slow", "unfocused", "unsafe", "cancel"] {
+            let ex = executor(), input = Field()
+            let original = input.value
+            var field = input.field(), sleeps = 0
+            var readable = true
+            field.safeToVerify = { readable }
+            field.readValue = {
+                if input.writes.isEmpty { return original }
+                #expect(input.focused && readable)
+                return change == "exact" || sleeps >= 24 ? input.value : original
+            }
+            ex.axTypeSettleTimeout = 0.2
+            ex.axTypeSleep = { _ in
+                sleeps += 1
+                if change == "unfocused" { input.focused = false }
+                if change == "unsafe" { readable = false }
+                if change == "cancel" { ex.cancelled = { true } }
+            }
+            #expect(ex.selectAll(field: field, pid: 42, planned: []) { _ in input.focused }.ok)
+            let result = ex.execute(.type(text: "测试🍎"), mapping: nil)
+            #expect(input.writes.count == 1 && ex.postedCount == 0)
+            if change == "slow" || change == "exact" {
+                #expect(result.ok && sleeps == (change == "exact" ? 0 : 24))
+            } else {
+                #expect(result.error == "replacement_unverified" && sleeps == 1)
+            }
+            ex.axTypeSleep = { _ in }
+        }
+    }
+
+    @Test func aWebParagraphMarkerNeedsMatchingCaretAndWholeNewValue() {
+        for change in ["valid", "plain", "caret", "multiple", "prefix", "same", "missing-sentinel"] {
+            let ex = executor(), input = Field()
+            let text = "新月🍎"
+            input.value = change == "missing-sentinel" ? "before" : (change == "same" ? text : "before") + "\n"
+            var field = input.field()
+            field.isWebEditor = { change != "plain" }
+            field.set = { attribute, replacement in
+                input.writes.append(attribute)
+                input.value = (change == "prefix" ? "before" : "") + replacement + (change == "multiple" ? "\n\n" : "\n")
+                input.range = NSRange(location: change == "caret" ? 0 : replacement.utf16.count, length: 0)
+                return true
+            }
+            #expect(ex.selectAll(field: field, pid: 42, planned: []) { _ in true }.ok)
+            let result = ex.execute(.type(text: text), mapping: nil)
+            #expect(result.ok == (change == "valid"))
+            if !result.ok { #expect(result.error == "replacement_unverified") }
+            #expect(input.writes.count == 1 && ex.postedCount == 0)
+        }
+    }
+
     @Test func stopAndInterveningCommandsDiscardTheSelection() {
         let ex = executor(), input = Field()
         _ = ex.selectAll(field: input.field(), pid: 42, planned: []) { _ in true }
@@ -113,6 +175,32 @@ import Testing
         _ = ex.selectAll(field: input.field(), pid: 42, planned: []) { _ in true }
         _ = ex.execute(.say(text: "next"), mapping: nil)
         #expect(ex.selectedAll == nil)
+    }
+
+    @Test func insertNeverRetriesAfterLosingEvidenceOrBinding() {
+        for change in ["focus", "cancel", "unsafe", "partial", "unreadable", "timeout", "before"] {
+            let ex = executor()
+            var writes = 0, reads = 0, sleeps = 0
+            ex.axTypeSettleTimeout = 0.02
+            ex.axTypeSleep = { _ in sleeps += 1 }
+            ex.cancelled = { change == "cancel" && writes > 0 }
+            var field = Executor.AXTextField(
+                readValue: {
+                    reads += 1
+                    if writes == 0 { return "base" }
+                    return change == "unreadable" ? nil : "base+"
+                },
+                isSettable: { _ in true },
+                set: { _, _ in writes += 1; return change != "timeout" })
+            field.safeToVerify = { change != "before" && (change != "unsafe" || writes == 0) }
+            let result = ex.axType("next", field: field, planned: []) { change != "focus" || writes == 0 }
+            if change == "before" {
+                #expect(result?.error == "stale_target" && writes == 0 && reads == 0)
+            } else {
+                #expect(result?.ok == false && result?.error == "interrupted" && writes == 1)
+                if ["focus", "cancel", "unsafe", "timeout"].contains(change) { #expect(sleeps == 0 && reads == 1) }
+            }
+        }
     }
 
     @Test func secureValueIsNeverRead() {

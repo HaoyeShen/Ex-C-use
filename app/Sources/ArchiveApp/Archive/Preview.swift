@@ -13,17 +13,14 @@ final class AzureDelegate:NSObject,NSApplicationDelegate,NSWindowDelegate {
         NSApp.activate(ignoringOtherApps:true)
     }
     @objc private func showConnections() { swap.showConnections() }
-    @objc private func openMenuBarItem() {
+    @MainActor @objc private func openMenuBarItem() {
         guard let button = statusItem?.button else { return }
         if let event=NSApp.currentEvent, event.type == .rightMouseUp || event.modifierFlags.contains(.control) {
-            let menu = NSMenu()
-            for (title,selector) in [(ECUL10n.text("光标预览"),#selector(showPreview)),(ECUL10n.text("接入与设置…"),#selector(showConnections))] {
-                let item = menu.addItem(withTitle:title,action:selector,keyEquivalent:"")
-                item.target = self
-            }
-            menu.addItem(.separator())
-            menu.addItem(withTitle:ECUL10n.text("退出 Wingpin"),action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
-            menu.popUp(positioning:nil,at:NSPoint(x:0,y:button.bounds.height+4),in:button)
+            WingpinMenu.show([
+                .init(ECUL10n.text("光标预览"), symbol: "cursorarrow.rays") { [weak self] in self?.showPreview() },
+                .init(ECUL10n.text("接入与设置…"), symbol: "gearshape") { [weak self] in self?.showConnections() },
+                .init(ECUL10n.text("退出 Wingpin"), symbol: "power", destructive: true, shortcut: "⌘Q") { NSApp.terminate(nil) }
+            ], at: button)
         } else if swap.console?.isVisible == true {
             swap.console?.orderOut(nil)
         } else {

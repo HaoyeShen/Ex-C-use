@@ -106,7 +106,7 @@ struct AnimatedArt:View {
     var tail=true
     var body: some View {
         let t = frame.time
-        let anchor = UnitPoint(x:3.0/28.0,y:3.0/28.0)
+        let anchor = Theme.Buddy.anchor
         ZStack(alignment:.topLeading) {
             Color.clear
             if tail && !frame.streak.points.isEmpty {
@@ -123,7 +123,7 @@ struct AnimatedArt:View {
                       travel: abs(frame.angle) / Theme.Buddy.maxTilt)
                 .scaleEffect(scale*frame.stretch,anchor:anchor)
                 .rotationEffect(.degrees(frame.angle * 0.48),anchor:anchor)
-                .position(x:frame.at.x+11,y:frame.at.y+11)
+                .position(Theme.Buddy.center(at: frame.at))
         }
         .frame(width:Metrics.canvas.width,height:Metrics.canvas.height)
         .allowsHitTesting(false)

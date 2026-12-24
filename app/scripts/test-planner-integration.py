@@ -277,7 +277,11 @@ def browser_turns(
                 "capture": "app",
                 "target_app": target,
                 "confirmations": True,
-                "capabilities": ["browser.address-guard"] if guarded else [],
+                "capabilities": (
+                    ["browser.address-guard", "native.accessibility"]
+                    if guarded and task == OPEN_TASK and target == "Google Chrome"
+                    else (["browser.address-guard"] if guarded else [])
+                ),
             },
             planner_url=rp.url,
             owner=True,
@@ -292,6 +296,7 @@ def browser_turns(
         end = time.monotonic() + 8
         while True:
             kind, d = nextmsg(ws, end)
+            assert kind != "ax.query", "受保护的单网址任务不应等待整窗控件表"
             if kind == "computer.commands":
                 assert d["turn"] == "task:" + str(started["value"]["task_id"]) and not d.get(
                     "control_active"
@@ -341,7 +346,13 @@ def browser():
     done = 'done "verified"'
     blocked = 'note "blocked"'
     browser_turns([all_lines + "\n" + done, done], expected=NAVIGATION)
-    browser_turns([focus, fill, submit, done], expected=NAVIGATION)
+    steps = browser_turns([focus, fill, submit, done], expected=NAVIGATION)
+    prompts = [r["messages"][0]["content"] for r in steps]
+    assert focus in prompts[0] and submit in prompts[0]
+    assert "已聚焦地址栏" in prompts[1] and focus not in prompts[1] and submit in prompts[1]
+    assert "尚未提交" in prompts[2] and 'type "' not in prompts[2] and submit in prompts[2]
+    assert "回车已发送" in prompts[3] and "禁止任何输入" in prompts[3]
+    assert not any(line in prompts[3] for line in NAVIGATION)
     browser_turns([focus + "\n" + fill, submit, done], expected=NAVIGATION)
     browser_turns([focus, fill + "\n" + submit, done], expected=NAVIGATION)
     browser_turns([all_lines], expected=NAVIGATION[:2], reject=2, state="stopped")
@@ -375,6 +386,30 @@ def browser():
     for task in ("按下回车执行搜索", "不只输入，还要按回车", "Not only type it, also press Return"):
         browser_turns([submit, done], expected=[submit], task=task, target="OfflineForm")
     return "完整、分轮、漏步、跨轮重试、焦点失效、跨应用仅填写、旧客户端、动作后核对"
+
+
+def decisions():
+    task = "检查摘要，确认两个目标都完成"
+    steps = browser_turns(
+        ["observe", "observe", 'done "ok"'], expected=[], task=task, guarded=False, target="OfflineForm"
+    )
+    prompts = [r["messages"][0]["content"] for r in steps]
+    for prompt in prompts:
+        assert "第一个未完成" in prompt and "仅共享一个应用" in prompt and "回执 ok" in prompt
+        assert not any(key in prompt for key in ('open "', "cmd+space", "Chrome", "drive press", "press #N"))
+    assert "连续重看" not in prompts[1] and "连续重看" in prompts[2] and "不重发" in prompts[2]
+    steps = browser_turns(
+        ['type "示例"', 'done "已填写"'], expected=['type "示例"'], task="只填写示例，不要发送", target="OfflineForm"
+    )
+    for r in steps:
+        prompt = r["messages"][0]["content"]
+        assert "只填写" in prompt and "禁用回车" in prompt and "press return" not in prompt
+    with Replay(lambda r, i: "   ") as rp, session(rp, cap=False, limit=3) as (ws, _):
+        start(ws)
+        d = drain(ws)
+        assert d["last"]["state"] == "stopped" and len(rp.calls) == 3 and not d["cmd"]
+        assert "未输出有效指令" in d["last"]["notes"][0] and "回复为空" in text_of(rp.calls[1])
+    return "多步目标、重复观察、单应用范围、仅填写、连续空回复上限"
 
 
 def negotiation():
@@ -433,6 +468,35 @@ def live_limit():
         print("同一任务中将 8 改成 3，实际停止次数", len(d["cmd"]), flush=True)
         assert len(d["cmd"]) == 3 and d["last"]["state"] == "stopped"
         return len(d["cmd"])
+
+
+def replacement_receipts():
+    marker = "FixtureHiddenString"
+    for err, via, recover in [
+        ("replacement_unsupported", "none", True),
+        ("replacement_unsupported", "ax-value", False),
+        ("replacement_unverified", "none", False),
+        ("replacement_unverified", "ax-insert", False),
+        ("selection_unverified", "none", False),
+        ("interrupted", "pid-events", False),
+    ]:
+        def answer(r, i):
+            if i == 0:
+                return f'type "{marker}"\npress return'
+            assert recover and i == 1
+            assert "确认没有写入" in text_of(r) and "不要追加或提交" in text_of(r)
+            return 'note "未输入，请检查编辑方式"'
+
+        with Replay(answer) as rp, session(rp, cap=False, limit=8) as (ws, _):
+            start(ws)
+            d = drain(ws, on_cmd=lambda ws, c, i: receipt(ws, c, False, err, via))
+            assert d["last"]["state"] == "stopped" and len(d["cmd"]) == 1
+            assert len(rp.calls) == (2 if recover else 1)
+            notes = str(d["last"].get("notes", []))
+            assert marker not in notes
+            if err == "replacement_unverified":
+                assert "无法核对完整内容" in notes
+    return "6 种输入回执，只有明确未写入才重新规划，回执不回显原文"
 
 
 def uncertain():
@@ -664,6 +728,7 @@ if __name__ == "__main__":
         "nonowner": lambda: refusal(False),
         "live-limit": live_limit,
         "interrupted": uncertain,
+        "replacement": replacement_receipts,
         "planner-ax": main_ax,
         "secure": secure,
         "stale-reset": refuse_reset,
@@ -672,7 +737,7 @@ if __name__ == "__main__":
         "mcp-controls": lambda: parallel("controls-only"),
         "ax-timeout": timeout_ax,
     }
-    cases.update(browser=browser, negotiation=negotiation)
+    cases.update(browser=browser, decisions=decisions, negotiation=negotiation)
     for name, fn in cases.items():
         result = fn()
         print(name, "通过", result, flush=True)

@@ -67,7 +67,7 @@ final class TaskTextView: NSTextView {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         (hint as NSString).draw(in: bounds.insetBy(dx: 0, dy: textContainerInset.height),
-                                withAttributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor,
+                                withAttributes: [.font: font, .foregroundColor: NSColor(SettingsPalette.hint),
                                                  .paragraphStyle: style])
     }
 }
@@ -100,8 +100,8 @@ struct TaskComposer: NSViewRepresentable {
         editor.isContinuousSpellCheckingEnabled = false
         editor.allowsUndo = true
         editor.drawsBackground = false
-        editor.textColor = .labelColor
-        editor.insertionPointColor = .controlAccentColor
+        editor.textColor = NSColor(SettingsPalette.ink)
+        editor.insertionPointColor = NSColor(SettingsPalette.accent)
         editor.font = Self.font
         editor.isVerticallyResizable = true
         editor.isHorizontallyResizable = false

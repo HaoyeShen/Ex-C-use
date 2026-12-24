@@ -341,6 +341,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         if movingTo != dest { onLog?("capture display \(fullDisplay.id) -> \(dest): the shared app moved") }
         movingTo = dest
         regionPending = true
+        invalidatePreview()
         if videoFeed != nil { endVideo(.target) }
         filterGeneration &+= 1
         retarget(dest, id) { [weak self] move in
@@ -388,7 +389,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // No window to crop to (closed, minimised, screen locked): keep the
         // current crop instead of widening to the whole display. The mask
         // drops frames that show no window anyway.
-        guard let next = Self.appRegion(pid: pid, in: fullDisplay), next != display else { return }
+        guard let next = Self.appRegion(pid: pid, in: fullDisplay) else { invalidatePreview(); return }
+        guard next != display else { return }
+        invalidatePreview()
         onLog?("capture region \(Self.describe(display)) -> \(Self.describe(next))")
         // Until the new configuration is live, frames are dropped; afterwards
         // only frames captured after the switch (and of the new size) are
@@ -487,6 +490,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         _stopped = true
         stopLock.unlock()
         queue.async { [self] in
+            invalidatePreview()
             endVideo(.capture)
             watchdog?.cancel()
             watchdog = nil
@@ -512,6 +516,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     var holdReported: SecureFieldMask.Hold?
     var holdReportAfter = 2.0
     public var onHold: ((SecureFieldMask.Hold?, Double) -> Void)?
+    // Clear the local preview on the *first* blocked frame. The two-second
+    // debounce above applies only to reporting the problem to the Hub.
+    var onPreviewInvalidated: (() -> Void)?
+    private var previewDelivered = false
+    private func invalidatePreview() {
+        guard previewDelivered else { return }
+        previewDelivered = false
+        onPreviewInvalidated?()
+    }
     /// The mask's own log lines go to this capturer's log.
     func wireMaskLog() {
         SecureFieldMask.shared.onLog = { [weak self] in self?.onLog?($0) }
@@ -529,6 +542,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             holdReported = nil
             return fields
         case .hold(let why):
+            invalidatePreview()
             if videoFeed != nil { endVideo(.privacy) }
             let now = clock.now()
             let since = holdSince ?? now
@@ -547,7 +561,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
-        queue.async { [weak self] in self?.endVideo(.capture) }
+        queue.async { [weak self] in
+            self?.invalidatePreview()
+            self?.endVideo(.capture)
+        }
         onError?("capture stopped: \(error.localizedDescription)")
     }
 
@@ -918,6 +935,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             let windowsList = appWindows(id.pid)
             let windowRects = CaptureSource.maskRects(windows: windowsList, mapping: mapping)
             guard !windowRects.isEmpty else {
+                invalidatePreview()
                 if videoFeed != nil { endVideo(.target) }
                 return
             }
@@ -974,6 +992,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     /// a relaunch needs an explicit new session.
     func boundAlive(_ id: ProcessIdentity) -> Bool {
         if ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) { return true }
+        invalidatePreview()
         if videoFeed != nil { endVideo(.target) }
         stop()
         onError?("capture stopped: the target app exited")
@@ -1038,6 +1057,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         // the only snapshot the receiver would consider fresh.
         lastCaptureTime = captured.map { min($0, ts) } ?? -1
         framesSent += 1
+        previewDelivered = true
         onFrame(CapturedFrame(jpeg: jpeg, seq: seq, ts: ts, width: width, height: height, display: area, changedRect: changed,
                               cropped: area != fullDisplay, windows: windows, captured: captured))
     }

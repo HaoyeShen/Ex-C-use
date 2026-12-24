@@ -99,10 +99,9 @@ public enum Disclosure {
     /// (push-to-talk speech-to-text and the safety check).
     /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
     /// address keeps frames on this Mac; any other host is named.
-    /// `voiceLocal`: the connected brain reported that speech-to-text runs on
-    /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
-    /// goes to the Live model's company and it is not named. OpenAI stays
-    /// named with its key saved: the safety check still uses it.
+    /// `voiceLocal`: dictation stays local and no Live stream is requested.
+    /// The app passes false for a prospective stream so the model's company
+    /// appears before consent, even if push-to-talk is always local.
     /// `decider`: the brain's safety checker spec (`gemini-decision:...`),
     /// named by its company (`deciderCompany`).
     /// `brainSpecs`: the planner, safety check and speech-to-text the
@@ -124,6 +123,17 @@ public enum Disclosure {
         if openAIKey { add("OpenAI") }
         brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
         return out
+    }
+
+    /// Mirror the environment overrides consumed by the native Live transport.
+    /// Only the host is shown, never a path, credentials or query parameters.
+    public static func liveEndpointHost(provider: String, environment: [String: String]) -> String? {
+        let openAI = LiveProviders.keyAccount(provider) == "OPENAI_API_KEY"
+        let key = openAI ? "OPENAI_BASE_URL" : "GEMINI_BASE_URL"
+        let standard = openAI ? "api.openai.com" : "generativelanguage.googleapis.com"
+        guard let raw = environment[key], let host = URLComponents(string: raw)?.host?.lowercased(),
+              !host.isEmpty, host != standard, !isLoopback(host: host) else { return nil }
+        return host
     }
 
     /// A self-hosted server off this Mac ("the vLLM server at gpu-box.lan");

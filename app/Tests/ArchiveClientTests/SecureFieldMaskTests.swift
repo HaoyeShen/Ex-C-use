@@ -256,6 +256,29 @@ import Testing
         #expect(s.newCapturer().seq == 40)  // the next frame is 41, which the brain accepts
     }
 
+    @Test func previewClearsOnFirstHoldEvenBeforeTheHubIsNotified() throws {
+        var shown = 0, cleared = 0, reported = 0
+        let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in shown += 1 }
+        capture.onPreviewInvalidated = { cleared += 1 }
+        capture.onHold = { _, _ in reported += 1 }
+        var verdict = SecureFieldMask.Verdict.mask([])
+        capture.secureFields = { _ in verdict }
+        let pixels = try Self.white()
+        func show() { capture.emit(pixels, width: 160, height: 120, changed: [], area: Self.area) }
+        show()
+        #expect(shown == 1 && cleared == 0)
+        verdict = .hold(.noBounds)
+        show()
+        show()
+        #expect(shown == 1 && cleared == 1 && reported == 0)
+        verdict = .mask([])
+        show()
+        #expect(shown == 2)
+        verdict = .hold(.noAccess)
+        show()
+        #expect(cleared == 2)
+    }
+
     @Test func aLastingHoldIsReportedOncePerReasonAndClearedWhenFramesFlow() throws {
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in }
         var reports: [SecureFieldMask.Hold?] = []

@@ -69,8 +69,9 @@ struct OverlayRootView: View {
 
     var body: some View {
         let pose = model.pose
+        let peers = model.additionalTips
         let tip = local(pose.tip)
-        let center = CGPoint(x: tip.x + Theme.Buddy.tipToCenter.width, y: tip.y + Theme.Buddy.tipToCenter.height)
+        let center = Theme.Buddy.center(at: tip)
         let bounds = CGRect(origin: .zero, size: size)
         let onThisScreen = bounds.insetBy(dx: -60, dy: -60).contains(tip)
         let ownsTip = bounds.contains(tip)
@@ -88,6 +89,21 @@ struct OverlayRootView: View {
                     }
                 }
             }
+            if model.visible && model.displayOpacity > 0 {
+                ForEach(peers.indices, id: \.self) { index in
+                    let target = peers[index]
+                    let position = local(target)
+                    if bounds.insetBy(dx: -Theme.Buddy.size, dy: -Theme.Buddy.size).contains(position) {
+                        let tap = model.sparks.last { $0.point == target && $0.visible(at: pose.time) }
+                        BuddyView(state: model.state, micLevel: model.micLevel, time: pose.time,
+                                  breath: pose.breath, burst: nil, skin: model.skin,
+                                  pressAge: tap.map { pose.time - $0.time }, dragging: false, travel: 0)
+                            .position(Theme.Buddy.center(at: position))
+                            .opacity(model.displayOpacity)
+                            .accessibilityHidden(true).allowsHitTesting(false)
+                    }
+                }
+            }
             if model.visible && onThisScreen && model.displayOpacity > 0 {
                 let tap = model.sparks.last { spark in
                     spark.visible(at: pose.time) && abs(spark.point.x - pose.tip.x) < 2 &&
@@ -97,13 +113,13 @@ struct OverlayRootView: View {
                           burst: model.burstStart.map { pose.time - $0 }, skin: model.skin,
                           pressAge: tap.map { pose.time - $0.time }, dragging: model.isDragging,
                           travel: abs(pose.tilt) / Theme.Buddy.maxTilt)
-                    .scaleEffect(Theme.Motion.reduce ? 1 : pose.scale, anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
-                    .rotationEffect(.degrees(Theme.Motion.reduce ? 0 : pose.tilt * 0.48), anchor: UnitPoint(x: 3 / 28, y: 3 / 28))
-                    .position(x: tip.x - 3 + 14 + pose.shake, y: tip.y - 3 + 14)
+                    .scaleEffect(Theme.Motion.reduce ? 1 : pose.scale, anchor: Theme.Buddy.anchor)
+                    .rotationEffect(.degrees(Theme.Motion.reduce ? 0 : pose.tilt * 0.48), anchor: Theme.Buddy.anchor)
+                    .position(x: center.x + pose.shake, y: center.y)
                     .opacity(model.displayOpacity)
                     .allowsHitTesting(false)
             }
-            if model.visible, ownsTip, let b = model.bubble {
+            if model.visible, ownsTip, let b = model.presentedBubble {
                 let flip = center.x + 24 + 240 > size.width
                 let w: CGFloat = 264, h: CGFloat = 140
                 // Tail tip sits 16 pt from the body centre (bubble edge 24 pt).
@@ -113,7 +129,7 @@ struct OverlayRootView: View {
                     .position(x: min(max(w/2,x),size.width-w/2), y: min(max(h/2,center.y),size.height-h/2))
                     .allowsHitTesting(false)
             }
-            if ownsTip && (model.visible || model.confirm != nil) {
+            if ownsTip && (model.showsStatusPill || model.confirm != nil) {
                 PillLayout(center:center,screen:size) {
                     PillContent(model: model, time: pose.time)
                         .background(GeometryReader { g in
@@ -218,7 +234,7 @@ struct PillContent: View {
                 ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
                             onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
                     .onHover { model.hoverConfirm($0) }
-            } else if [.error,.paused,.done].contains(model.state) && !model.labelText.isEmpty {
+            } else if model.showsStatusPill {
                 LabelPill(state: model.state, text: model.labelText, time: time, skin:model.skin, onStop: { model.onStop?() })
             }
         }
@@ -380,7 +396,7 @@ public final class OverlayController {
         if hasDrawings || drawingWasActive { drawing.step(pointer:pointer,now:now) }
         drawingWasActive = hasDrawings
         // Clicks pass through except over a pill.
-        let pill = model.pillRect?.insetBy(dx: -2, dy: -2)
+        let pill = model.showsStatusPill || model.confirm != nil ? model.pillRect?.insetBy(dx: -2, dy: -2) : nil
         // The pill takes clicks once the pointer reaches it, so drive mode
         // treats it as a window on top even while the panel lets clicks through.
         if pill != lastPill {

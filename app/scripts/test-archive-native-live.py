@@ -6,6 +6,7 @@ The session captures only this test process's own temporary window.
 import asyncio
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,11 @@ async def exercise(home, fixture, bundle, binary):
                 await bridge.ready(procs[-1])
                 listed = await bridge.call('native_windows')
                 assert listed['native_windows'] and all(w['app_id'] == bundle for w in listed['native_windows']), listed
-                window = next(w for w in listed['native_windows'] if '按钮延迟测试' in w['title'])
+                # Titles are optional and may be redacted. Match the generated
+                # bundle AND the normal window number printed by this fixture.
+                identity = re.search(rb"windows normal=(\d+) ", log.read_bytes())
+                assert identity
+                window = next(w for w in listed['native_windows'] if w['id'] == int(identity[1]))
                 assert all(len(w['bounds']) == 4 for w in listed['native_windows'])
                 print('PASS real native window list remains in isolated app capture')
                 controls = await bridge.call('native_controls', window_id=window['id'])

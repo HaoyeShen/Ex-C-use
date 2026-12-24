@@ -1,3 +1,4 @@
+import ArchiveClient
 import ArchiveCore
 import SwiftUI
 
@@ -30,7 +31,8 @@ struct ModelCatalogRow: View {
                         showing = true
                     }
                     .buttonStyle(SkyButton())
-                    .popover(isPresented: $showing, arrowEdge: .bottom) {
+                    .wingpinPopup(isPresented: $showing, size: .init(width: 486, height: 312),
+                                  identity: [selected] + options.map(\.id)) {
                         CatalogResults(options: options, selected: selected, choose: { option in
                             showing = false
                             if live {
@@ -102,7 +104,7 @@ struct CatalogResults: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 202), spacing: 8)], spacing: 8) {
                         ForEach(results) { item in
                             let active = item.id == selected || item.liveSpec == selected
                             Button { choose(item) } label: {
@@ -117,21 +119,20 @@ struct CatalogResults: View {
                                             .help(ECUL10n.choose("支持图像输入", "Accepts images"))
                                     }
                                 }
-                                .padding(.horizontal, 7).padding(.vertical, 7)
-                                .background(active ? SettingsPalette.selection : .clear, in: RoundedRectangle(cornerRadius: 9))
+                                .padding(.horizontal, 9).padding(.vertical, 7)
+                                .frame(maxWidth: .infinity, minHeight: 54)
+                                .background(active ? SettingsPalette.selection : .clear, in: RoundedRectangle(cornerRadius: 12))
+                                .modifier(SettingsPanel(radius: 12))
                                 .contentShape(Rectangle())
                             }.buttonStyle(PressStyle()).help(item.id)
                                 .accessibilityAddTraits(active ? .isSelected : [])
                         }
                     }
-                }.id(query)
-                    .padding(5)
-                    .background { SettingsGlass(radius: 13) }
+                }.id(query).padding(.vertical, 3)
             }
         }
-        .frame(width: 266, height: 238).padding(12)
-        .font(.system(size: 13, weight: .medium)).foregroundStyle(SettingsPalette.ink)
-        .background { SettingsBackdrop() }
+        .frame(width: 462, height: 288).padding(12)
+        .font(.system(size: 14, weight: .medium)).foregroundStyle(SettingsPalette.ink)
         .onAppear { searching = true }.onExitCommand(perform: close)
     }
 }

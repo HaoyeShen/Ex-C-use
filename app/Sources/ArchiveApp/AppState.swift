@@ -48,6 +48,12 @@ struct TaskRecord: Identifiable, Codable, Equatable {
     var steps: [Step] = []
     var duration: Double { (ended ?? Date()).timeIntervalSince(started) }
     var landed: Bool { state == "done" }
+
+    /// A compatibility spelling still used by some task.dismiss replies.
+    /// Map only this known terminal value, never unknown states.
+    static func historyState(_ value: String) -> String {
+        value == "dismissed" ? "stopped" : value
+    }
 }
 
 /// A request waiting for the brain. A string literal is a typed request.
@@ -71,14 +77,16 @@ enum TaskBook {
     /// UUID, start time and mode) even when an older run had the same task id.
     static func update(_ t: TaskUpdated, session: String?, mode: String, in tasks: inout [TaskRecord], now: Date = Date()) {
         let key = run(session: session, task: t.task_id)
+        let state = TaskRecord.historyState(t.state)
+        let terminal = t.isTerminal || state == "stopped"
         if let i = tasks.firstIndex(where: { $0.run == key }) {
-            tasks[i].state = t.state
+            tasks[i].state = state
             tasks[i].title = t.title
             if let n = t.notes { tasks[i].notes = n }
-            if t.isTerminal { tasks[i].ended = tasks[i].ended ?? now }
+            if terminal { tasks[i].ended = tasks[i].ended ?? now }
         } else {
-            let ended: Date? = t.isTerminal ? now : nil
-            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: t.state, started: now, ended: ended,
+            let ended: Date? = terminal ? now : nil
+            tasks.insert(TaskRecord(id: UUID().uuidString, run: key, title: t.title, state: state, started: now, ended: ended,
                                     mode: mode, notes: t.notes ?? []), at: 0)
         }
         tasks = retainingHistory(tasks, session: session)
@@ -439,7 +447,9 @@ final class AppState: ObservableObject {
     /// No frame is sent before this (connect() waits for it).
     var disclosureAccepted: Bool { consent.covers(shownRecipients) }
     /// Set when something wanted to connect before the disclosure was accepted.
-    @Published var needsDisclosure = false
+    @Published var needsDisclosure = false {
+        didSet { if needsDisclosure { sharedFramePreview.clear() } }
+    }
     /// Shows the disclosure window (set by the app delegate).
     var showDisclosure: () -> Void = {}
 
@@ -503,6 +513,37 @@ final class AppState: ObservableObject {
     /// Opens onboarding again (Settings > General). Set by the app delegate.
     var runOnboarding: () -> Void = {}
 
+    /// Installation defaults and the settings reset must use the same keys.
+    /// Never replace the microphone or memory choice when restoring shortcuts.
+    struct DefaultShortcuts: Equatable {
+        static let preferredTalk = Shortcut(keyCode: 49, modifiers: [.control, .option])
+        let open = Shortcut(keyCode: 8, modifiers: [.control, .option])
+        let talk: Shortcut
+
+        init(symbolicHotKeys: [String: Any]?, keyboardSources: Int) {
+            func taken(_ s: Shortcut) -> Bool {
+                SystemShortcuts.holds(s, symbolicHotKeys: symbolicHotKeys, keyboardSources: keyboardSources)
+            }
+            let fallback = SystemShortcuts.fallbackTalk
+            talk = taken(Self.preferredTalk) && !taken(fallback) ? fallback : Self.preferredTalk
+        }
+
+        func applying(to current: CompanionSettings) -> CompanionSettings {
+            var updated = current
+            updated.open = open
+            updated.talk = talk
+            updated.stop = nil
+            return updated
+        }
+    }
+
+    func restoreShortcuts(_ defaults: DefaultShortcuts) {
+        let updated = defaults.applying(to: companion)
+        guard updated != companion else { return }
+        talkMovedNote = nil
+        companion = updated
+    }
+
     /// Shortcuts, microphone and memory (one JSON value in UserDefaults).
     @Published var companion: CompanionSettings {
         didSet {
@@ -544,9 +585,15 @@ final class AppState: ObservableObject {
     let microphones: AudioInputListing
     var pasteboard: PasteboardWriting = SystemPasteboard()
 
-    @Published var status: ConnectionStatus = .off
-    @Published var label: BuddyState = .idle
+    @Published var status: ConnectionStatus = .off {
+        didSet { if status != .connected { sharedFramePreview.clear() } }
+    }
+    @Published var label: BuddyState = .idle {
+        didSet { if label == .paused { sharedFramePreview.clear() } }
+    }
     @Published var tasks: [TaskRecord] = []
+    let historyStore: HistoryStore
+    private var removedHistoryRuns = Set<String>()
     @Published var draft = ""
     @Published var listening = false
     @Published var live = false
@@ -560,12 +607,12 @@ final class AppState: ObservableObject {
     var pendingRealtimeTask: String?
     var realtimeBridgeBox: AnyObject?
     var realtimeVisualTaskID: String?
-    /// The model that transcribes on this Mac (LocalSpeechModel id); "" = in the cloud.
+    /// Explicit offline dictation model. An empty selection uses the default dictation path.
     @Published var speechModel: String {
         didSet {
             guard speechModel != oldValue else { return }
             defaults.set(speechModel, forKey: "speechModel")
-            if !speechModel.isEmpty && live { endLive(notify: true) }
+            if !speechModel.isEmpty { setLive(false) }
             brainSettingsChanged()
         }
     }
@@ -639,7 +686,13 @@ final class AppState: ObservableObject {
     var quietSessions = false
     var pendingText: [PendingText] = []
     var forcedMode: InputMode?
-    var session: ClientSession?
+    let sharedFramePreview = SharedFramePreview()
+    var session: ClientSession? {
+        didSet { if oldValue !== session { sharedFramePreview.clear() } }
+    }
+    var previewAllowed: Bool {
+        status == .connected && label != .paused && !inputPaused && !needsDisclosure
+    }
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
     /// Monotonic clock for the microphone arrival watchdog; replaced in tests.
@@ -658,12 +711,15 @@ final class AppState: ObservableObject {
     static let noAudioWarning = "No microphone audio"
     var confirmStarted: [String: Date] = [:]
     /// The brain session task and command ids belong to (set on connect).
-    var brainSession: String?
+    var brainSession: String? {
+        didSet { if brainSession != oldValue { removedHistoryRuns.removeAll() } }
+    }
 
     /// `store`: where settings persist (default: `AppState.store`, read once here).
     init(store: UserDefaults = AppState.store, memory: MemoryStore = MemoryStore(),
          loginItem: LaunchAtLogin = LaunchAtLogin(), microphones: AudioInputListing = CoreAudioInputs(),
-         mic: any MicrophoneStreaming = MicStreamer(),rehearsal:Bool=false) {
+         mic: any MicrophoneStreaming = MicStreamer(), rehearsal: Bool = false, historyStore: HistoryStore? = nil) {
+        self.historyStore = historyStore ?? (rehearsal ? .transient : .device)
         self.defaults = store
         self.memory = memory
         self.loginItem = loginItem
@@ -678,21 +734,11 @@ final class AppState: ObservableObject {
         var talkMovedFrom = Shortcut.defaultTalk
         if Bundle.main.bundleIdentifier == "local.ex-c-use", d === UserDefaults.standard,
            d.data(forKey:CompanionSettings.defaultsKey) == nil {
-            var initial = CompanionSettings()
-            let preferredTalk = Shortcut(keyCode:49,modifiers:[.control,.option])
-            let hotKeys = AppState.symbolicHotKeys
-            let sources = AppState.keyboardSources
-            let fallback = SystemShortcuts.fallbackTalk
-            if SystemShortcuts.holds(preferredTalk, symbolicHotKeys: hotKeys, keyboardSources: sources),
-               !SystemShortcuts.holds(fallback, symbolicHotKeys: hotKeys, keyboardSources: sources) {
-                initial.talk = fallback
-                talkMoved = true
-                talkMovedFrom = preferredTalk
-            } else {
-                initial.talk = preferredTalk
-            }
-            initial.open = Shortcut(keyCode:8,modifiers:[.control,.option])
-            companion = initial
+            let keys = DefaultShortcuts(symbolicHotKeys: AppState.symbolicHotKeys,
+                                        keyboardSources: AppState.keyboardSources)
+            talkMovedFrom = DefaultShortcuts.preferredTalk
+            talkMoved = keys.talk != talkMovedFrom
+            companion = keys.applying(to: CompanionSettings())
         } else if d === UserDefaults.standard {
             let loaded = CompanionSettings.load(from:d,symbolicHotKeys:AppState.symbolicHotKeys,
                                                 keyboardSources:AppState.keyboardSources)
@@ -785,7 +831,7 @@ final class AppState: ObservableObject {
         voiceName = d.string(forKey: "voiceName") ?? ""
         voiceRate = d.object(forKey: "voiceRate") as? Double ?? 0.5
         pointerTolerance = PointerTolerance(rawValue: d.string(forKey: "pointerTolerance") ?? "") ?? .standard
-        tasks = rehearsal ? [] : HistoryStore.load()
+        tasks = self.historyStore.load()
         // Before the set existed a plain flag was stored. An old `true`
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
@@ -829,22 +875,27 @@ final class AppState: ObservableObject {
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
+    /// Explicit Live policy is independent from dictation. A legacy brain
+    /// reporting local voice without this capability still blocks streaming.
+    @Published var brainPermitsLive: Bool?
+    var liveBlocked: Bool { voiceKeptLocal || !(brainPermitsLive ?? (brainReportsVoiceLocal != true)) }
     /// The planner, safety check and speech-to-text the connected brain
     /// reported (`session.created`; speech-to-text only when it leaves the
     /// Mac). A brain the app did not start can use other companies than the
     /// settings say, so the disclosure names these too (public #1250).
     @Published var brainReportsSpecs: [String] = []
 
-    /// True only when the connected brain reported that the voice stays on
-    /// this Mac: what the disclosure says, and what drops the Live model's
-    /// company from the recipients. The setting alone never counts.
-    var voiceStaysLocal: Bool { BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) }
+    /// Check the *prospective* disclosure too, before wantsLive or live is set.
+    private func localVoice(includingLive: Bool) -> Bool {
+        BrainLaunch.Voice.staysLocal(brainReported: brainReportsVoiceLocal) && (!includingLive || liveBlocked)
+    }
+    var voiceStaysLocal: Bool { localVoice(includingLive: live || wantsLive) }
 
     /// "Voice stays on this Mac" turned on or off: Live streams the microphone
     /// to its model, so turning it on ends Live; then restart our brain.
     func setVoiceLocal(_ on: Bool) {
         voiceLocal = on
-        if on && live { endLive(notify: true) }
+        if on { setLive(false) }
         brainSettingsChanged()
     }
 
@@ -860,10 +911,15 @@ final class AppState: ObservableObject {
         let env = ProcessInfo.processInfo.environment
         func base(_ vendor:String)->String? { Disclosure.baseURL(vendor:vendor,env:env,configText:config) }
         let saved = forDisplay ? keyIsSaved("OPENAI_API_KEY") : KeychainStore.has(account:"OPENAI_API_KEY")
-        return Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey:saved,localBaseURL:base("ollama"),voiceLocal:voiceStaysLocal,
+        let liveSpec = LiveProviders.forApp(liveProvider)
+        var recipients = Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? liveSpec : nil,
+                              openAIKey:saved,localBaseURL:base("ollama"),voiceLocal:localVoice(includingLive: includeLive),
                               decider:brainReportsDecider ?? Disclosure.deciderSpec(env:env,configText:config),
                               brainSpecs:brainReportsSpecs,baseURL:base)
+        if includeLive, !liveBlocked,
+           let host = Disclosure.liveEndpointHost(provider: liveSpec, environment: env),
+           !recipients.contains(host) { recipients.append(host) }
+        return recipients
     }
 
     /// Where the Local (Ollama) model runs, as the brain will read it.
@@ -941,6 +997,7 @@ final class AppState: ObservableObject {
 
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
+        if changed { sharedFramePreview.clear() }
         if changed && realtimeVisual && (captureMode != .app || sharedApp == nil) {
             stopRealtimeVisual(reason: nil)
         }
@@ -1048,6 +1105,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
+        brainPermitsLive = nil
         brainReportsSpecs = []
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
@@ -1275,6 +1333,24 @@ final class AppState: ObservableObject {
             guard let self, let s, self.session === s else { return }
             self.currentRoute = route
         }
+        s.events.previewInvalidated = { [weak self, weak s] in
+            guard let self, let s, self.session === s else { return }
+            self.sharedFramePreview.clear()
+        }
+        s.events.frame = { [weak self, weak s] frame in
+            guard let self, self.sharedFramePreview.visible, let s, self.session === s else { return }
+            guard self.previewAllowed, s.permitsPreview,
+                  SharedFramePreview.matches(mode: self.captureMode, target: self.sharedApp,
+                                             config: s.config, windows: frame.windows) else {
+                self.sharedFramePreview.clear()
+                return
+            }
+            let age = s.clock.now() - min(frame.captured ?? frame.ts, frame.ts)
+            self.sharedFramePreview.receive(frame.jpeg, age: age) { [weak self, weak s] in
+                guard let self, let s else { return false }
+                return self.session === s && self.previewAllowed && s.permitsPreview
+            }
+        }
         s.events.executionStarted = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
             self.hideCommandBox()
@@ -1289,6 +1365,7 @@ final class AppState: ObservableObject {
             }
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
+            self.brainPermitsLive = created.permitsLive
             self.brainReportsDecider = created.decider
             // An older brain reports its planner and checker but not `stt`:
             // its speech-to-text is named as unknown unless the voice stays here.
@@ -1319,7 +1396,7 @@ final class AppState: ObservableObject {
                 self.notify(.reconnected, state: .done)
             }
             // A reconnect keeps Live on, unless the voice now stays on this Mac.
-            if self.live && !self.voiceKeptLocal && !self.voiceStaysLocal {
+            if self.live && !self.liveBlocked {
                 s.startLive(provider: LiveProviders.forApp(self.liveProvider))
             } else if self.live {
                 self.endLive(notify: false)
@@ -1351,7 +1428,15 @@ final class AppState: ObservableObject {
             } else if self.live {
                 self.endLive(notify: false)
                 self.liveDetail = l.error
+                if let error = l.error, !error.isEmpty {
+                    self.notify(CompanionNotice(short: ECUL10n.choose("实时协作未连接", "Live disconnected"), full: error), state: .error)
+                }
             }
+        }
+        s.events.liveTranscript = { [weak self, weak s] part in
+            guard let self, let s, self.session === s, self.live,
+                  part.role == "agent", part.final == true else { return }
+            self.showAnswer(part.text)
         }
         s.events.say = { [weak self] text in
             self?.demoSaid = text
@@ -1359,6 +1444,8 @@ final class AppState: ObservableObject {
         }
         s.onLocalPause = { [weak self, weak s] in
             guard let self, let s, self.session === s else {return}
+            // Do not wait for an acknowledgement from a busy or lost Hub.
+            self.setLive(false)
             self.label = .paused
         }
         s.events.label = { [weak self, weak s] l in
@@ -1369,7 +1456,10 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
-        s.events.task = { [weak self] t in self?.taskUpdated(t) }
+        s.events.task = { [weak self, weak s] t in
+            guard let self, let s, self.session === s else { return }
+            self.taskUpdated(t)
+        }
         s.events.commandDone = { [weak self, weak s] c, out in
             guard let self, let s, self.session === s else { return }
             if c.line.hasPrefix("type ") { self.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
@@ -1591,14 +1681,19 @@ final class AppState: ObservableObject {
         session.overlay?.model.set(state:.idle)
     }
 
-    func stop() {
+    func stop() { stopActivity(paused: false) }
+    func pauseControl() { stopActivity(paused: true) }
+
+    private func stopActivity(paused: Bool) {
+        sharedFramePreview.clear()
         let hadRealtime = realtimeVisual || realtimeVisualTaskID != nil || pendingRealtimeTask != nil || realtimeBridgeBox != nil
         stopRealtimeVisual(reason: hadRealtime ? ECUL10n.text("已停止") : nil)
         pendingText.removeAll()  // a request still waiting for the brain is dropped too
-        session?.userStop()
+        setLive(false)
+        if paused { session?.userPause() } else { session?.userStop() }
         cancelFirstLook("Stopped before it finished.")
         if TaskBook.stopActive(in: &tasks) {
-            HistoryStore.save(tasks, session: brainSession)
+            saveHistory()
         }
         if session == nil { label = .idle }
     }
@@ -1746,14 +1841,19 @@ final class AppState: ObservableObject {
         brainSettingsChanged()
     }
 
-    /// Live on: the mic streams continuously to the live model, which watches
-    /// the screen and acts through the same safety gate and modes.
+    /// Opt-in microphone and screen collaboration. Dictation alone never
+    /// grants permission to stream, even for an already connected session.
     func setLive(_ on: Bool) {
-        if on == live { return }
         if !on { wantsLive = false; endLive(notify: true); return }
-        // Live streams the mic to its model: refused while the voice stays on
-        // this Mac (the brain refuses it too), before asking for any consent.
-        if voiceKeptLocal || voiceStaysLocal {
+        guard !live else { return }
+        if inputPaused {
+            wantsLive = false
+            notify(CompanionNotice(short: ECUL10n.text("已停止"),
+                                   full: ECUL10n.choose("请先点“允许新操作”，再开启实时协作。",
+                                                        "Choose Allow new actions before starting Live.")), state: .error)
+            return
+        }
+        if liveBlocked {
             wantsLive = false
             notify(.liveRefused(model: LocalSpeechModel.named(speechModel), whisperServer: voiceLocal), state: .error)
             return
@@ -1766,6 +1866,7 @@ final class AppState: ObservableObject {
             showDisclosure()
             return
         }
+        wantsLive = false
         if let problem = checkReadiness(for: .spoken) {
             notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
             return
@@ -1946,14 +2047,33 @@ final class AppState: ObservableObject {
 
     // MARK: - Task bookkeeping
 
+    func saveHistory() {
+        _ = historyStore.replace(with: TaskBook.retainingHistory(tasks, session: brainSession))
+    }
+
+    @MainActor
+    func removeHistory(_ request: HistoryRemoval) -> HistoryRemoval.Outcome {
+        guard let change = request.applying(to: tasks) else { return .changed }
+        // Publish only after a successful atomic write. If the disk is full
+        // or unavailable the cards stay exactly where the user left them.
+        guard historyStore.replace(with: change.remaining) else { return .writeFailed }
+        let prefix = TaskBook.run(session: brainSession, task: "")
+        for record in change.removed {
+            if let run = record.run, run.hasPrefix(prefix) { removedHistoryRuns.insert(run) }
+        }
+        tasks = change.remaining
+        return .removed
+    }
+
     func taskUpdated(_ t: TaskUpdated) {
+        guard !removedHistoryRuns.contains(TaskBook.run(session: brainSession, task: t.task_id)) else { return }
         TaskBook.update(t, session: brainSession, mode: automaticInput ? "auto" : effectiveMode.rawValue, in: &tasks)
         // Task ids restart with each brain session; this set is cleared on connect.
         if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         demoProgress(t)
     }
 
@@ -1977,7 +2097,7 @@ final class AppState: ObservableObject {
         step.check = step.check ?? c.fb
         guard step != tasks[i].steps[j] else { return }
         tasks[i].steps[j] = step
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
     }
 }
 
@@ -2004,23 +2124,47 @@ extension Step {
     }
 }
 
-enum HistoryStore {
-    /// Off for `--self-test`: its dry run never reads or joins the user's history.
+struct HistoryStore {
+    /// Never open the user's file in a rehearsal or an isolated --self-test.
     static var enabled = true
-    static var url: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Ex C-use")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("history.json")
+    static let transient = HistoryStore(file: nil)
+    let file: URL?
+
+    static var device: HistoryStore {
+        guard enabled else { return .transient }
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Ex C-use", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        return HistoryStore(file: dir.appendingPathComponent("history.json"))
     }
-    static func load() -> [TaskRecord] {
-        guard enabled, let d = try? Data(contentsOf: url),
-              var loaded = try? JSONDecoder().decode([TaskRecord].self, from: d) else { return [] }
+
+    func load() -> [TaskRecord] {
+        guard let file, let data = try? Data(contentsOf: file),
+              var loaded = try? JSONDecoder().decode([TaskRecord].self, from: data) else { return [] }
+        // Older releases used IDs local to the brain. Make duplicate IDs
+        // unambiguous for SwiftUI navigation and single-record deletion.
+        var seen = Set<String>()
+        for i in loaded.indices {
+            loaded[i].state = TaskRecord.historyState(loaded[i].state)
+            if !seen.insert(loaded[i].id).inserted {
+                loaded[i].id = UUID().uuidString
+                seen.insert(loaded[i].id)
+            }
+        }
         TaskBook.stopActive(in: &loaded)
         return loaded
     }
-    static func save(_ t: [TaskRecord], session: String?) {
-        guard enabled else { return }
-        if let d = try? JSONEncoder().encode(TaskBook.retainingHistory(t, session: session)) { try? d.write(to: url, options: .atomic) }
+
+    func replace(with records: [TaskRecord]) -> Bool {
+        guard let file else { return true }
+        do {
+            let data = try JSONEncoder().encode(records)
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
     }
 }
 

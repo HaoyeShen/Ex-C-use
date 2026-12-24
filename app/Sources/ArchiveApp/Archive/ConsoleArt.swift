@@ -2,7 +2,7 @@ import SwiftUI
 import ArchiveCore
 import ArchiveClient
 
-/// The console surface stays flat. Only the microphone and step progress move.
+/// Shared emblem and wordmark for the settings window and command box.
 struct ConsoleTitle:View {
     var scale: CGFloat = 1
     var body:some View {
@@ -37,7 +37,7 @@ struct Meter:View {
 struct ConsoleSection:View {
     let text:String
     var body:some View {
-        Text(text).font(.system(size:14,weight:.bold)).foregroundStyle(P.ink)
+        Text(text).font(.system(size:14,weight:.bold)).foregroundStyle(SettingsPalette.ink)
             .accessibilityAddTraits(.isHeader)
     }
 }
@@ -49,8 +49,9 @@ struct ConsoleProgress:View {
         let ratio=Double(complete)/Double(max(1,steps.count))
         GeometryReader { g in
             ZStack(alignment:.leading) {
-                Capsule().fill(P.canopySoft)
-                Capsule().fill(paint(0x19B4F7))
+                Capsule().fill(SettingsPalette.selection)
+                Capsule().fill(LinearGradient(colors: [SettingsPalette.accent, SettingsPalette.positive],
+                                              startPoint: .leading, endPoint: .trailing))
                     .frame(width:g.size.width*ratio)
                     .animation(Theme.Motion.snappy,value:ratio)
             }
@@ -93,6 +94,7 @@ final class ConsoleSample: ObservableObject {
     init() {
         let store=PreviewPreferences()
         model=AppState(store:store,rehearsal:true)
+        model.readPermissions = { .init(screenRecording: false, accessibility: false, microphone: .notAsked) }
         model.keyIsSaved={_ in false}
         model.savedKeyAccounts={[]}
         model.brainKeys={_ in [:]}

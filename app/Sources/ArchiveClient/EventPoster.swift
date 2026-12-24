@@ -93,7 +93,8 @@ public final class CGEventPoster: EventPoster {
         try post(e, to: target, dragWindow: nil)
     }
 
-    func post(_ e: OSEvent, to target: PostTarget, dragWindow: ProcessMouse.Hit?) throws {
+    func post(_ e: OSEvent, to target: PostTarget, dragWindow: ProcessMouse.Hit?,
+              videoButton: Bool = false) throws {
         let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
         switch e.kind {
         case .sleep:
@@ -111,7 +112,9 @@ public final class CGEventPoster: EventPoster {
             // and must never inherit a hidden delay from mouse-up.
             if e.kind == .mouseDrag { pressTime[target] = nil }
             if e.kind == .mouseUp, let began = pressTime[target] {
-                let dwell = gameMode ? 0.017 : 0.026
+                // Only a verified app-local push button uses the short
+                // interval. General clicks and game inputs keep their timing.
+                let dwell = videoButton ? 1.0 / 240 : (gameMode ? 0.017 : 0.026)
                 let remaining = dwell - (ProcessInfo.processInfo.systemUptime - began)
                 if remaining > 0 { usleep(useconds_t(min(dwell,remaining)*1_000_000)) }
             }

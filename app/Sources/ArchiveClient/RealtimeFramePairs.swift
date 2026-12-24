@@ -13,15 +13,28 @@ struct RealtimeExecutionBoundary {
     private var valid = true
     init(expected: Int = 0) { self.expected = expected }
 
-    mutating func finished(at stamp: Double) {
+    // A PID mouse-up is queued before AppKit commits the resulting layer
+    // tree. Keep acknowledgements immediate but exclude transient pressed
+    // frames for this click only, including in a multi-action result.
+    private var presentationAfter = -Double.infinity
+
+    mutating func finished(at stamp: Double, buttonPresentation: Bool = false, axPressAt: Double? = nil) {
         valid = valid && stamp.isFinite && stamp >= 0 && stamp >= last
         count += 1
         last = stamp
+        if valid, buttonPresentation {
+            presentationAfter = stamp + 1.0 / 60
+        } else if valid, let press = axPressAt, press.isFinite, press >= 0, press <= stamp {
+            // A fast AX action may return while the app is still repainting.
+            // Charge its *actual* duration against the presentation window.
+            // Slow synchronous AX calls, motion, keys and gestures wait zero.
+            presentationAfter = max(presentationAfter, press + 0.014)
+        }
     }
 
     func boundary(ok: Bool, resultAt now: Double) -> Double {
         guard ok, expected > 0, count == expected, valid, last <= now else { return now }
-        return last
+        return max(last, presentationAfter)
     }
 }
 

@@ -155,6 +155,10 @@ struct AzurePointer: View {
     var dragging = false
     var travel = 0.0
 
+    // Small status emblems use the original artboard. Only the pointer at
+    // an action location (and its preview) opts into the larger drawing.
+    var pointSize: CGFloat = Theme.Buddy.artboard
+
     static let wing = AzureArtwork.wing
     private static let enamel = Gradient(colors: [A.rgb(0xD4FFFF), A.rgb(0x5AE6FE), A.rgb(0x2977F2)])
     private static let edge = A.rgb(0x112E53)
@@ -168,11 +172,15 @@ struct AzurePointer: View {
         let pose = CometPose.sample(time: time, pressAge: pressAge, dragging: dragging,
                                     travel: travel, breath: breath, reduced: reduce)
         Canvas { ctx, _ in
-            ctx.translateBy(x: 4, y: 4)
+            let tip = Theme.Buddy.tip
+            let scale = pointSize / Theme.Buddy.artboard
+            ctx.translateBy(x: 4 + tip.x, y: 4 + tip.y)
+            ctx.scaleBy(x: scale, y: scale)
+            ctx.translateBy(x: -tip.x, y: -tip.y)
             var wing = ctx
-            wing.translateBy(x: 3, y: 3)
+            wing.translateBy(x: tip.x, y: tip.y)
             wing.scaleBy(x: pose.width, y: pose.height)
-            wing.translateBy(x: -3, y: -3)
+            wing.translateBy(x: -tip.x, y: -tip.y)
             var inside = wing
             let outline = wing
             if !solid { wing.addFilter(.shadow(color: .black.opacity(0.24), radius: 1.45, x: 0, y: 0.9)) }
@@ -185,8 +193,8 @@ struct AzurePointer: View {
             ctx.translateBy(x: pose.dropX, y: pose.dropY)
             paintStatus(&ctx, pose: pose, high: high, reduce: reduce, solid: solid)
         }
-        .frame(width: 36, height: 36)
-        .frame(width: 28, height: 28)
+        .frame(width: pointSize + 8, height: pointSize + 8)
+        .frame(width: pointSize, height: pointSize)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }

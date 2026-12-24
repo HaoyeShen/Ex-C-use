@@ -24,6 +24,31 @@ func onboardingState() -> AppState {
 }
 
 @Suite(.serialized) struct ArchiveHubTests {
+    @MainActor @Test func defaultKeysRequireAnExplicitActionAndPreserveOtherSettings() {
+        let state = onboardingState()
+        var original = state.companion
+        original.memoryEnabled = false
+        original.microphoneUID = "synthetic-mic"
+        original.open = nil
+        original.stop = Shortcut(keyCode: 40, modifiers: [.cmd, .option])
+        original.talk = Shortcut(keyCode: 7, modifiers: [.cmd, .option])
+        state.companion = original
+        var registrations = 0
+        state.shortcutsChanged = { registrations += 1 }
+        let regular = AppState.DefaultShortcuts(symbolicHotKeys: nil, keyboardSources: 1)
+        let conflict = AppState.DefaultShortcuts(symbolicHotKeys: nil, keyboardSources: 2)
+        #expect(regular.talk == AppState.DefaultShortcuts.preferredTalk)
+        #expect(conflict.talk == SystemShortcuts.fallbackTalk)
+        #expect(state.companion == original && registrations == 0)
+        state.restoreShortcuts(conflict)
+        #expect(state.companion.open == conflict.open && state.companion.talk == conflict.talk)
+        #expect(state.companion.stop == nil && !state.companion.memoryEnabled)
+        #expect(state.companion.microphoneUID == "synthetic-mic" && registrations == 1)
+        #expect(CompanionSettings.load(from: state.defaults) == state.companion)
+        state.restoreShortcuts(conflict)
+        #expect(registrations == 1)
+    }
+
     @MainActor @Test func forwardBackAndDirectOpenHaveDistinctMotion() {
         let nav = ArchiveNavigation("settings")
         func motion(_ reduce: Bool = false) -> SettingsPageMotion {
@@ -103,7 +128,7 @@ func onboardingState() -> AppState {
     }
 
     @MainActor @Test(arguments: [false, true])
-    func narrowHubOpensEachRowAndReturnsInOneWindow(darkHome: Bool) async throws {
+    func dashboardOpensEachCardAndReturnsInOneWindow(darkHome: Bool) async throws {
         _ = NSApplication.shared
         let swap = SwapModel()
         let state = swap.sample.model
@@ -125,7 +150,7 @@ func onboardingState() -> AppState {
         let view = try #require(window.contentView as? NSHostingView<ArchiveHub>)
         let nav = view.rootView.navigation
         let size = ArchiveHub.size
-        #expect(size == CGSize(width: 360, height: 476))
+        #expect(size == CGSize(width: 640, height: 398))
 
         func settle(_ name: String? = nil) async throws {
             for _ in 0..<10 {
@@ -163,16 +188,16 @@ func onboardingState() -> AppState {
         func backdropSamples() throws -> [CGFloat] {
             let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
             view.cacheDisplay(in: view.bounds, to: rep)
-            let gutter = [(6, 58), (354, 86), (6, 174), (354, 263), (6, 424), (354, 452)]
+            let gutter = [(3, 58), (637, 86), (3, 174), (637, 263), (3, 310), (637, 365)]
             return try gutter.flatMap { x, y -> [CGFloat] in
-                let c = try #require(rep.colorAt(x: x * rep.pixelsWide / 360, y: y * rep.pixelsHigh / 476)?
+                let c = try #require(rep.colorAt(x: x * rep.pixelsWide / Int(size.width), y: y * rep.pixelsHigh / Int(size.height))?
                     .usingColorSpace(.sRGB))
                 #expect(c.alphaComponent > 0.99)
                 return [c.redComponent, c.greenComponent, c.blueComponent]
             }
         }
 
-        // Switch the same native window in place. The title and five button
+        // Switch the same native window in place. The title and six card
         // faces should track the appearance without rebuilding navigation.
         for dark in [!darkHome, darkHome] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -190,34 +215,28 @@ func onboardingState() -> AppState {
                 let value = try luminance(x, y)
                 return dark ? value > 0.67 : value < 0.53
             }
-            let logo = try (16...201).filter { x in
-                try (36...84).contains { y in try isInk(x, y) }
+            let logo = try (244...395).filter { x in
+                try (12...40).contains { y in try isInk(x, y) }
             }
-            let logoWidth = try #require(logo.last) - #require(logo.first)
-            #expect(logoWidth >= 148)
-            for index in 0..<5 {
-                let center = 130 + 74 * index
-                let label = try (90...270).filter { x in
-                    try (-10...10).contains { y in try isInk(x, center + y) }
+            let left = try #require(logo.first)
+            let right = try #require(logo.last)
+            #expect(right - left >= 91)
+            #expect(abs(CGFloat(left + right) / 2 - size.width / 2) <= 3)
+            // All six cards have visible headings, aligned to their own leading edge.
+            for (x, y) in [(30, 80), (288, 75), (288, 189), (479, 189), (30, 320), (388, 320)] {
+                let label = try (x-4...x+73).filter { px in
+                    try (-9...9).contains { dy in try isInk(px, y + dy) }
                 }
-                let left = try #require(label.first)
-                let right = try #require(label.last)
-                // Four Chinese characters at 18 pt with 0.6 pt tracking.
-                #expect((66...76).contains(right - left + 1))
-                #expect(abs(CGFloat(left + right) / 2 - size.width / 2) <= 2)
-                // The glass is brighter than the gradient on both sides.
-                for (inside, outside) in [(36, 28), (324, 332)] {
-                    let face = try luminance(inside, center)
-                    let gap = try luminance(outside, center)
-                    #expect(face > gap)
-                }
-                // Allow the smooth color gradient, never icons or arrows.
-                for region in [44...85, 275...316] {
-                    let hasGlyph = try region.contains { x in
-                        try (-17...17).contains { dy in try isInk(x, center + dy) }
-                    }
-                    #expect(!hasGlyph)
-                }
+                let start = try #require(label.first)
+                let end = try #require(label.last)
+                #expect(abs(start - x) <= 3)
+                #expect((62...70).contains(end - start + 1))
+            }
+            for (inside, outside, center) in [(21, 8, 125), (278, 267, 101), (278, 267, 224),
+                                             (469, 458, 224), (21, 8, 335), (378, 367, 335)] {
+                let face = try luminance(inside, center)
+                let gap = try luminance(outside, center)
+                #expect(face > gap)
             }
         }
 
@@ -229,22 +248,20 @@ func onboardingState() -> AppState {
             #expect(difference < 0.025)
         }
 
-        // Five 296 × 64 point buttons, 32 point side margins and 10 point
-        // gaps. Translucent borders and shadows must not expand the hit area.
-        for i in 0..<4 {
-            let y = 167 + 74 * CGFloat(i)
-            for x: CGFloat in [48, 180, 312] {
-                try click(x, y)
-                try #require(nav.screen == .list)
-            }
+        // The outer gutters and internal seams must never route clicks, even
+        // though specular highlights and hover shadows can reach into them.
+        for (x, y) in [(8,122), (634,184), (267,124), (267,235), (458,205),
+                       (336,161), (537,161), (160,275), (431,275), (367,340)] {
+            try click(CGFloat(x), CGFloat(y))
+            try #require(nav.screen == .list)
         }
-        for (index, item) in ArchivePage.allCases.enumerated() {
-            let center = 130 + 74 * CGFloat(index)
-            for x: CGFloat in [30, 330] {
-                try click(x, center)
-                try #require(nav.screen == .list)
-            }
-            try click([34, 100, 180, 258, 326][index], center)
+        let routes: [(ArchivePage, CGFloat, CGFloat)] = [
+            (.connections, 610, 133), (.controls, 566, 335), (.model, 535, 220),
+            (.access, 301, 247), (.history, 274, 313), (.access, 89, 139)
+        ]
+        for (index, route) in routes.enumerated() {
+            let (item, x, y) = route
+            try click(x, y)
             try await settle(String(index))
             try #require(nav.section == item)
             try checkBackdrop()
@@ -255,10 +272,31 @@ func onboardingState() -> AppState {
                 if item == .access {
                     #expect(document.frame.height <= scroll.contentSize.height + 1)
                 } else {
-                    document.scrollToVisible(CGRect(x:0, y:document.frame.maxY - 1, width:1, height:1))
+                    let initial = state.showBuddy
+                    try click(417, 140) // anywhere inside the pointer card
+                    try await settle()
+                    #expect(state.showBuddy != initial)
+                    try click(335, 193) // same tile, including its indicator
+                    try await settle()
+                    #expect(state.showBuddy == initial)
+                    let safety = state.confirmRisky
+                    try click(563, 282) // the card itself cannot disable safety
+                    try await settle()
+                    #expect(state.confirmRisky == safety)
+                    #expect(!descendants(view).contains { $0 is NSStepper })
+                    #expect(document.frame.height <= scroll.contentSize.height + 1)
+                    try click(378, 52)
+                    try await settle("advanced")
+                    #expect(descendants(view).contains { $0 is NSStepper })
+                    let shortcutView = try #require(descendants(view).compactMap { $0 as? NSScrollView }.first)
+                    let shortcutDoc = try #require(shortcutView.documentView)
+                    shortcutDoc.scrollToVisible(CGRect(x: 0, y: shortcutDoc.frame.maxY - 1, width: 1, height: 1))
                     try await settle("shortcuts")
+                    #expect(shortcutView.documentVisibleRect.maxY >= shortcutDoc.frame.maxY - 1)
+                    try click(255, 52)
+                    try await settle()
+                    #expect(!descendants(view).contains { $0 is NSStepper })
                     try checkBackdrop()
-                    #expect(scroll.documentVisibleRect.maxY >= document.frame.maxY - 1)
                 }
             }
             if item == .history {
@@ -307,7 +345,7 @@ func onboardingState() -> AppState {
         try await settle()
         #expect(nav.screen == .list)
         #expect(!descendants(view).contains { ($0 as? NSTextField)?.isEditable == true })
-        try click(180, 130)
+        try click(350, 130)
         try await settle()
         #expect(nav.section == .connections)
         AppWindows.navigate(to: "history", in: window)
@@ -322,7 +360,7 @@ func onboardingState() -> AppState {
         try checkBackdrop()
     }
 
-    @MainActor @Test func narrowHubKeepsBothModelKeyFieldsAndTheSaveButtonsInView() async throws {
+    @MainActor @Test func dashboardKeepsBothModelKeyFieldsAndTheSaveButtonsInView() async throws {
         _ = NSApplication.shared
         let state = ConsoleSample().model
         state.provider = "OpenAI"
@@ -448,6 +486,51 @@ func onboardingState() -> AppState {
         #expect(ArchiveProfile.title == "Wingpin")
     }
 
+    @MainActor @Test func dashboardStopDoesNotNavigateOrRearmOnDoubleClick() async throws {
+        _ = NSApplication.shared
+        let sample = ConsoleSample()
+        sample.stop()
+        let m = sample.model
+        m.captureMode = .app
+        m.privateApp = "Fixture"
+        var config = SessionConfig()
+        config.mode = .dryRun
+        config.captureEnabled = false
+        config.inputTap = false
+        let session = ClientSession(config: config)
+        m.session = session
+        defer { m.session = nil; session.close() }
+        let window = AppWindows.make("settings", state: m, links: HarnessInventory(snapshot: []))
+        window.isReleasedWhenClosed = false
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.close() }
+        let view = try #require(window.contentView as? NSHostingView<ArchiveHub>)
+        func tap(_ count: Int) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: CGPoint(x: 126, y: 162),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: count, pressure: 1))
+                window.sendEvent(event)
+            }
+        }
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(175))
+        #expect(DashboardAction.current(m) == .pause)
+        try tap(1)
+        try await Task.sleep(for: .milliseconds(45))
+        #expect(m.inputPaused && DashboardAction.current(m) == .resume)
+        try tap(2)
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.12))
+        #expect(m.inputPaused && view.rootView.isDashboard)
+        try tap(1)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(!m.inputPaused && view.rootView.isDashboard)
+        #expect(!session.busy && !session.inputUnfinished)
+        m.label = .paused
+        #expect(DashboardAction.current(m) == .settings)
+    }
+
     @MainActor @Test func allowNewControlRequiresConnectedSession() {
         let sample = ConsoleSample()
         let m = sample.model
@@ -491,6 +574,6 @@ func onboardingState() -> AppState {
         defer { window.close() }
         let view = try #require(window.contentView)
         view.layoutSubtreeIfNeeded()
-        #expect(view.frame.size == ArchiveHub.size)
+        #expect(view.frame.size == ArchiveHub.setupSize)
     }
 }

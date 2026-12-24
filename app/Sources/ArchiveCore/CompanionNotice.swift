@@ -127,31 +127,31 @@ public struct CompanionNotice: Equatable, Sendable {
 
     // MARK: - Live
 
-    /// Live was refused because the voice stays on this Mac. Names what keeps
-    /// Live off: the speech `model` picked, the "Voice stays on this Mac"
-    /// switch (`whisperServer`), or, with neither set in the app, the
-    /// connected brain's own choice. Both settings are named when both are
-    /// on: changing only one would leave Live refused. What to do comes
-    /// first, because the bubble cuts long text. For a setting it never says
-    /// the voice stays here: a brain someone else started can ignore it.
+    /// Keep this in sync with ArchiveHub.models. The bundled Hub only accepts
+    /// local dictation engines, so a cloud --stt would never work.
     public static func liveRefused(model: LocalSpeechModel?, whisperServer: Bool) -> CompanionNotice {
-        let why = " Live streams your voice to its model."
+        let zh = "实时协作会向所选实时模型共享麦克风和画面。"
+        let en = " Live shares your mic and screen with its model."
+        let route = "任务模型 → 高级设置"
+        let path = "Task Model → Advanced"
         if let model {
+            let action = whisperServer ? "停用离线模型，并关闭“本地语音识别”" : "停用离线模型"
+            let step = whisperServer ? "disable the offline model and turn off Local speech recognition" : "disable the offline model"
             return CompanionNotice(
-                short: "\(model.name) is picked: Live is off",
-                full: (whisperServer
-                    ? "To use Live, in Settings > Voice choose Cloud for Speech recognition and turn off Voice stays on this Mac."
-                    : "To use Live, choose Cloud instead of \(model.name) in Settings > Voice > Speech recognition.") + why)
+                short: ECUL10n.choose("\(model.name) 已启用，实时协作已关闭", "\(model.name) is picked: Live is off"),
+                full: ECUL10n.choose("请在“\(route)”中\(action)。\(zh)",
+                                     "To use Live, \(step) under \(path).\(en)"))
         }
         if whisperServer {
             return CompanionNotice(
-                short: "Voice stays on this Mac: Live is off",
-                full: "To use Live, turn off Voice stays on this Mac in Settings > Voice." + why)
+                short: ECUL10n.choose("已开启本地语音识别，实时协作已关闭", "Local speech recognition: Live is off"),
+                full: ECUL10n.choose("请在“\(route)”中关闭“本地语音识别”。\(zh)",
+                                     "To use Live, turn off Local speech recognition under \(path).\(en)"))
         }
         return CompanionNotice(
-            short: "The brain keeps voice local: Live is off",
-            full: "To use Live, start the brain with a cloud --stt, or set stt in ~/.config/ex-c-use/config.toml. "
-                + "If you just changed Settings > Voice, try again in a moment.")
+            short: ECUL10n.choose("当前服务未允许实时协作", "This server has Live disabled"),
+            full: ECUL10n.choose("请在“任务模型”中重新连接。若仍无法开启，请检查服务的本地语音限制，或改用新版内置服务。",
+                                 "To use Live, reconnect under Task Model. If it is still unavailable, check the server’s local speech policy or use the updated built-in server."))
     }
 }
 

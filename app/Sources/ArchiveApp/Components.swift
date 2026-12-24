@@ -9,7 +9,7 @@ typealias T = Theme.Typography
 struct DropMark: View {
     var size: CGFloat = 16
     var body: some View {
-        BuddyView(state:.idle).scaleEffect(size/28)
+        BuddyView(state:.idle).scaleEffect(size / Theme.Buddy.size)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -31,6 +31,7 @@ struct Keycap: View {
 
 /// One sliding background. The labels remain in place on every switch.
 struct ModeSegments: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var mode: ControlChoice
     var driveAllowed: Bool
     var body: some View {
@@ -51,10 +52,17 @@ struct ModeSegments: View {
         GeometryReader { geo in
             let unit = geo.size.width / weights.reduce(0, +)
             ZStack(alignment: .leading) {
-                Slant(cut:6).fill(paint(0x83DDFF))
-                    .frame(width:weights[idx] * unit, height:geo.size.height)
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(LinearGradient(colors: [paint(0x1174D6), paint(0x0957B2)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(.white.opacity(0.32), lineWidth: 0.9)
+                    }
+                    .shadow(color: paint(0x082E75).opacity(0.18), radius: 2, y: 1)
+                    .frame(width: weights[idx] * unit, height: geo.size.height)
                     .offset(x:weights.prefix(idx).reduce(0,+) * unit)
-                    .animation(Theme.Motion.snappy,value:idx)
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.23), value: idx)
                     .allowsHitTesting(false)
                 HStack(spacing:0) {
                     ForEach(modes.indices, id:\.self) { i in
@@ -73,11 +81,11 @@ struct ModeSegments: View {
                                     .font(.system(size:english ? 11 : 13,weight:active ? .bold:.medium))
                                     .lineLimit(1).minimumScaleFactor(0.9)
                             }
-                            .foregroundStyle(active ? ink:(disabled ? P.ink3:P.ink))
+                            .foregroundStyle(active ? .white : disabled ? SettingsPalette.hint : SettingsPalette.ink)
                             .frame(width: weights[i] * unit, height: geo.size.height)
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(PressStyle()).disabled(disabled)
+                        .buttonStyle(PressStyle(radius: 11)).disabled(disabled)
                         .help(disabled ? ECUL10n.text("在设置中允许前台控制后可用"):m.note)
                         .accessibilityLabel(m.title)
                         .accessibilityAddTraits(active ? .isSelected:[])
@@ -87,7 +95,7 @@ struct ModeSegments: View {
         }
         .frame(height: english ? 44 : 32)
         .padding(3)
-        .background(P.canopySoft,in:RoundedRectangle(cornerRadius:9))
+        .background { SettingsGlass(radius: 14) }
     }
 }
 
@@ -134,35 +142,23 @@ struct StepGlyph: View {
         ZStack {
             switch status {
             case .done:
-                Circle().fill(P.canopySoft)
-                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(P.canopy)
+                Circle().fill(SettingsPalette.selection)
+                Image(systemName: "checkmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(SettingsPalette.accent)
             case .active:
-                Circle().fill(P.canopySoft)
-                Circle().fill(P.canopy).frame(width: 6, height: 6)
-                    .opacity(Theme.Motion.reduce ? 1 : 0.5 + 0.5 * cos(time * 4))
+                Circle().fill(SettingsPalette.selection)
+                Circle().fill(SettingsPalette.accent).frame(width: 6, height: 6)
+                    .opacity(Theme.Motion.reduce ? 1 : 0.78 + 0.22 * cos(time * 4))
             case .waiting:
-                Circle().stroke(P.hold, lineWidth: 2).padding(2)
+                Circle().stroke(SettingsPalette.caution, lineWidth: 2).padding(2)
             case .todo:
-                Circle().stroke(P.ink3, lineWidth: 1).padding(1.5)
+                Circle().stroke(SettingsPalette.hint, lineWidth: 1).padding(1.5)
             case .failed:
-                Circle().fill(P.cutaway.opacity(0.14))
-                Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(P.cutaway)
+                Circle().fill(SettingsPalette.danger.opacity(0.14))
+                Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(SettingsPalette.danger)
             }
         }
         .frame(width: 16, height: 16)
         .accessibilityHidden(true)
-    }
-}
-
-struct SectionHeader: View {
-    let text: String
-    var trailing: AnyView? = nil
-    var body: some View {
-        HStack {
-            Text(text).font(T.caption).foregroundStyle(P.ink3)
-            Spacer()
-            trailing
-        }
     }
 }
 
@@ -179,23 +175,9 @@ struct PrimaryButton: ButtonStyle {
     }
 }
 
-struct SecondaryButton: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(P.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.button).fill(P.surface))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.button).stroke(P.hairlineStrong, lineWidth: 0.5))
-            .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: Theme.Radius.button))
-    }
-}
-
 struct LinkButton: ButtonStyle {
-    var color: Color = P.ink2
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(T.callout).foregroundStyle(color)
+        configuration.label.font(T.callout).foregroundStyle(SettingsPalette.accent)
             .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: 6))
     }
 }

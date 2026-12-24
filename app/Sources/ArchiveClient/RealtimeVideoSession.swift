@@ -479,10 +479,10 @@ final class RealtimeVideoSession: @unchecked Sendable {
 
     /// Only one control action may be in flight. Count completions from this
     /// session's authenticated video commands, including the last step of a drag.
-    func noteExecutedCommand(epoch: String) {
+    func noteExecutedCommand(epoch: String, buttonPresentation: Bool = false, axPressAt: Double? = nil) {
         state.withLock {
             guard self.epoch == epoch, !closed, pendingAction != nil else { return }
-            completion.finished(at: clock.now())
+            completion.finished(at: clock.now(), buttonPresentation: buttonPresentation, axPressAt: axPressAt)
         }
     }
 

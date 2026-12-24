@@ -5,6 +5,9 @@ var indicator: NSView?
 var flipped=false
 func log(_ s:String) {
     if s.hasPrefix("ACK ") {
+        if CommandLine.arguments.contains("--check-background"), NSApp.isActive {
+            FileHandle.standardError.write(Data("UNEXPECTED_FOCUS\n".utf8))
+        }
         FileHandle.standardError.write(Data((s+" time=\(Date().timeIntervalSince1970)\n").utf8))
         flipped.toggle()
         indicator?.layer?.backgroundColor=(flipped ? NSColor.systemGreen:NSColor.systemIndigo).cgColor
@@ -126,6 +129,9 @@ final class Controller:NSObject,NSApplicationDelegate {
     var stage = 0
     var banner: MultistepBanner?
     var stepButtons: [MultistepButton] = []
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if CommandLine.arguments.contains("--check-background") { log("UNEXPECTED_FOCUS") }
+    }
     @objc func press(_ sender:NSButton) {log("ACK standard native")}
     func applicationDidFinishLaunching(_ n:Notification) {
         let frame = NSScreen.main!.visibleFrame

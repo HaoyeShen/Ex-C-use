@@ -36,7 +36,7 @@ public enum CommandBox {
     public static func openShortcutProblem(open: Shortcut?, talk: Shortcut, stop: Shortcut?,
                                            systemHeld: Bool, registered: Bool = true) -> String? {
         guard let open else { return nil }
-        let fix = ECUL10n.text("请在「操作体验 → 快捷键 → 打开控制台」中更换组合键。")
+        let fix = ECUL10n.text("请在「操作体验 → 高级设置 → 快捷键 → 打开控制台」中更换组合键。")
         if open == talk { return ECUL10n.choose("\(open.display) 已用于按住说话。\(fix)", "\(open.display) is used for push to talk. \(fix)") }
         if open == stop { return ECUL10n.choose("\(open.display) 已用于快速停止。\(fix)", "\(open.display) is used for emergency stop. \(fix)") }
         if systemHeld { return ECUL10n.choose("\(open.display) 会切换本机输入法。\(fix)", "\(open.display) changes the keyboard input source. \(fix)") }

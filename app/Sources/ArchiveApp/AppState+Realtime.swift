@@ -127,7 +127,7 @@ extension AppState {
                 tasks[i].state = "stopped"
                 tasks[i].ended = Date()
             }
-            HistoryStore.save(tasks, session: brainSession)
+            saveHistory()
         }
         session?.stopRealtimeVideo()
     }
@@ -199,7 +199,7 @@ extension AppState {
         tasks.insert(TaskRecord(id: recordID, run: "realtime/\(recordID)",
                                 title: ECUL10n.choose("实时视觉 · \(text)", "Live vision · \(text)"), state: "active",
                                 started: Date(), ended: nil, mode: "background"), at: 0)
-        HistoryStore.save(tasks, session: brainSession)
+        saveHistory()
         realtimeNotice = .message("正在通过实时画面分析与执行…")
 
         let spec = providerSpec
@@ -237,7 +237,7 @@ extension AppState {
                         s.tasks[idx].ended = Date()
                         s.tasks[idx].notes = report.notes
                     }
-                    HistoryStore.save(s.tasks, session: s.brainSession)
+                    s.saveHistory()
                     guard isCurrent else { return }
                     if report.taskSucceeded {
                         s.answerIsProblem = false

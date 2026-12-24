@@ -106,6 +106,7 @@ def hub_session(binary, spec="", *, base_url="", models=None, language="ZH-CN", 
                     assert bool(created.get("owner_proof")) is owner, created
                     assert created["brain"].startswith("ex_c_use_cpp/") and created["voice_local"]
                     assert created.get("stt", "") == spec
+                    assert created["live_allowed"] is (not spec)
                     send(ws, "media.frame.meta", seq=7, width=800, height=600)
                     ws.send(struct.pack(">BdI", 1, time.monotonic(), 7) + b"SYNTHETIC_IMAGE")
                     yield ws, sock
@@ -127,6 +128,213 @@ def verify_task(ws, title):
     assert done["state"] == "done" and done["task_id"] == active["task_id"], done
     label = receive(ws, "computer.label.updated")
     assert label == {"label": "Listening", "control_active": False}
+
+
+def live_loopback_cases(binary):
+    """Only a loopback WebSocket, synthetic PCM and opaque image fixtures."""
+    from queue import Queue
+    from websockets.sync.server import serve
+    from websockets.exceptions import ConnectionClosed
+    import base64
+
+    peers = Queue()
+    release = threading.Event()
+    model = "openai-realtime:gpt-realtime-2.1"
+
+    def accept(peer):
+        peers.put(peer)
+        release.wait(timeout=45)
+
+    def remote(peer, kind, **data):
+        peer.send(json.dumps({"type": kind, **data}))
+
+    def quiet(peer):
+        try:
+            peer.recv(timeout=.15)
+        except TimeoutError:
+            return
+        raise AssertionError("未获允许时出现了实时数据")
+
+    def handshake(ws, speak=False):
+        live_id = secrets.token_hex(16)
+        send(ws, "live.start", provider=model, speak=speak, live_id=live_id)
+        peer = peers.get(timeout=4)
+        peer.live_id = live_id
+        assert peer.request.path == "/v1/realtime?model=gpt-realtime-2.1"
+        assert peer.request.headers["Authorization"] == "Bearer test-only"
+        assert "OpenAI-Beta" not in peer.request.headers
+        request = json.loads(peer.recv(timeout=3))
+        assert request["type"] == "session.update"
+        params = request["session"]
+        assert params["type"] == "realtime" and "modalities" not in params
+        assert params["output_modalities"] == (["audio"] if speak else ["text"])
+        fmt = {"type": "audio/pcm", "rate": 24000}
+        assert params["audio"]["input"]["format"] == fmt
+        assert params["audio"]["input"]["turn_detection"]["type"] == "server_vad"
+        if speak:
+            assert params["audio"]["output"]["format"] == fmt
+        remote(peer, "session.created")
+        return peer
+
+    def ready(ws, peer):
+        remote(peer, "session.updated", session={"type": "realtime"})
+        state = receive(ws, "live.state", 3)
+        assert state["on"] and state["provider"] == model and state["fps"] == .5
+        assert state["audio_kind"] == 4 and state["audio_rate"] == 24000
+        assert state["live_id"] == peer.live_id
+
+    def media(ws, kind, seq, data):
+        ws.send(struct.pack(">BdI", kind, time.monotonic(), seq) + data)
+
+    def interrupted(ws, peer):
+        send(ws, "computer.input.nack", scope="escape", cmd_ids=[], released=[])
+        state = receive(ws, "live.state", 2)
+        assert not state["on"] and state["live_id"] == peer.live_id
+        receive(ws, "computer.label.updated", 2)
+        try:
+            peer.recv(timeout=2)
+        except ConnectionClosed:
+            return
+        raise AssertionError("急停后未关闭实时连接")
+
+    # Force backpressure at the receiver. The sender must not turn a short
+    # stall into a fatal error just because the microphone produces 25 Hz.
+    with serve(accept, "127.0.0.1", 0, close_timeout=1, max_queue=1,
+               max_size=12 << 20, compression=None, ping_interval=None) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{server.socket.getsockname()[1]}/v1"
+        try:
+            with hub_session(binary, planner_url=base, owner=True) as (ws, _):
+                pcm = TONE[:1920]
+                b64 = base64.b64encode(pcm).decode()
+                peer = handshake(ws, speak=True)
+                media(ws, 4, 1, pcm)
+                media(ws, 1, 8, b"BEFORE_READY")
+                assert ws.ping().wait(2)
+                quiet(ws)
+                quiet(peer)
+                ready(ws, peer)
+                media(ws, 4, 2, pcm)
+                assert json.loads(peer.recv(timeout=3)) == {"type": "input_audio_buffer.append", "audio": b64}
+                media(ws, 1, 9, b"SYNTHETIC_IMAGE")
+                picture = json.loads(peer.recv(timeout=3))
+                assert picture["type"] == "conversation.item.create"
+                image = picture["item"]["content"][0]
+                assert image["type"] == "input_image"
+                assert image["image_url"] == "data:image/jpeg;base64," + base64.b64encode(b"SYNTHETIC_IMAGE").decode()
+                media(ws, 1, 10, b"FRAME_RATE_LIMIT")
+                media(ws, 2, 11, pcm)  # press-to-talk never enters the cloud stream
+                quiet(peer)
+                remote(peer, "response.output_audio_transcript.delta", delta="合成")
+                remote(peer, "response.output_audio_transcript.done", transcript="合成回复")
+                assert receive(ws, "live.transcript") == {"role": "agent", "text": "合成", "final": False}
+                assert receive(ws, "live.transcript") == {"role": "agent", "text": "合成回复", "final": True}
+                remote(peer, "response.output_audio.delta", delta=b64)
+                voice = ws.recv(timeout=2)
+                assert isinstance(voice, bytes) and struct.unpack(">BdI", voice[:13])[0] == 3
+                assert voice[13:] == pcm
+                remote(peer, "input_audio_buffer.speech_started")
+                assert receive(ws, "live.activity")["interrupted"]
+                send(ws, "client.state", held=[], frames_held="synthetic-privacy-hold", frames_held_since=1.0)
+                media(ws, 4, 12, pcm)
+                assert ws.ping().wait(2)
+                quiet(peer)
+                send(ws, "client.state", held=[], pointer=dict(x=1, y=1), drive_consent=False)
+                media(ws, 4, 13, pcm)
+                quiet(peer)
+                media(ws, 1, 14, b"RECOVERY")
+                send(ws, "media.frame.meta", seq=14, width=800, height=600)
+                media(ws, 4, 15, pcm)
+                assert json.loads(peer.recv(timeout=2))["audio"] == b64
+                interrupted(ws, peer)
+
+                peer = handshake(ws)
+                ready(ws, peer)
+                remote(peer, "response.output_audio.delta", delta=b64)
+                remote(peer, "response.output_text.delta", delta="纯")
+                remote(peer, "response.output_text.done", text="纯文字")
+                assert receive(ws, "live.transcript")["text"] == "纯"
+                assert receive(ws, "live.transcript")["text"] == "纯文字"
+                remote(peer, "error", error={"code": "invalid_api_key", "message": "DO_NOT_ECHO_SYNTHETIC_DATA"})
+                err = receive(ws, "live.state")
+                assert not err["on"] and "认证" in err["error"] and "DO_NOT_ECHO" not in str(err)
+                peer = handshake(ws)
+                send(ws, "live.stop")  # cancel before session.updated
+                state = receive(ws, "live.state", 2)
+                assert not state["on"] and state["live_id"] == peer.live_id
+                with contextlib.suppress(ConnectionClosed):
+                    remote(peer, "session.updated")
+                peer = handshake(ws)
+                ready(ws, peer)
+                quiet(ws)
+                peer.close()
+                assert not receive(ws, "live.state", 3)["on"]
+                peer = handshake(ws)
+                interrupted(ws, peer)
+                peer = handshake(ws)
+                remote(peer, "error", error={"code": "model_not_found", "message": "SYNTHETIC_ONLY"})
+                error = receive(ws, "live.state", 2)
+                assert not error["on"] and "模型" in error["error"] and "SYNTHETIC" not in str(error)
+                for code, phrase in (("rate_limit_exceeded", "受限"), ("insufficient_quota", "额度"),
+                                     ("server_overloaded", "繁忙"), ("unsupported_parameter", "参数"),
+                                     ("server_error", "内部错误")):
+                    peer = handshake(ws)
+                    remote(peer, "error", error={"code": code, "message": "SYNTHETIC_ONLY"})
+                    error = receive(ws, "live.state", 2)
+                    assert not error["on"] and error["live_id"] == peer.live_id
+                    assert phrase in error["error"] and "SYNTHETIC" not in str(error)
+                peer = handshake(ws)
+                # Start/stop/start without waiting for either acknowledgement.
+                send(ws, "live.stop")
+                fresh = handshake(ws)
+                state = receive(ws, "live.state", 2)
+                assert not state["on"] and state["live_id"] == peer.live_id
+                ready(ws, fresh)
+                interrupted(ws, fresh)
+
+                peer = handshake(ws)
+                ready(ws, peer)
+                media(ws, 4, 20, pcm)
+                media(ws, 4, 21, pcm)
+                time.sleep(.16)
+                # Opaque bytes, not a desktop image. Stop reading until more
+                # than the old 64 messages have been sent by the microphone.
+                media(ws, 1, 22, os.urandom(1_800_000))
+                for n in range(74):
+                    media(ws, 4, 23 + n, struct.pack("<h", n) * 960)
+                    time.sleep(.04)
+                assert ws.ping().wait(2)
+                quiet(ws)
+                # TCP buffer sizes differ by host. Deterministic expiry and
+                # the byte cap are also checked in test_live_backpressure.
+                pictures = 0
+                for _ in range(82):
+                    try:
+                        msg = json.loads(peer.recv(timeout=.45))
+                    except TimeoutError:
+                        break
+                    if msg["type"] == "conversation.item.create":
+                        pictures += 1
+                    else:
+                        assert msg["type"] == "input_audio_buffer.append"
+                        assert 0 < len(base64.b64decode(msg["audio"])) <= 19_200
+                assert pictures == 1
+                fresh_audio = struct.pack("<h", 950) * 960
+                media(ws, 4, 100, fresh_audio)
+                assert base64.b64decode(json.loads(peer.recv(timeout=3))["audio"]) == fresh_audio
+                remote(peer, "response.output_text.done", text="合成回复已恢复")
+                assert receive(ws, "live.transcript", 2)["text"] == "合成回复已恢复"
+                interrupted(ws, peer)
+            with hub_session(binary, "whisper-local:test-model", planner_url=base) as (ws, _):
+                send(ws, "live.start", provider=model)
+                assert not receive(ws, "live.state")["on"]
+                assert peers.empty()
+        finally:
+            release.set()
+            server.shutdown()
+            thread.join(3)
+
 
 
 def loopback_cases(binary):
@@ -760,7 +968,7 @@ def mcp_presence(binary):
             marker = root / f".ex-c-use/clients/codex.{proc.pid}.ready"
             try:
                 assert not marker.exists()
-                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.22-cpp20"}
+                assert call(1, "initialize")["serverInfo"] == {"name": "ex_c_use", "version": "1.3.23-cpp20"}
                 tools = call(2, "tools/list")["tools"]
                 assert len({tool["name"] for tool in tools if tool["name"].startswith("ex_c_use_")}) == 14
                 by_name = {tool["name"]: tool["inputSchema"] for tool in tools}
@@ -793,6 +1001,8 @@ def main():
     privacy_cases(binary)
     print("通过：网页隐私保护、完整状态与新画面恢复、等待时停止、任务超时、旧规划作废。", flush=True)
     print("通过：MCP 版本、14 项工具、客户端连接状态和停止无输出的规划器。", flush=True)
+    live_loopback_cases(binary)
+    print("通过：实时握手、隐私持帧、预授权禁发、音频回放、急停、断开和错误脱敏。", flush=True)
     loopback_cases(binary)
     control_cases(binary)
     print("通过：本机服务、音频隔离、静音和时长、重定向、取消与控制连接结束。", flush=True)

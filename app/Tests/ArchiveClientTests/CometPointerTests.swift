@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import Testing
 @testable import ArchiveClient
@@ -38,6 +39,39 @@ import Testing
         }
     }
 
+    @MainActor @Test func largerArtworkKeepsItsTipOnTheExactGlobalPoint() throws {
+        for point in [CGPoint.zero, CGPoint(x: -120.5, y: 83.5), CGPoint(x: 1234, y: -888)] {
+            let center = Theme.Buddy.center(at: point)
+            let size = Theme.Buddy.size
+            #expect(size == 32)
+            #expect(center.x - size / 2 + size * Theme.Buddy.anchor.x == point.x)
+            #expect(center.y - size / 2 + size * Theme.Buddy.anchor.y == point.y)
+        }
+        for scale: CGFloat in [1, 2, 3] {
+            func bounds(_ size: CGFloat) throws -> CGRect {
+                let renderer = ImageRenderer(content: AzurePointer(state: .working, micLevel: 0, pointSize: size).padding(4))
+                renderer.scale = scale
+                let image = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+                var box = CGRect.null
+                for x in 0..<image.pixelsWide {
+                    for y in 0..<image.pixelsHigh where (image.colorAt(x: x, y: y)?.alphaComponent ?? 0) >= 0.55 {
+                        box = box.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+                try #require(!box.isNull)
+                #expect(box.minX > 0 && box.minY > 0)
+                #expect(box.maxX < CGFloat(image.pixelsWide) && box.maxY < CGFloat(image.pixelsHigh))
+                return box
+            }
+            let old = try bounds(Theme.Buddy.artboard)
+            let current = try bounds(Theme.Buddy.size)
+            #expect(abs(current.minX - old.minX) <= 1)
+            #expect(abs(current.minY - old.minY) <= 1)
+            #expect(current.width - old.width >= 2 * scale)
+            #expect(current.height - old.height >= 2 * scale)
+        }
+    }
+
     @MainActor @Test func allStatesRenderDistinctStatusDrops() throws {
         var images = Set<Data>()
         for state in BuddyState.allCases {
@@ -45,7 +79,7 @@ import Testing
             let renderer = ImageRenderer(content: view)
             renderer.scale = 3
             let cg = try #require(renderer.cgImage)
-            #expect(cg.width == 108 && cg.height == 108)
+            #expect(cg.width == 120 && cg.height == 120)
             let data = try #require(cg.dataProvider?.data as Data?)
             images.insert(data)
         }

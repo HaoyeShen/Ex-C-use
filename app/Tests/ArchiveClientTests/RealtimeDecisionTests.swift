@@ -36,6 +36,9 @@ private final class DecisionFixtureProtocol: URLProtocol, @unchecked Sendable {
             #expect(instruction.contains("最新图") && instruction.contains("立即"))
             #expect(instruction.contains("observe") && instruction.contains("勿猜测或重发"))
             #expect(instruction.contains("全部目标") && instruction.contains("DONE"))
+            #expect(instruction.contains("未达成") && instruction.contains("不点禁用项"))
+            #expect(instruction.contains("明确未执行") && instruction.contains("重新定位"))
+            #expect(instruction.contains("不替用户确认") && instruction.contains("无需再点击"))
         }
     }
 

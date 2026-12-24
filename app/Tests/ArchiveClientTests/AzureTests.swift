@@ -188,6 +188,57 @@ import Testing
         #expect(ProcessMouse.hit(pid:105,point:p,rows:rows) == nil)
     }
 
+    @Test func videoButtonRejectsAnotherWindowEvenWithTheSameGeometry() {
+        let bounds = CGRect(x: -520, y: 14, width: 390, height: 160)
+        let point = CGPoint(x: -400, y: 40)
+        func row(_ id: Int, pid: Int = 41, layer: Int = 0, x: CGFloat = -520) -> [String:Any] {
+            [kCGWindowNumber as String: id, kCGWindowOwnerPID as String: pid,
+             kCGWindowBounds as String: ["X":x, "Y":bounds.minY, "Width":bounds.width, "Height":bounds.height],
+             kCGWindowAlpha as String: 1, kCGWindowLayer as String: layer]
+        }
+        func window(_ rows: [[String:Any]]) -> CGWindowID? {
+            ProcessMouse.uniqueButtonWindow(pid: 41, at: point, frame: bounds, rows: rows)?.number
+        }
+        #expect(window([row(7, pid: 65), row(8)]) == 8)
+        #expect(window([row(7, x: -211), row(8)]) == 8)
+        #expect(window([row(7), row(8)]) == nil)
+        #expect(window([row(9, layer: 3), row(8)]) == nil)
+        #expect(window([row(8, x: -519)]) == nil)
+        #expect(window([row(7, pid: 65)]) == nil)
+        #expect(window([row(7, layer: 2)]) == nil)
+        #expect(window([]) == nil)
+    }
+
+    @Test func videoButtonOnlyAcceptsAnUnmodifiedInteriorClick() {
+        let center = CGPoint(x: 124.5, y: 28)
+        let bounds = CGRect(x: 90, y: 10, width: 200, height: 150)
+        let button = CGRect(x: 100, y: 20, width: 80, height: 22)
+        func eligible(_ plan: [OSEvent], _ rect: CGRect) -> Bool {
+            Executor.videoButtonPlan(plan, point: center, button: rect, window: bounds)
+        }
+        let plan = [OSEvent(.mouseMove, x: 124.5, y: 28), OSEvent(.mouseDown, x: 124.5, y: 28),
+                    OSEvent(.mouseUp, x: 124.5, y: 28)]
+        #expect(eligible(plan, button))
+        #expect(!eligible(plan, button.offsetBy(dx: 24, dy: 0)))
+        #expect(!eligible(plan, button.offsetBy(dx: -11, dy: 0)))
+        #expect(!eligible(plan, .zero))
+        #expect(!eligible(plan + plan, button))
+        for i in plan.indices {
+            var altered = plan
+            altered[i].flags = 1
+            #expect(!eligible(altered, button))
+            altered = plan
+            altered[i].button = .right
+            #expect(!eligible(altered, button))
+            altered = plan
+            altered[i].clickState = 2
+            #expect(!eligible(altered, button))
+            altered = plan
+            altered[i].y = 31
+            #expect(!eligible(altered, button))
+        }
+    }
+
     @Test func backgroundClickKeepsWindowNumberAndGlobalPoint() async throws {
         let hit=ProcessMouse.Hit(number:718,frame:CGRect(x:-1412,y:-310,width:760,height:640))
         let p=CGPoint(x:-1357,y:-180)

@@ -69,12 +69,18 @@ import Testing
     @Test func liveRefusedFitsTheLabelForEveryCause() {
         for model in LocalSpeechModel.all.map(Optional.some) + [nil] {
             for whisperServer in [true, false] {
-                let n = CompanionNotice.liveRefused(model: model, whisperServer: whisperServer)
-                #expect(n.short.hasSuffix(": Live is off"), "\(n.short)")  // not cut
-                #expect(n.short.count <= CompanionNotice.limit)
-                // The bubble shows 4 lines and the card 6: what to do comes first, and it stays short.
-                #expect(n.full.hasPrefix("To use Live, ") && n.full.count <= 200, "\(n.full.count): \(n.full)")
-                if let model { #expect(n.short.hasPrefix(model.name) && n.full.contains("choose Cloud")) }
+                for language in [ECUInterfaceLanguage.zhHans, .english] {
+                    let n = ECUL10n.withLanguage(language) {
+                        CompanionNotice.liveRefused(model: model, whisperServer: whisperServer)
+                    }
+                    #expect(n.short.count <= CompanionNotice.limit && !n.short.hasSuffix("…"))
+                    #expect(n.full.count <= 200 && !n.full.contains("--stt") && !n.full.contains("config.toml"))
+                    #expect(n.full.contains(language == .english ? "Task Model" : "任务模型"))
+                    if let model {
+                        #expect(n.short.hasPrefix(model.name))
+                        #expect(n.full.contains(language == .english ? "disable the offline model" : "停用离线模型"))
+                    }
+                }
             }
         }
     }

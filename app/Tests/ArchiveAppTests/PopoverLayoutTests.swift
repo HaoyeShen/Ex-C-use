@@ -13,6 +13,113 @@ import Testing
     #expect(ConsoleGlass.usesOpaqueSurface(reduceTransparency: true, contrast: .increased))
 }
 
+@MainActor
+@Test func consoleBadgeTracksActivityWithoutChangingPermissions() {
+    let sample = ConsoleSample()
+    let model = sample.model
+    let box = PopoverView(state: model, sample: sample)
+    let consent = model.driveConsent
+    let mode = model.modeChoice
+    for language in [ECUInterfaceLanguage.zhHans, .english] {
+        ECUL10n.withLanguage(language) {
+            model.status = .connected
+            for activity in BuddyState.allCases {
+                model.label = activity
+                #expect(box.statusText.title == activity.consoleTitle)
+                let text = box.statusText.badgeTitle as NSString
+                let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+                let minWidth = text.size(withAttributes: [.font: font]).width * 0.85
+                // Text allotment at minimum scale after logo, dot, chevron and toolbar.
+                #expect(minWidth <= (ECUL10n.isEnglish ? 76 : 70))
+                switch activity {
+                case .idle, .done: #expect(box.statusText.tone == .ready)
+                case .waiting, .paused: #expect(box.statusText.tone == .attention)
+                case .error: #expect(box.statusText.tone == .problem)
+                case .working, .listening, .thinking: #expect(box.statusText.tone == .active)
+                }
+            }
+            model.label = .waiting
+            #expect(box.statusText.badgeTitle == ECUL10n.choose("等待确认", "Waiting"))
+            model.label = .paused
+            model.listening = true
+            #expect(box.statusText.title == ECUL10n.text("聆听中"))
+            model.listening = false
+            model.answer = "fixture"
+            model.answerIsProblem = true
+            #expect(box.statusText.tone == .problem)
+            #expect(box.statusText.title == ECUL10n.text("需要处理"))
+            #expect(box.statusText.badgeTitle == ECUL10n.choose("需要处理", "Attention"))
+            model.answer = nil
+            model.answerIsProblem = false
+            model.status = .unreachable("fixture")
+            #expect(box.statusText.tone == .problem)
+            model.status = .off
+            #expect(box.statusText.tone == .neutral)
+        }
+    }
+    #expect(model.driveConsent == consent && model.modeChoice == mode)
+}
+
+@MainActor
+@Test func consoleGlassToolbarHasIndependentControlsAndPreservesEditor() async throws {
+    _ = NSApplication.shared
+    let sample = ConsoleSample()
+    let model = sample.model
+    var history = 0
+    var settings = 0
+    model.draft = "仅用于编辑器测试"
+    let panel = PopoverView(state: model, openSettings: { settings += 1 },
+                            openHistory: { history += 1 }, sample: sample).makePanel()
+    panel.alphaValue = 0
+    panel.orderBack(nil)
+    defer { panel.close() }
+    let host = try #require(panel.contentView)
+    func editor(in view: NSView) -> TaskTextView? {
+        if let text = view as? TaskTextView { return text }
+        for child in view.subviews {
+            if let text = editor(in: child) { return text }
+        }
+        return nil
+    }
+    func settle() async throws {
+        for _ in 0..<6 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(18))
+        }
+    }
+    func click(_ x: CGFloat, _ top: CGFloat) throws {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type,
+                location: CGPoint(x: x, y: panel.frame.height - top), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            panel.sendEvent(event)
+        }
+    }
+    try await settle()
+    let original = try #require(editor(in: host))
+    let selected = NSRange(location: 2, length: 2)
+    original.setSelectedRange(selected)
+    for light in [true, false] {
+        panel.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        model.label = light ? .paused : .waiting
+        try await settle()
+        #expect(panel.frame.size == CGSize(width: 360, height: 116))
+        #expect(editor(in: host) === original)
+        #expect(original.string == model.draft && original.selectedRange() == selected)
+        let count = history
+        try click(264, 29)
+        #expect(history == count + 1 && settings == count)
+        try click(298, 29)
+        #expect(history == count + 1 && settings == count + 1)
+        try click(36, 80)
+        #expect(model.listening)
+        try click(36, 80)
+        #expect(!model.listening && panel.isVisible)
+    }
+    #expect(model.draft == "仅用于编辑器测试")
+}
+
 /// Public #854, #1007: the real SwiftUI command box, laid out off screen with
 /// the height limit of a 1920x1080 display (CommandBox.maxHeight). It has its
 /// width before AppKit places it, grows to fit, then scrolls a long task

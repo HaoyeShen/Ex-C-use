@@ -35,9 +35,30 @@ swift build --package-path app -c release --product ArchiveApp
 ./cpp/build/ecu-connect --rehearse
 ```
 
+## 任务记录清理
+
+下列测试使用合成任务和临时历史文件，覆盖确认和取消、搜索范围、运行中的任务、延迟回执、写入失败及重启后的读取。窗口测试在本进程调用设置窗口的事件分发，并检查鼠标命中对象、按压反馈和最终保存结果，不发送全局键鼠事件。
+
+```sh
+./app/scripts/test.sh -j 6 --filter 'HistoryRemovalTests|historyDeletionIsClickableInTheActualSettingsWindow'
+```
+
+在有图形会话且允许测试程序使用 ScreenCaptureKit 的机器上，还可以复查深浅外观及四条删除路径。测试只截取自身的隔离窗口。若主屏左侧的离屏位置与另一块显示器重叠，测试会停止。以下命令将深浅色截图保存在独立的临时目录中。
+
+```sh
+images="$(mktemp -d)"
+for lang in zh en; do
+  mkdir "$images/$lang"
+  ECU_ONLY_HISTORY=1 ECU_GLASS_LANGUAGE="$lang" ECU_GLASS_FIXTURES="$images/$lang" \
+    ./app/scripts/test.sh -j 6 --filter renderOwnGlassFixtures
+done
+```
+
+每种语言应输出 8 张图，并且测试报告显示通过。验证覆盖卡片删除、详情删除、批量清空和按搜索结果清理。清理时按 Esc、点击取消或按住按钮后移出再松手，文件应保持不变。
+
 ## 启用 WebRTC
 
-公开下载的 1.3.22 构建 26 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
+公开下载的 1.3.23 构建 27 含 WebRTC。基础构建默认不带这个可选框架。需要实时视觉时，先完成 [ONNX Runtime 依赖构建](../README.md#从源码构建)，在干净的源码目录执行以下命令。与[传输测试](../benchmarks/realtime-transport/run.sh)共用 WebRTC M159 的固定版本和校验值。
 
 ```sh
 (

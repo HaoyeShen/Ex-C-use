@@ -6,6 +6,7 @@ import ArchiveCore
 /// What happened when one command ran.
 public struct ExecOutcome: Sendable {
     var submittedAt:Double?=nil
+    var needsButtonPresentation = false
     public var ok: Bool
     public var error: String?
     /// How it was done: "ax-press", "ax-focus", "ax-insert", "ax-value", "ax-confirm", "pid-events",
@@ -301,6 +302,10 @@ public final class Executor {
     var injected = InjectedInput.shared
 
     public func execute(_ cmd: Command, mapping: Mapping?, dragHz: Int = 0) -> ExecOutcome {
+        execute(cmd, mapping: mapping, dragHz: dragHz, videoClick: false)
+    }
+
+    func execute(_ cmd: Command, mapping: Mapping?, dragHz: Int, videoClick: Bool) -> ExecOutcome {
         injected.begin()
         defer { injected.end() }
         let selection = selectedAll
@@ -433,7 +438,7 @@ public final class Executor {
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
             return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection, videoClick: videoClick)
         }
     }
 
@@ -441,7 +446,8 @@ public final class Executor {
     /// stops the batch (held keys are released) with `TargetLeftFront`.
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
-    func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
+    func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil,
+                 videoButton: ProcessMouse.Hit? = nil, beforeKey: (() -> Bool)? = nil) throws {
         let dragging = evs.first?.kind == .mouseMove && evs.contains { $0.kind == .mouseDrag }
         do {
             // Pin only this drag to a single freshly hit-tested window. The
@@ -484,7 +490,10 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
-                if index < 2, let dragWindow, let mouse = poster as? CGEventPoster {
+                if let videoButton, let mouse = poster as? CGEventPoster,
+                   case .process = target, e.kind == .mouseDown || e.kind == .mouseUp {
+                    try mouse.post(e, to: target, dragWindow: videoButton, videoButton: true)
+                } else if index < 2, let dragWindow, let mouse = poster as? CGEventPoster {
                     if requireCaptureBinding, case .process(let pid) = target {
                         guard let id = boundTarget(), id.pid == pid, targetAlive(id) else { throw PostError.noMatchingWindow }
                     }
@@ -561,9 +570,12 @@ public final class Executor {
                   focus.stillFocused(), valid() else { return stale }
             let via = attribute == kAXValueAttribute ? "ax-value" : "ax-insert"
             let at = clock.now()
-            guard focus.field.set(attribute, request.url), valid(), focus.stillFocused(),
-                  let after = focus.field.readValue(), after.utf8.elementsEqual(request.url.utf8),
-                  valid() else {
+            // The renderer may publish the new AX value one IPC tick later.
+            // Poll only the same native omnibox under the original focus
+            // deadline. One write, exact bytes, no submission on uncertainty.
+            guard focus.field.set(attribute, request.url),
+                  waitForAXValue(focus.field, whileValid: { valid() && focus.stillFocused() },
+                                 matching: { $0.utf8.elementsEqual(request.url.utf8) }) != nil else {
                 return (ExecOutcome(ok: false, error: "interrupted", via: via, postedAt: at), nil)
             }
             lastPID = process.pid
@@ -595,7 +607,8 @@ public final class Executor {
         }
     }
 
-    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?) -> ExecOutcome {
+    func background(_ cmd: Command, planned: [OSEvent], planHeld: HeldState, cursor: CGPoint?, selection: SelectedAll?,
+                    videoClick: Bool = false) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor) }
 
         switch cmd {
@@ -635,7 +648,7 @@ public final class Executor {
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
             if let p = cursor, let hit = app.elementOrDeepest(at: p) {
-                if let out = axClick(hit, pid:pid, planned: planned, cursor: p) { return out }
+                if let out = axClick(hit, pid:pid, planned: planned, cursor: p, videoClick: videoClick && planHeld.isEmpty) { return out }
             }
         case .type(let text):
             if let out = axType(text, app: app, planned: planned, stillBound: keyGuard) { return out }
@@ -684,7 +697,7 @@ public final class Executor {
 
     /// Resolve a label or icon inside a nested button. Remain inside the
     /// requested process and the clicked point. Never retry an ambiguous press.
-    func axClick(_ hit: AXNode, pid: pid_t, planned: [OSEvent], cursor: CGPoint) -> ExecOutcome? {
+    func axClick(_ hit: AXNode, pid: pid_t, planned: [OSEvent], cursor: CGPoint, videoClick: Bool = false) -> ExecOutcome? {
         var node: AXNode? = hit
         for _ in 0..<12 {
             guard let n=node else { break }
@@ -693,7 +706,8 @@ public final class Executor {
             if ["AXWindow","AXApplication","AXWebArea","AXScrollArea","AXMenuBar"].contains(role) { break }
             if let frame = info.frame, !frame.contains(cursor) { break }
             let text = AXNode.textRoles.contains(role)
-            let offersPress = n.actions.contains(kAXPressAction)
+            let actions = n.actions
+            let offersPress = actions.contains(kAXPressAction)
             if (text || AXNode.pressRoles.contains(role) || offersPress) && !info.enabled {
                 return ExecOutcome(ok:false,error:"element_disabled",via:"none")
             }
@@ -708,6 +722,11 @@ public final class Executor {
                 return ExecOutcome(ok:true,via:"ax-focus",postedAt:t,observed:obs,planned:planned,cursor:cursor)
             }
             if offersPress, let frame=info.frame, frame.contains(cursor) {
+                if videoClick, CFEqual(hit.element, n.element), role == kAXButtonRole,
+                   actions == [kAXPressAction],
+                   let result = pressVideoButton(n, info: info, cursor: cursor, planned: planned) {
+                    return result
+                }
                 // A custom control may advertise AXPress as AXGroup/AXImage.
                 // Do not promote a non-interactive container to a random child.
                 return pressOnce(n,cursor:cursor,planned:planned,summary:info.summary)
@@ -716,6 +735,54 @@ public final class Executor {
             node = info.parent
         }
         return nil
+    }
+
+    static func videoButtonPlan(_ events: [OSEvent], point: CGPoint, button: CGRect, window: CGRect) -> Bool {
+        // A plain, unmodified click in the interior of a fully visible button.
+        guard button.width > 4, button.height > 4, window.contains(button),
+              button.insetBy(dx: 2, dy: 2).contains(point),
+              events.map(\.kind) == [.mouseMove, .mouseDown, .mouseUp] else { return false }
+        return events.allSatisfy {
+            $0.x == point.x && $0.y == point.y && $0.flags == 0 && $0.button == .left && $0.clickState == 1
+        }
+    }
+
+    /// AXPress can hold the caller through AppKit's highlight animation.
+    /// Only a coordinate click on a direct, plain push button may use its
+    /// bound window instead. Element commands always perform their AX action.
+    private func pressVideoButton(_ node: AXNode, info: AXNode.ClickInfo, cursor: CGPoint,
+                                  planned: [OSEvent]) -> ExecOutcome? {
+        guard mode == .background, requireCaptureBinding, poster is CGEventPoster,
+              let parent = info.parent, parent.role == kAXWindowRole, parent.subrole == kAXStandardWindowSubrole,
+              let bounds = parent.frame, let button = info.frame,
+              Self.videoButtonPlan(planned, point: cursor, button: button, window: bounds),
+              case .absent = SecureFieldMask.string(node.element, kAXSubroleAttribute),
+              ProcessMouse.supportsBoundClicks else { return nil }
+        let stale = ExecOutcome(ok: false, error: "stale_target", via: "none")
+        guard let target = boundTarget(), target.pid == node.pid, parent.pid == target.pid,
+              target.pid != ownPID, let hit = ProcessMouse.uniqueButtonWindow(pid: target.pid, at: cursor, frame: bounds)
+        else { return stale }
+        // Re-hit immediately before down. Do not send a hover that could
+        // open a panel or deliver a follow-up AXPress if the outcome is unclear.
+        guard cancelled?() != true, targetAlive(target), boundTarget() == target,
+              let same = AXNode.application(pid: target.pid).elementOrDeepest(at: cursor),
+              CFEqual(node.element, same.element), same.frame == button,
+              same.attr(kAXEnabledAttribute) as? Bool == true,
+              ProcessMouse.uniqueButtonWindow(pid: target.pid, at: cursor, frame: bounds) == hit,
+              boundTarget() == target, targetAlive(target), cancelled?() != true else { return stale }
+        let stamp = clock.now()
+        let count = postedCount
+        let pair = Array(planned.dropFirst())
+        do {
+            try postAll(pair, to: .process(target.pid), videoButton: hit)
+            var out = ExecOutcome(ok: true, via: "pid-events", postedAt: stamp, observed: info.summary, planned: pair, cursor: cursor)
+            out.needsButtonPresentation = true
+            return out
+        } catch {
+            let posted = postedCount != count
+            return ExecOutcome(ok: false, error: posted ? "interrupted" : "stale_target",
+                               via: posted ? "pid-events" : "none", planned: pair, cursor: cursor)
+        }
     }
 
     func pressOnce(_ node:AXNode, cursor:CGPoint?, planned:[OSEvent], summary:[String:String]? = nil) -> ExecOutcome? {
@@ -742,17 +809,43 @@ public final class Executor {
         var set: (String, String) -> Bool
         var summary: () -> [String: String]
         var readRange: () -> NSRange? = { nil }
+        var safeToVerify: () -> Bool = { true }
+        var isWebEditor: () -> Bool = { false }
         var setRange: (NSRange) -> Bool = { _ in false }
         var replacementAttribute: String? {
             [kAXSelectedTextAttribute, kAXValueAttribute].first(where: isSettable)
         }
 
         init(_ node: AXNode) {
-            isSecure = node.isSecure
+            let role = node.role
+            isSecure = AXSearch.isSecure(role: role, subrole: node.subrole)
             readValue = { node.value }
             isSettable = { node.isSettable($0) }
             set = { node.set($0, $1 as CFString) }
-            summary = { node.summary }
+            // Never ask the target for the text a second time in the receipt.
+            // The verified value below belongs to this exact focus generation.
+            summary = { ["role": role] }
+            safeToVerify = {
+                guard case .value(let role) = SecureFieldMask.string(node.element, kAXRoleAttribute),
+                      AXNode.textRoles.contains(role) else { return false }
+                switch SecureFieldMask.string(node.element, kAXSubroleAttribute) {
+                case .value(let subrole): return !AXSearch.isSecure(role: role, subrole: subrole)
+                case .absent: return !AXSearch.isSecure(role: role, subrole: "")
+                case .failed: return false
+                }
+            }
+            // Only an actual multi-line web editor can report a phantom
+            // paragraph terminator. The omnibox and single-line fields cannot.
+            isWebEditor = {
+                guard node.role == kAXTextAreaRole else { return false }
+                var ancestor = node.parent
+                for _ in 0..<10 {
+                    guard let next = ancestor else { return false }
+                    if next.role == "AXWebArea" { return true }
+                    ancestor = next.parent
+                }
+                return false
+            }
             readRange = {
                 guard let raw = node.attr(kAXSelectedTextRangeAttribute), CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
                 var r = CFRange()
@@ -794,7 +887,7 @@ public final class Executor {
     func selectAll(field: AXTextField, pid: pid_t, planned: [OSEvent], matchesFocus: @escaping (AXNode?) -> Bool) -> ExecOutcome {
         selectedAll = nil
         let t = clock.now()
-        guard !field.isSecure, matchesFocus(nil), let value = field.readValue() else {
+        guard !field.isSecure, matchesFocus(nil), field.safeToVerify(), let value = field.readValue() else {
             return ExecOutcome(ok: false, error: "stale_target", via: "none")
         }
         let range = NSRange(location: 0, length: value.utf16.count)
@@ -810,26 +903,45 @@ public final class Executor {
     func replaceSelection(_ selection: SelectedAll, text: String, pid: pid_t, requested: AXNode?, planned: [OSEvent]) -> ExecOutcome {
         let field = selection.field
         guard mode == .background, preferAX, held.isEmpty, selection.pid == pid, selection.matchesFocus(requested),
-              let value = field.readValue(), value.utf16.count == selection.range.length,
+              field.safeToVerify(), let value = field.readValue(), value.utf16.count == selection.range.length,
               value.hashValue == selection.valueHash, field.readRange() == selection.range else {
             return ExecOutcome(ok: false, error: "stale_target", via: "none")
         }
         guard let attribute = field.replacementAttribute else {
-            return ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
+            // No write attempted. This differs from an unverified write.
+            return ExecOutcome(ok: false, error: "replacement_unsupported", via: "none")
         }
-        return replaceAll(in: field, attribute: attribute, with: text, planned: planned)
+        return replaceAll(in: field, attribute: attribute, before: value, with: text, planned: planned) {
+            selection.matchesFocus(requested)
+        }
     }
 
-    private func replaceAll(in field: AXTextField, attribute: String, with text: String, planned: [OSEvent]) -> ExecOutcome {
-        let t = clock.now()
+    private func replaceAll(in field: AXTextField, attribute: String, before: String, with text: String,
+                            planned: [OSEvent], whileValid: () -> Bool) -> ExecOutcome {
         let expected = Self.normalizeAXText(text)
-        guard cancelled?() != true, field.set(attribute, text),
-              waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
-            // An ambiguous write must never be retried as an append.
-            return ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
+        let original = Self.normalizeAXText(before)
+        guard !field.isSecure, field.safeToVerify(), whileValid(), cancelled?() != true else {
+            return ExecOutcome(ok: false, error: "stale_target", via: "none")
         }
-        return ExecOutcome(ok: true, via: attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value",
-                           postedAt: t, observed: field.summary(), planned: planned)
+        let t = clock.now()
+        let via = attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value"
+        var webEditor: Bool?
+        func matches(_ value: String) -> Bool {
+            let actual = Self.normalizeAXText(value)
+            if actual == expected { return true }
+            // Some editable web blocks expose one extra paragraph end.
+            // Require independent evidence in both the pre- and post-state.
+            guard !expected.isEmpty, !expected.hasSuffix("\n"), original.hasSuffix("\n"),
+                  actual != original, actual == expected + "\n" else { return false }
+            if webEditor == nil { webEditor = field.isWebEditor() }
+            return webEditor == true && field.readRange() == NSRange(location: text.utf16.count, length: 0)
+        }
+        guard field.set(attribute, text),
+              waitForAXValue(field, replacement: true, whileValid: whileValid, matching: matches) != nil else {
+            // An ambiguous write must never be retried as an append.
+            return ExecOutcome(ok: false, error: "replacement_unverified", via: via, postedAt: t)
+        }
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: field.summary(), planned: planned)
     }
 
     static func normalizeAXText(_ s: String) -> String {
@@ -864,17 +976,23 @@ public final class Executor {
         return true
     }
 
-    func waitForAXInsert(_ text: String, before: String, field: AXTextField, requireCountIncrease: Bool) -> String? {
-        waitForAXValue(field) { Self.didAXInsert(text, before: before, after: $0, requireCountIncrease: requireCountIncrease) }
-    }
-
-    func waitForAXValue(_ field: AXTextField, matching accept: (String) -> Bool) -> String? {
-        let stepUs: useconds_t = 10_000  // 10 ms
-        let maxPolls = max(0, Int((axTypeSettleTimeout * 1000 / 10).rounded()))
+    func waitForAXValue(_ field: AXTextField, replacement: Bool = false,
+                        whileValid: () -> Bool = { true }, onInvalid: () -> Void = {},
+                        matching accept: (String) -> Bool) -> String? {
+        // Read immediately. Give a slow full-field replacement one extra
+        // settling interval without resending or extending the task deadline.
+        guard !field.isSecure else { return nil }
+        let budget = min(0.5, max(0, axTypeSettleTimeout * (replacement ? 2 : 1)))
+        let maxPolls = Int((budget * 100).rounded())
+        let deadline = ProcessInfo.processInfo.systemUptime + budget
         for attempt in 0...maxPolls {
-            guard cancelled?() != true else { return nil }
-            if let after = field.readValue(), accept(after) { return after }
-            if attempt < maxPolls { axTypeSleep(stepUs) }
+            guard cancelled?() != true, whileValid(), field.safeToVerify(), cancelled?() != true else { onInvalid(); return nil }
+            if let after = field.readValue(), accept(after) {
+                guard cancelled?() != true, whileValid(), field.safeToVerify(), cancelled?() != true else { onInvalid(); return nil }
+                return after
+            }
+            if attempt == maxPolls || ProcessInfo.processInfo.systemUptime >= deadline { break }
+            axTypeSleep(10_000)
         }
         return nil
     }
@@ -885,62 +1003,82 @@ public final class Executor {
         let stale = ExecOutcome(ok: false, error: "stale_target", via: "none")
         // A newly focused field always wins. A cached handle alone is never
         // evidence that AX focus survived a shortcut, navigation or task end.
-        let focused = app.focused ?? lastFocused.flatMap {
-            ($0.attr(kAXFocusedAttribute) as? Bool) == true ? $0 : nil
+        func focused() -> AXNode? {
+            app.focused ?? lastFocused.flatMap {
+                ($0.attr(kAXFocusedAttribute) as? Bool) == true ? $0 : nil
+            }
         }
-        guard let node = focused, node.pid == app.pid, node.isText else { return requested == nil ? nil : stale }
+        guard let node = focused(), node.pid == app.pid, node.isText else { return requested == nil ? nil : stale }
         if let requested, !CFEqual(node.element, requested.element) { return stale }
-        return axType(text, field: AXTextField(node), planned: planned, stillBound: stillBound)
+        return axType(text, field: AXTextField(node), planned: planned) {
+            guard stillBound?() != false, let current = focused() else { return false }
+            return CFEqual(current.element, node.element)
+        }
     }
 
     func axType(_ text: String, field: AXTextField, planned: [OSEvent],
                 stillBound: (() -> Bool)? = nil) -> ExecOutcome? {
         guard !text.isEmpty else { return nil }
-        let before = field.isSecure ? "" : (field.readValue() ?? "")
         let stale = ExecOutcome(ok: false, error: "stale_target", via: "none")
-        guard cancelled?() != true, stillBound?() != false else { return stale }
+        func valid() -> Bool {
+            cancelled?() != true && stillBound?() != false && (field.isSecure || field.safeToVerify()) && cancelled?() != true
+        }
+        guard valid() else { return stale }
+        let initial = field.isSecure ? "" : field.readValue()
+        let before = initial ?? ""
         // Cmd+L selects the current address. If AXSelectedText is unavailable,
         // AXValue must replace that selection, never append to the old URL.
         if !before.isEmpty, let range = field.readRange(),
            range == NSRange(location: 0, length: before.utf16.count) {
             let attribute = field.replacementAttribute
-            guard field.readValue() == before, field.readRange() == range,
+            guard valid(), field.readValue() == before, field.readRange() == range,
                   stillBound?() != false else { return stale }
             // A read-only AX bridge has not attempted a write. Native key
             // events can still replace its selection in the same process.
             guard let attribute else { return nil }
-            return replaceAll(in: field, attribute: attribute, with: text, planned: planned)
-        }
-        let t = clock.now()
-        // 1) Replace the selection (inserts at the caret, like typing).
-        if field.isSettable(kAXSelectedTextAttribute), cancelled?() != true, field.set(kAXSelectedTextAttribute, text) {
-            if field.isSecure {
-                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: field.summary(), planned: planned)
+            return replaceAll(in: field, attribute: attribute, before: before, with: text, planned: planned) {
+                stillBound?() != false
             }
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: false) {
+        }
+        func attempt(_ attribute: String, value: String, via: String, appending: Bool) -> ExecOutcome? {
+            guard field.isSettable(attribute) else { return nil }
+            guard valid() else { return stale }
+            let t = clock.now()
+            // An AX timeout can arrive after the app has applied the change.
+            guard field.set(attribute, value) else {
+                return ExecOutcome(ok: false, error: "interrupted", via: via, postedAt: t)
+            }
+            if field.isSecure {
+                return ExecOutcome(ok: true, via: via, postedAt: t, observed: field.summary(), planned: planned)
+            }
+            // A stable, readable no-op can use the next input transport.
+            // An ambiguous result must never turn into a second write.
+            var invalid = false, unchanged = false, changed = false
+            let after = waitForAXValue(field, whileValid: { stillBound?() != false }, onInvalid: { invalid = true }) { value in
+                if value == initial { unchanged = true } else { changed = true }
+                return Self.didAXInsert(text, before: before, after: value, requireCountIncrease: appending)
+            }
+            if let after {
                 var obs = field.summary()
                 obs["value"] = after
-                return ExecOutcome(ok: true, via: "ax-insert", postedAt: t, observed: obs, planned: planned)
+                return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned)
             }
+            guard !invalid, unchanged, !changed, valid(), field.readValue() == initial else {
+                return ExecOutcome(ok: false, error: "interrupted", via: via, postedAt: t)
+            }
+            return nil
         }
-        // 2) Set the whole value. Empty Chromium/Electron `contenteditable`
-        // fields report `"\n"` as their empty-block sentinel; drop it so we do
-        // not prepend a stray leading newline/space before the dictated text.
+        if let outcome = attempt(kAXSelectedTextAttribute, value: text, via: "ax-insert", appending: false) {
+            return outcome
+        }
+        // Chromium empty contenteditable blocks can expose a newline sentinel.
         let nextValue = (before == "\n" || before == "\r\n") && !text.hasPrefix("\n") ? text : before + text
-        guard cancelled?() != true, stillBound?() != false else {
-            return ExecOutcome(ok: false, error: "interrupted", via: "none")
+        // Never overwrite an unknown existing value to emulate an append.
+        guard initial != nil else { return valid() ? nil : stale }
+        if let outcome = attempt(kAXValueAttribute, value: nextValue, via: "ax-value", appending: true) {
+            return outcome
         }
-        if field.isSettable(kAXValueAttribute), cancelled?() != true, field.set(kAXValueAttribute, nextValue) {
-            if field.isSecure {
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: field.summary(), planned: planned)
-            }
-            if let after = waitForAXInsert(text, before: before, field: field, requireCountIncrease: true) {
-                var obs = field.summary()
-                obs["value"] = after
-                return ExecOutcome(ok: true, via: "ax-value", postedAt: clock.now(), observed: obs, planned: planned)
-            }
-        }
-        return nil
+        return valid() ? nil : stale
     }
 
     /// Return confirms and Escape cancels the focused element when supported.

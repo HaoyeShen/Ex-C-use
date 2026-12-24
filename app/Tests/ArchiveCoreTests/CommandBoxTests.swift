@@ -170,7 +170,7 @@ private func floating(_ size: CGSize, on visible: CGRect) -> CGRect {
         .contains("已被其他应用占用") == true)
     // Every note says where to fix it.
     #expect(CommandBox.openShortcutProblem(open: open, talk: open, stop: nil, systemHeld: false)?
-        .contains("操作体验 → 快捷键 → 打开控制台") == true)
+        .contains("操作体验 → 高级设置 → 快捷键 → 打开控制台") == true)
 }
 
 @Test func everyArchiveShortcutNeedsItsOwnKeys() {

@@ -51,6 +51,16 @@ import Testing
             host.layoutSubtreeIfNeeded()
             return descendants(host).compactMap { $0 as? NSStepper }.first
         }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(findStepper() == nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let input = try #require(NSEvent.mouseEvent(with: type,
+                location: CGPoint(x: window.frame.width / 2 + 58, y: window.frame.height - 52),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(input)
+        }
         for _ in 0..<50 where findStepper() == nil { try await Task.sleep(for: .milliseconds(20)) }
         let stepper = try #require(findStepper())
         #expect(stepper.isEnabled)

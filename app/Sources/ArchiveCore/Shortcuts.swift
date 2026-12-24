@@ -170,8 +170,8 @@ public enum SystemShortcuts {
 
     /// Shown in the popover on the launch where a saved ⌃Space was changed.
     public static func movedNote(from old: Shortcut = Shortcut.defaultTalk, to new: Shortcut = fallbackTalk) -> String {
-        ECUL10n.choose("按住说话快捷键已自动改为 \(new.display)，因为本机系统将 \(old.display) 用于切换输入法。可在「设置 → 快捷键」中修改。",
-                "Push to talk moved to \(new.display) because macOS uses \(old.display) to switch input sources. Change it in Controls → Shortcuts.")
+        ECUL10n.choose("按住说话快捷键已自动改为 \(new.display)，因为本机系统将 \(old.display) 用于切换输入法。可在「操作体验 → 高级设置 → 快捷键」中修改。",
+                "Push to talk moved to \(new.display) because macOS uses \(old.display) to switch input sources. Change it in Controls → Advanced → Shortcuts.")
     }
 
     /// Shown in Settings > Shortcuts and the popover when the chosen shortcut is one macOS holds.

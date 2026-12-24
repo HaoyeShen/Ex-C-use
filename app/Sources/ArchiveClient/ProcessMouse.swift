@@ -38,6 +38,30 @@ struct ProcessMouse {
         return hit(pid:pid,point:point,rows:rows)
     }
 
+    static var supportsBoundClicks: Bool { setWindowPoint != nil }
+
+    /// A video click may use physical button events only for a single
+    /// unambiguous window of the shared process. Overlapping panels, sheets,
+    /// duplicate bounds or an uncertain geometry prevent delivery.
+    static func uniqueButtonWindow(pid: pid_t, at point: CGPoint, frame: CGRect,
+                                   rows: [[String:Any]]) -> Hit? {
+        var match: Hit?
+        for row in rows where (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid {
+            guard let next = hit(pid: pid, point: point, rows: [row]) else { continue }
+            guard match == nil, next.frame == frame,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 else { return nil }
+            match = next
+        }
+        return match
+    }
+
+    static func uniqueButtonWindow(pid: pid_t, at point: CGPoint, frame: CGRect) -> Hit? {
+        guard setWindowPoint != nil,
+              let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String:Any]] else { return nil }
+        return uniqueButtonWindow(pid: pid, at: point, frame: frame, rows: rows)
+    }
+
     /// Only the adjacent move/press at one drag origin share a window.
     /// Individual moves, clicks and other commands always resolve afresh.
     static func dragOrigin(_ events: [OSEvent]) -> CGPoint? {

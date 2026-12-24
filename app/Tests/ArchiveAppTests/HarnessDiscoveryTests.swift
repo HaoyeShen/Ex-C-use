@@ -119,6 +119,11 @@ struct HarnessDiscoveryTests {
         try await eventually { inventory.clients.isEmpty }
         #expect(inventory.busy == nil)
         root.navigation.back()
+        // The dashboard shows the loaded-client count and must stay current.
+        feed.send([row("codex", "loaded")])
+        root.refreshVisibleClients()
+        try await eventually { inventory.clients.first?.running == true && !inventory.inFlight }
+        root.navigation.show(.history)
         root.refreshVisibleClients()
         #expect(!inventory.inFlight)
         window.orderOut(nil)

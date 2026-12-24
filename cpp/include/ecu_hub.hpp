@@ -35,6 +35,10 @@ struct HubConfig {
     std::string provider = "archive-external:external";
     std::string stt;
     std::string stt_language;
+
+    // Default dictation stays local, independently of opt-in Live. An explicitly
+    // selected local engine is a privacy lock, including for legacy clients.
+    bool allows_live() const { return stt.empty(); }
 };
 
 struct FrameEntry {

@@ -204,6 +204,7 @@ int main() {
                     if (type == "session.created") {
                         assert(msg->get("data")->contains("session"));
                         assert(msg->get("data")->get("voice_local")->as_bool() == true);
+                        assert(msg->get("data")->get("live_allowed")->as_bool());
                         assert(msg->contains("id") && msg->contains("ts"));
                         created_ok.store(true);
                         // Send initial MediaFrame + media.frame.meta matching ClientSession.swift
@@ -355,7 +356,8 @@ int main() {
 
     const auto instructions = init_resp->get("result")->get("instructions")->as_string();
     for (const auto* marker : {"fresh_frame", "expected_seq", "立即", "不重复观察", "用户决定",
-                              "automatic_input=true", "can_drive=true", "ex_c_use_stop()"})
+                              "automatic_input=true", "can_drive=true", "ex_c_use_stop()", "仅填写",
+                              "stale_frame", "stale_target", "stale_table", "interrupted", "结果不明不重发"})
         assert(instructions.find(marker) != std::string::npos);
 
     auto list_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":2,"method":"tools/list"})");

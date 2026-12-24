@@ -395,12 +395,8 @@ public enum BrainLaunch {
             return out
         }
 
-        /// Whether the disclosure may say "your voice stays on this Mac" and
-        /// leave out the Live model's company. The setting alone is not
-        /// enough (a brain someone else started ignores it, and our own may
-        /// not have restarted yet): true only when the connected brain
-        /// reported local speech-to-text (`session.created.voice_local`).
-        /// Before it reports, or for an older brain, false.
+        /// A preference alone is not proof. AppState separately checks
+        /// whether the user has requested or started a streaming session.
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 

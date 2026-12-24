@@ -244,7 +244,7 @@ extension ECUL10n {
         "请为 Wingpin 开启麦克风": "Allow microphone access for Wingpin",
         "当前设备限制了麦克风": "Microphone restricted",
         "Wingpin 无法接收语音：麦克风受系统策略或屏幕使用时间限制，请改用文字输入。": "The system or Screen Time has restricted microphone access. Enter a task using the keyboard instead.",
-        "请在「操作体验 → 快捷键 → 打开控制台」中更换组合键。": "Choose a different shortcut under Controls → Shortcuts → Open Console.",
+        "请在「操作体验 → 高级设置 → 快捷键 → 打开控制台」中更换组合键。": "Choose a different shortcut under Controls → Advanced → Shortcuts → Open Console.",
         "一个密钥接入多个模型，前往 openrouter.ai/keys": "One key for many models at openrouter.ai/keys",
         "使用本机 Ollama 运行，无需密钥": "Run on this Mac with Ollama. No key needed.",
         "使用本机 Codex CLI 登录，无需 API 密钥": "Use your local Codex CLI login. No API key needed.",

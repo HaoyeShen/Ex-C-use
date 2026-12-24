@@ -168,6 +168,90 @@ private func watchState(_ mic: FakeMic) -> AppState {
 
 // MARK: - Live
 
+@MainActor @Test func liveStartsOnNativeHubWithLocalDictationAndExplicitLivePolicy() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.liveProvider = "openai-realtime:gpt-realtime-2.1"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    let session = try #require(state.session)
+    state.wire(session)
+    let created = try JSONDecoder().decode(SessionCreated.self, from: Data(
+        #"{"session":"native","provider":"openai:gpt-6-luna","voice_local":true,"live_allowed":true}"#.utf8))
+    session.events.connected(created)
+    #expect(state.voiceStaysLocal && !state.liveBlocked)
+    state.setLive(true)
+    #expect(state.live && !state.voiceStaysLocal && mic.starts == 1)
+    #expect(!state.sendingText.contains("语音仅在本机处理"))
+    state.setLive(false)
+    #expect(!state.live && state.voiceStaysLocal && mic.stops == 1)
+}
+
+@MainActor @Test func crossVendorLiveRequiresDisclosureBeforeMicrophoneOrStream() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    state.liveProvider = "gemini-live:example"
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+    var asked = 0
+    state.showDisclosure = { asked += 1 }
+    let created = try JSONDecoder().decode(SessionCreated.self, from: Data(
+        #"{"session":"native","voice_local":true,"live_allowed":true}"#.utf8))
+    session.events.connected(created)
+    #expect(!state.shownRecipients.contains("Google"))
+    state.setLive(true)
+    #expect(asked == 1 && state.wantsLive && !state.live && mic.starts == 0)
+    #expect(state.shownRecipients.contains("Google") && !state.voiceStaysLocal)
+    #expect(!state.disclosureText.contains("Your voice stays on this Mac"))
+    state.setLive(false)
+    #expect(!state.wantsLive && state.voiceStaysLocal && mic.starts == 0)
+    state.setLive(true)
+    state.acceptDisclosure()
+    #expect(state.live && mic.starts == 1)
+    state.session = nil // keep the settings change isolated from real connections
+    state.setVoiceLocal(true)
+    #expect(!state.live && state.liveBlocked && mic.stops == 1)
+    state.setLive(true)
+    #expect(!state.live && mic.starts == 1)
+}
+
+@MainActor @Test func localStopClosesMicrophoneWithoutWaitingForServer() throws {
+    let mic = FakeMic()
+    let state = watchState(mic)
+    let session = try #require(state.session)
+    state.wire(session)
+    state.setLive(true)
+    #expect(state.live && mic.starts == 1)
+    session.userStop()
+    #expect(!state.live && mic.stops == 1 && session.stopped)
+    state.setLive(true)
+    #expect(!state.live && mic.starts == 1 && session.stopped)
+}
+
+@MainActor @Test func explicitLocalPolicyAndOldHubsStayClosed() throws {
+    for (fields, allowed) in [
+        (#""voice_local":true"#, false),
+        (#""voice_local":false"#, true),
+        (#""voice_local":false,"live_allowed":false"#, false),
+        (#""voice_local":true,"live_allowed":false"#, false),
+        (#""voice_local":true,"live_allowed":true,"stt":"whisper-local""#, false),
+        (#""voice_local":false,"live_allowed":true,"stt":"parakeet:v3""#, false),
+        (#""voice_local":true,"live_allowed":true"#, true)
+    ] {
+        let created = try JSONDecoder().decode(SessionCreated.self, from: Data(
+            ("{\"session\":\"native\"," + fields + "}").utf8))
+        #expect(created.permitsLive == allowed)
+    }
+    let mic = FakeMic()
+    let state = watchState(mic)
+    state.session = nil
+    state.brainPermitsLive = true
+    state.speechModel = "whisper:small"
+    state.setLive(true)
+    #expect(!state.live && !state.wantsLive && mic.starts == 0)
+}
+
+
 @MainActor @Test func liveWarnsRecoversAndWarnsAgainOnANewStall() {
     let mic = FakeMic()
     let state = watchState(mic)

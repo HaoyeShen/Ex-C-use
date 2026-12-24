@@ -1240,7 +1240,9 @@ import Testing
             isSettable: { $0 == kAXValueAttribute },
             set: { _, _ in changed = true; return true }
         )
-        #expect(ex.axType("hello", field: field, planned: []) == nil)
+        // A changed, unverified value cannot safely fall through to another transport.
+        let ambiguous = ex.axType("hello", field: field, planned: [])
+        #expect(ambiguous?.ok == false && ambiguous?.error == "interrupted" && ambiguous?.via == "ax-value")
 
         // When it truly appends a second "hello", accept it.
         var appended = false

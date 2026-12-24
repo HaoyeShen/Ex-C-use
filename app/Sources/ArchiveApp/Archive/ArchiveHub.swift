@@ -33,7 +33,7 @@ final class ArchiveNavigation: ObservableObject {
     }
     var backTitle: String {
         if case .section(let page) = path.dropLast().last { return page.title }
-        return ECUL10n.text("设置列表")
+        return ECUL10n.choose("设置首页", "Settings home")
     }
 
     init(_ kind: String) { open(kind) }
@@ -74,12 +74,7 @@ struct SkySwitch: ToggleStyle {
         Button { configuration.isOn.toggle() } label:{
             HStack(spacing:8) {
                 if labelVisible {configuration.label}
-                ZStack(alignment:configuration.isOn ? .trailing:.leading) {
-                    Capsule().fill(configuration.isOn ? paint(0x0D93EC):paint(0xC8D5E2))
-                        .frame(width:35,height:20)
-                    Circle().fill(.white).frame(width:16,height:16).padding(2)
-                        .shadow(color:.black.opacity(0.14),radius:1,y:1)
-                }.animation(Theme.Motion.reduce ? nil:.easeOut(duration:0.15),value:configuration.isOn)
+                SkySwitchIndicator(isOn: configuration.isOn)
             }.opacity(enabled ? 1:0.52).contentShape(Rectangle())
         }.buttonStyle(PressStyle(radius: 14))
             .accessibilityRepresentation {
@@ -95,30 +90,13 @@ struct SkyButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size:13,weight:.semibold))
+            .font(.system(size:14,weight:.semibold))
             .lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal,10)
             .frame(minWidth:width,minHeight:29)
             .modifier(SettingsButtonSurface(main: main, danger: danger))
             .opacity(enabled ? 1 : 0.58)
             .modifier(ConsolePressFeedback(isPressed: configuration.isPressed, radius: 9,
                                             tint: main ? .white : danger ? paint(0xD03F57) : paint(0x058EEA)))
-    }
-}
-
-private struct HubRow<Widget: View>: View {
-    let name: String
-    var symbol: String?
-    @ViewBuilder var widget: () -> Widget
-    var body: some View {
-        HStack(spacing:9) {
-            if let symbol {
-                Image(systemName:symbol).font(.system(size:14,weight:.semibold))
-                    .frame(width:21).foregroundStyle(SettingsPalette.accent)
-            }
-            Text(name).font(.system(size:14,weight:.medium)).foregroundStyle(SettingsPalette.ink).layoutPriority(1)
-            Spacer(minLength:6)
-            widget()
-        }.frame(minHeight:37)
     }
 }
 
@@ -137,7 +115,10 @@ private struct HubBlock<Content: View>: View {
 }
 
 struct ArchiveHub: View {
-    static let size=CGSize(width:360,height:476)
+    static let size = CGSize(width: 640, height: 398)
+    static let setupSize = CGSize(width: size.width, height: 482)
+    var windowSize: CGSize { needsStart ? Self.setupSize : Self.size }
+    var isDashboard: Bool { navigation.screen == .list && !needsStart }
     static let demoLine="演示模式仅在本机模拟操作。"
     static let localVoiceNote="使用本地语音识别时，实时协作关闭。"
     static let manualProviders = BrainLaunch.providers.filter { $0.keyAccount != nil }
@@ -148,6 +129,8 @@ struct ArchiveHub: View {
     var done:()->Void
     @ObservedObject var navigation: ArchiveNavigation
     @ViewState private var hoveredPage: ArchivePage?
+    @ViewState private var deck = SettingsLevel.common
+    @ViewState private var modelDeck = SettingsLevel.common
     @ViewState private var applications:[String] = []
     @ViewState private var modelDraft = ""
     @ViewState private var catalogSources: [String: ProviderModelCatalog.Source]?
@@ -158,10 +141,15 @@ struct ArchiveHub: View {
     @ViewState private var personalKeyDraft = KeychainDraft()
     @ViewState private var historyAnchor:String?
     @ViewState private var promptDrive = false
+    @ViewState private var recordingShortcut: ShortcutRecorder.Slot?
+    @ViewState private var proposedKeys: AppState.DefaultShortcuts?
     @ViewState private var showNotice = false
     @ViewState private var historySearch=""
+    @ViewState private var historyRemoval: HistoryRemoval?
+    @ViewState private var historyIssue: String?
     @ViewState private var onboardingPage = 0
     @ViewState private var stepDirection = SettingsPageMotion.Direction.replace
+    @ViewState private var grants = DashboardGrants()
     @StateObject private var perms = PermissionsModel()
     private let ticker = Timer.publish(every: 3, tolerance: 0.35, on: .main, in: .common).autoconnect()
     private static var clientActivity: AnyPublisher<Notification, Never> {
@@ -172,13 +160,20 @@ struct ArchiveHub: View {
             .eraseToAnyPublisher()
     }
     func refreshVisibleClients(afterCurrent: Bool = false) {
-        guard navigation.section == .connections || navigation.section == .model else { return }
+        guard isDashboard || navigation.section == .connections || navigation.section == .model else { return }
         let visible = NSApp.windows.contains { window in
             guard window.isVisible, !window.isMiniaturized,
                   let host = window.contentView as? NSHostingView<ArchiveHub> else { return false }
             return host.rootView.navigation === navigation
         }
-        if visible { links.refresh(quiet: true, afterCurrent: afterCurrent) }
+        guard visible else { return }
+        if isDashboard { refreshDashboardGrants() }
+        links.refresh(quiet: true, afterCurrent: afterCurrent)
+    }
+    // No app enumeration, privacy prompts, keychain or model lookups here.
+    private func refreshDashboardGrants() {
+        let updated = DashboardGrants(state.currentPermissions())
+        if grants != updated { grants = updated }
     }
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var appearance
@@ -206,34 +201,67 @@ struct ArchiveHub: View {
     var body: some View {
         let motion = SettingsPageMotion(direction: navigation.direction, reduced: reduced)
         ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 14) {
-                if navigation.screen == .list {
-                    listHeader
+            Group {
+                if isDashboard {
+                    VStack(spacing: 0) {
+                        dashboardHeader
+                        WingpinDashboard(state: state, links: links, grants: grants,
+                                         preview: preview, provider: providerTitle(state.provider),
+                                         show: navigation.show)
+                    }
                 } else {
-                    heading
+                    VStack(alignment: .leading, spacing: 14) {
+                        if navigation.screen == .list { listHeader } else { heading }
+                        content
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .clipped()
+                    }
+                    .padding(.horizontal, 16).padding(.top, 36).padding(.bottom, 18)
                 }
-                content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .clipped()
             }
             .environment(\.settingsDirection, navigation.direction)
             .id(navigation.screen)
             .transition(motion.transition)
         }
-        .padding(.horizontal,16).padding(.top,36).padding(.bottom,18)
-        .frame(width:Self.size.width,height:Self.size.height)
+        .frame(width: windowSize.width, height: windowSize.height)
         .background { SettingsBackdrop() }
         .overlay(alignment:.bottomTrailing) {
-            if let note=links.note {
+            if let note = historyIssue ?? links.note {
                 HStack(spacing:7) {
-                    Image(systemName:links.failed ? "exclamationmark.triangle.fill":"checkmark.circle.fill")
+                    Image(systemName: historyIssue != nil || links.failed ? "exclamationmark.triangle.fill":"checkmark.circle.fill")
                     Text(note).lineLimit(2)
-                    Button { links.note = nil } label: { Image(systemName:"xmark") }.buttonStyle(PressStyle())
+                    Button {
+                        if historyIssue != nil { historyIssue = nil } else { links.note = nil }
+                    } label: { Image(systemName:"xmark") }.buttonStyle(PressStyle())
+                        .accessibilityLabel(ECUL10n.choose("关闭", "Close"))
                 }.foregroundStyle(.white).font(.system(size:13,weight:.semibold))
                     .padding(.horizontal,13).padding(.vertical,9)
-                    .background(links.failed ? paint(0xB62146) : paint(0x132E4A),in:RoundedRectangle(cornerRadius:12))
+                    .background(historyIssue != nil || links.failed ? paint(0xB62146) : paint(0x132E4A),in:RoundedRectangle(cornerRadius:12))
                     .padding(.trailing,22).padding(.bottom,15)
                     .transition(.opacity)
+            }
+        }
+        .disabled(historyRemoval != nil)
+        .allowsHitTesting(historyRemoval == nil)
+        .accessibilityHidden(historyRemoval != nil)
+        .overlay {
+            if let removal = historyRemoval {
+                ZStack {
+                    Button { historyRemoval = nil } label: {
+                        Color.black.opacity(appearance == .dark ? 0.34 : 0.19)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .accessibilityHidden(true)
+                    HistoryRemovalQuestion(removal: removal, cancel: { historyRemoval = nil }) {
+                        confirmRemoval(removal)
+                    }
+                    .contentShape(Rectangle())
+                    .id(removal.id)
+                }
+                .transition(.identity)
+                .onExitCommand { historyRemoval = nil }
             }
         }
         .environment(\.locale, ECUL10n.locale)
@@ -246,22 +274,31 @@ struct ArchiveHub: View {
             modelDraft = state.model
             personalModelDraft = state.personalModel
             if navigation.section == .model { snapshotCatalogSources() }
-            if navigation.section == .connections || navigation.section == .model {
+            if isDashboard { refreshDashboardGrants() }
+            if isDashboard || navigation.section == .connections || navigation.section == .model {
                 links.refresh(quiet: navigation.section != .connections || !links.rows.isEmpty)
             }
             if navigation.section == .access { refreshAccess() }
         }
-        .onChange(of:navigation.section) { _, p in
+        .onChange(of:navigation.screen) { _, _ in
+            let p = navigation.section
             hoveredPage = nil
             showNotice = false
+            historyRemoval = nil
+            historyIssue = nil
             if p == .access { refreshAccess() } else { perms.stopPolling() }
             if p == .model { snapshotCatalogSources() }
-            else { catalogSources = nil; requestedLiveCatalog = nil }
-            if p == .connections || p == .model {
+            if navigation.screen == .list { deck = .common; modelDeck = .common }
+            if p != .model { catalogSources = nil; requestedLiveCatalog = nil }
+            if isDashboard { refreshDashboardGrants() }
+            if isDashboard || p == .connections || p == .model {
                 links.refresh(quiet: p != .connections || !links.rows.isEmpty)
             }
         }
-        .onDisappear { perms.stopPolling() }
+        .onDisappear { perms.stopPolling(); historyRemoval = nil }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if historyRemoval != nil { historyRemoval = nil }
+        }
         .onReceive(ticker) { _ in
             refreshVisibleClients()
         }
@@ -273,10 +310,15 @@ struct ArchiveHub: View {
             if navigation.section == .access { refreshAccess() }
             if navigation.section == .model { snapshotCatalogSources() }
         }
-        .alert(ECUL10n.text("允许前台控制？"),isPresented:$promptDrive) {
-            Button(ECUL10n.text("允许")) { state.driveConsent = true }
-            Button(ECUL10n.text("取消"),role:.cancel) {}
-        } message: { Text(ECUL10n.text("前台模式会移动真实鼠标并发送键盘输入。连按两次 Esc 可停止。")) }
+        .wingpinPopup(isPresented: $promptDrive, size: .init(width: 374, height: 196), dialog: true) {
+            WingpinQuestion(title: ECUL10n.text("允许前台控制？"),
+                            message: ECUL10n.text("前台模式会移动真实鼠标并发送键盘输入。连按两次 Esc 可停止。"),
+                            confirm: ECUL10n.text("允许"), cancel: { promptDrive = false }) {
+                guard promptDrive, !preview else { return }
+                promptDrive = false
+                state.driveConsent = true
+            }
+        }
     }
 
     // Keep the navigation path, onboarding step, unsaved drafts and consent
@@ -287,22 +329,54 @@ struct ArchiveHub: View {
         }
     }
 
-    private var languageMenu: some View {
-        Menu {
-            Picker(ECUL10n.text("界面语言"), selection: $state.interfaceLanguage) {
-                languageOptions
-            }.pickerStyle(.inline)
-        } label: {
-            Image(systemName: "globe").font(.system(size: 15, weight: .medium))
-                .frame(width: 24, height: 28).contentShape(Rectangle())
+    var languageMenuItems: [WingpinMenu.Item] {
+        ECUInterfaceLanguage.allCases.map { language in
+            let symbol: String? = language == .system ? "desktopcomputer" : nil
+            let monogram: String? = language == .english ? "Aa" : language == .zhHans ? "中" : nil
+            return WingpinMenu.Item(language.title, symbol: symbol, monogram: monogram,
+                                    selected: state.interfaceLanguage == language) {
+                if state.interfaceLanguage != language { state.interfaceLanguage = language }
+            }
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .id(ECUL10n.language)
+    }
+
+    private var languageMenu: some View {
+        WingpinMenuButton(languageMenuItems) { open in
+            Image(systemName: "globe").font(.system(size: 15, weight: .medium))
+                .foregroundStyle(open ? SettingsPalette.accent : SettingsPalette.ink)
+                .frame(width: 28, height: 28).contentShape(Circle())
+        }
         .accessibilityLabel(ECUL10n.text("界面语言"))
         .accessibilityValue(state.interfaceLanguage.title)
         .help(ECUL10n.text("界面语言"))
     }
 
+    private var dashboardHeader: some View {
+        ZStack {
+            ConsoleTitle(scale: 0.92)
+            HStack(spacing: 8) {
+                // Reserve the leading part for the native window controls.
+                Spacer(minLength: 90)
+                if !preview {
+                    languageMenu.controlSize(.regular).tint(paint(listSurface.text))
+                        .frame(width: 28, height: 28)
+                        .modifier(SettingsButtonSurface(radius: 14, toolbar: true))
+                    Button { NSApp.terminate(nil) } label: {
+                        Image(systemName: "power").font(.system(size: 14, weight: .semibold))
+                            .frame(width: 28, height: 28)
+                            .modifier(SettingsButtonSurface(radius: 14, toolbar: true))
+                    }
+                    .buttonStyle(PressStyle(radius: 14))
+                    .help(ECUL10n.text("退出 Wingpin")).accessibilityLabel(ECUL10n.text("退出 Wingpin"))
+                }
+                DashboardStatus(state: state, surface: listSurface, preview: preview)
+                    .fixedSize()
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 52)
+    }
+
+    // Before consent, the setup menu has a separate path back to the guide.
     private var listHeader: some View {
         HStack(spacing: ECUL10n.isEnglish ? 4 : 7) {
             ConsoleTitle(scale: 1.47)
@@ -313,39 +387,39 @@ struct ArchiveHub: View {
                     .frame(width: 28, height: 28)
                     .modifier(SettingsButtonSurface(radius: 14, toolbar: true))
             }
-            if !preview && !needsStart {
-                Button { NSApp.terminate(nil) } label: {
-                    Image(systemName: "power").font(.system(size: 14, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .modifier(SettingsButtonSurface(radius: 14, toolbar: true))
-                }.buttonStyle(PressStyle(radius: 14)).help(ECUL10n.text("退出 Wingpin")).accessibilityLabel(ECUL10n.text("退出 Wingpin"))
-            }
         }
         .foregroundStyle(paint(listSurface.text))
         .frame(height: 48).padding(.horizontal, ECUL10n.isEnglish ? 3 : 6.5)
     }
 
-    private var sections: some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 10) {
-                ForEach(ArchivePage.allCases) { item in
-                    Button { navigation.show(item) } label: {
-                        Text(item.title)
-                            .font(.system(size: 18, weight: .medium))
-                            .tracking(ECUL10n.isEnglish ? 0 : 0.6)
-                            .lineLimit(1).minimumScaleFactor(0.90)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                    }.buttonStyle(SettingsRowStyle(surface: listSurface, hovered: hoveredPage == item))
-                        .onHover { inside in
-                            if inside { hoveredPage = item }
-                            else if hoveredPage == item { hoveredPage = nil }
-                        }
-                        .accessibilityLabel(item.title).accessibilityHint(ECUL10n.text("打开详情"))
-                }
+    private func setupCard(_ page: ArchivePage, icon: String) -> some View {
+        Button { navigation.show(page) } label: {
+            VStack(spacing: 15) {
+                Image(systemName: icon).foregroundStyle(SettingsPalette.accent)
+                    .font(.system(size: 24, weight: .medium)).accessibilityHidden(true)
+                Text(page == .access ? ECUL10n.text("继续设置") : page.title)
+                    .font(.system(size: 18, weight: .semibold)).lineLimit(2)
             }
-            .padding(.horizontal, 16)
-            if needsStart {
-                Button(ECUL10n.text("继续设置")) { navigation.show(.access) }.buttonStyle(SkyButton(main:true,width:142))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+        }
+        .buttonStyle(SettingsRowStyle(surface: listSurface, hovered: hoveredPage == page, radius: 17))
+        .onHover { inside in
+            if inside { hoveredPage = page }
+            else if hoveredPage == page { hoveredPage = nil }
+        }
+    }
+
+    private var sections: some View {
+        HStack(spacing: 10) {
+            setupCard(.access, icon: "checkmark.shield")
+            VStack(spacing: 10) {
+                setupCard(.connections, icon: "link")
+                setupCard(.controls, icon: "cursorarrow")
+            }
+            VStack(spacing: 10) {
+                setupCard(.model, icon: "cpu")
+                setupCard(.history, icon: "clock")
             }
         }
     }
@@ -382,26 +456,54 @@ struct ArchiveHub: View {
                 .help(ECUL10n.choose("自动检测支持的客户端，点击立即刷新。扫描不会修改配置。",
                                      "Checks supported clients automatically. Click to rescan without changing settings."))
             } else if navigation.section == .history {
-                TextField(ECUL10n.text("搜索任务"), text: $historySearch)
-                    .modifier(SettingsInputSurface()).frame(width: 112)
-                let count = HistoryIndex.filter(state.tasks, matching: historySearch).count
-                Text(ECUL10n.choose("\(count) 项", "\(count)"))
-                    .foregroundStyle(SettingsPalette.accent).font(.system(size:13,weight:.semibold))
-            } else if navigation.section == .controls {
+                historyActions
+            } else if case .task(let id) = navigation.screen,
+                      let task = state.tasks.first(where: { $0.id == id }), task.canRemoveFromHistory {
+                Button { askToRemove(HistoryRemoval(task: task)) } label: {
+                    Label(ECUL10n.choose("删除记录", "Delete record"), systemImage: "trash")
+                }.buttonStyle(SkyButton(danger: true))
+                    .disabled(preview)
+                    .accessibilityIdentifier("history.deleteDetail")
+            } else if navigation.section == .model && !preview && !needsStart {
+                Button(state.status == .connected ? ECUL10n.text("重新连接") : ECUL10n.text("连接")) {
+                    state.connect()
+                }
+                .buttonStyle(SkyButton(main: true, width: 90))
+                .disabled(state.inputPaused || state.status == .connecting || state.live || state.current != nil)
+            } else if navigation.section == .controls && deck == .advanced {
                 Button { showNotice.toggle() } label: { Label(ECUL10n.text("状态预览"),systemImage:"rectangle.inset.filled") }
                     .buttonStyle(SkyButton())
-                    .popover(isPresented:$showNotice,arrowEdge:.bottom) { StatusPreview(edge:state.edgeGlow).frame(width:400,height:268) }
+                    .wingpinPopup(isPresented: $showNotice, size: .init(width: 400, height: 268)) {
+                        StatusPreview(edge: state.edgeGlow)
+                    }
             }
         }.frame(height:34)
+        .overlay {
+            if navigation.section == .controls {
+                SettingsDeckPicker(selection: $deck).frame(width: 236)
+            } else if navigation.section == .model {
+                SettingsDeckPicker(selection: $modelDeck).frame(width: 236)
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
         switch navigation.screen {
         case .list: sections
         case .section(.connections): connections
-        case .section(.controls): scroll { controls }
+        case .section(.controls):
+            VStack(spacing: 8) {
+                scroll { controls }
+                    .id(deck)
+                    .transition(.opacity)
+            }
+            .animation(reduced ? nil : .easeOut(duration: 0.15), value: deck)
         case .section(.access): access
-        case .section(.model): scroll { models }
+        case .section(.model):
+            VStack(spacing: 8) {
+                scroll { models }.id(modelDeck).transition(.opacity)
+            }
+            .animation(reduced ? nil : .easeOut(duration: 0.15), value: modelDeck)
         case .section(.history): history
         case .task(let id): taskDetail(id)
         }
@@ -414,87 +516,96 @@ struct ArchiveHub: View {
         }.scrollBounceBehavior(.basedOnSize)
     }
 
-    private var connections:some View {
+    private var connections: some View {
         let clients = links.clients
-        return VStack(alignment:.leading,spacing:0) {
-            HStack(spacing:0) {
-                Text(ECUL10n.text("本机应用")).frame(maxWidth:.infinity,alignment:.leading)
-                Text(ECUL10n.text("桌面工具")).frame(width:90)
-                Text(ECUL10n.choose("任务模型", "Model")).frame(width:70)
-            }.font(.system(size:13,weight:.bold)).foregroundStyle(SettingsPalette.ink)
-                .padding(.horizontal,8).frame(height:33)
-                .background { SettingsGlass(radius: 12) }
-            ScrollView {
-                LazyVStack(spacing:0) {
-                    ForEach(clients) { row in
-                        connectionRow(row)
-                        if row.id != clients.last?.id { Rectangle().fill(SettingsPalette.divider).frame(height:1) }
-                    }
-                }
-                .background { SettingsGlass() }
-                .padding(.top, 8)
-            }.scrollBounceBehavior(.basedOnSize)
-            .overlay {
-                if clients.isEmpty && !links.scanning {
-                    Text(links.scanFailed ? ECUL10n.text("暂时无法读取本机应用") : ECUL10n.text("尚未检测到支持的客户端")).font(.system(size:15,weight:.medium))
+        return ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 270), spacing: 10)], spacing: 10) {
+                ForEach(clients) { item in connectionCard(item) }
+            }.padding(.bottom, 4)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .overlay {
+            if clients.isEmpty {
+                if links.scanning {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text(links.scanFailed ? ECUL10n.text("暂时无法读取本机应用") :
+                         ECUL10n.text("尚未检测到支持的客户端"))
+                        .font(.system(size: 15, weight: .medium))
                         .padding(.horizontal, 16).padding(.vertical, 14)
-                        .background { SettingsGlass() }
+                        .modifier(SettingsPanel())
                 }
             }
         }
     }
 
-    private func connectionRow(_ item:HarnessEntry) -> some View {
-        HStack(spacing:0) {
-            HStack(spacing:7) {
-                if item.icon.isEmpty {
-                    Image(systemName:"terminal.fill").font(.system(size:17)).foregroundStyle(SettingsPalette.accent).frame(width:24)
-                } else {
-                    Image(nsImage:NSWorkspace.shared.icon(forFile:item.icon)).resizable()
-                        .interpolation(.high).frame(width:24,height:24)
+    private func connectionCard(_ item: HarnessEntry) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                HStack(spacing:7) {
+                    if item.icon.isEmpty {
+                        Image(systemName:"terminal.fill").font(.system(size:17)).foregroundStyle(SettingsPalette.accent).frame(width:24)
+                    } else {
+                        Image(nsImage:NSWorkspace.shared.icon(forFile:item.icon)).resizable()
+                            .interpolation(.high).frame(width:32,height:32)
+                    }
+                    VStack(alignment:.leading,spacing:2) {
+                        Text(item.title).font(.system(size:17,weight:.semibold)).lineLimit(2).minimumScaleFactor(0.9)
+                        if !item.variant.isEmpty {
+                            Text(ECUL10n.text(item.variant)).font(.system(size:12,weight:.medium))
+                                .foregroundStyle(SettingsPalette.hint).lineLimit(1).minimumScaleFactor(0.84)
+                        }
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                if let running = item.applicationRunning {
+                    Text(running ? ECUL10n.choose("运行中", "Running") : ECUL10n.choose("未运行", "Closed"))
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(running ? SettingsPalette.positive : SettingsPalette.hint)
+                        .fixedSize()
                 }
-                VStack(alignment:.leading,spacing:2) {
-                    Text(item.title).font(.system(size:13,weight:.semibold)).lineLimit(2).minimumScaleFactor(0.9)
-                    if !item.clientDetail.isEmpty {
-                        Text(item.clientDetail).font(.system(size:11,weight:.medium))
-                            .foregroundStyle(SettingsPalette.hint).lineLimit(1).minimumScaleFactor(0.84)
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 7) {
+                Group {
+                    if links.busy == item.id {
+                        ProgressView().controlSize(.small)
+                    } else if item.installed {
+                        WingpinMenuButton(harnessMenu(item)) { open in
+                            HStack(spacing: 5) {
+                                Label(item.toolLabel, systemImage: item.running ? "checkmark.circle.fill" : "clock")
+                                Image(systemName: open ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 9).frame(minHeight: 30)
+                            .modifier(SettingsButtonSurface(radius: 12))
+                        }.fixedSize()
+                    } else if item.canRegister {
+                        Button(item.buttonLabel) { links.change(item,swap:swap) }
+                            .buttonStyle(SkyButton(width:74))
+                            .accessibilityLabel(item.toolLabel)
+                            .help(item.buttonLabel != item.toolLabel ? item.toolLabel :
+                                    item.hasSkill ? ECUL10n.text("添加 MCP 工具和操作技能") : ECUL10n.text("添加 MCP 工具和初始化指引"))
+                    } else {
+                        Text(item.toolLabel).font(.system(size:13,weight:.medium)).foregroundStyle(SettingsPalette.hint)
                     }
                 }
-            }.frame(maxWidth:.infinity,alignment:.leading)
-            Group {
-                if links.busy == item.id {
-                    ProgressView().controlSize(.small)
-                } else if item.installed {
-                    Menu {
-                        if item.hasSkill { Text(ECUL10n.text("已安装操作技能")) }
-                        if !item.running { Text(ECUL10n.text("请重启客户端或刷新工具")) }
-                        Button(ECUL10n.text("断开接入"),role:.destructive) { links.change(item,swap:swap) }
-                    } label:{
-                        Label(item.toolLabel,systemImage:item.running ? "checkmark.circle.fill" : "clock")
-                    }.menuStyle(.borderlessButton).fixedSize()
-                } else if item.canRegister {
-                    Button(item.buttonLabel) { links.change(item,swap:swap) }
-                        .buttonStyle(SkyButton(width:74))
-                        .accessibilityLabel(item.toolLabel)
-                        .help(item.buttonLabel != item.toolLabel ? item.toolLabel :
-                                item.hasSkill ? ECUL10n.text("添加 MCP 工具和操作技能") : ECUL10n.text("添加 MCP 工具和初始化指引"))
-                } else {
-                    Text(item.toolLabel).font(.system(size:13,weight:.medium)).foregroundStyle(SettingsPalette.hint)
-                }
-            }.frame(width:90)
-            Group {
+                Spacer(minLength: 0)
                 if item.supportsModel {
                     let chosen = state.provider == item.planner
-                    Button(chosen ? ECUL10n.text("已选用") : ECUL10n.text("选用")) { selectModel(item.planner) }
-                        .buttonStyle(SkyButton(main:chosen,width:60))
-                        .help(preview ? ECUL10n.text("设为安装后使用的任务模型") : ECUL10n.text("选为任务模型"))
-                } else {
-                    Text("—").foregroundStyle(SettingsPalette.hint)
-                        .help(item.id == "claude-code" ? ECUL10n.text("任务规划需要安装独立的 Claude Code 命令行") : ECUL10n.text("未检测到可用的模型接口"))
+                    Button(chosen ? ECUL10n.choose("已设为模型", "Selected") :
+                            ECUL10n.choose("设为任务模型", "Use for tasks")) {
+                        selectModel(item.planner)
+                    }
+                    .buttonStyle(SkyButton(main: chosen))
+                    .help(preview ? ECUL10n.text("设为安装后使用的任务模型") : ECUL10n.text("选为任务模型"))
                 }
-            }.frame(width:70)
-        }.padding(.horizontal,8).frame(height:46)
-            .disabled(links.busy != nil || links.scanFailed)
+            }
+        }
+        .padding(15).frame(maxWidth: .infinity, minHeight: 137, alignment: .topLeading)
+        .modifier(SettingsPanel())
+        .disabled(links.busy != nil || links.scanFailed)
+        .help(item.clientDetail)
     }
 
     private func selectModel(_ name:String) {
@@ -516,6 +627,18 @@ struct ArchiveHub: View {
         keyDraft = KeychainDraft()
     }
 
+    private func harnessMenu(_ item: HarnessEntry) -> [WingpinMenu.Item] {
+        var items: [WingpinMenu.Item] = []
+        if item.hasSkill { items.append(.init(ECUL10n.text("已安装操作技能"), symbol: "checkmark.seal")) }
+        if !item.running { items.append(.init(ECUL10n.text("请重启客户端或刷新工具"), symbol: "arrow.clockwise")) }
+        items.append(.init(ECUL10n.text("断开接入"), symbol: "link", destructive: true) {
+            guard links.busy == nil,
+                  let current = links.rows.first(where: { $0.id == item.id && $0.installed }) else { return }
+            links.change(current, swap: swap)
+        })
+        return items
+    }
+
     private func providerTitle(_ value:String) -> String {
         switch value {
         case "MCP": return ECUL10n.text("由接入的客户端操作")
@@ -526,111 +649,222 @@ struct ArchiveHub: View {
         }
     }
 
-    @ViewBuilder private var controls:some View {
-        HubBlock(title: ECUL10n.text("界面语言")) {
+    @ViewBuilder private var controls: some View {
+        switch deck {
+        case .common:
+            VStack(spacing: 10) {
+                HStack(alignment: .top, spacing: 10) {
+                    languageTile.frame(width: 299)
+                    DisplaySwitchTile(name: ECUL10n.text("显示指针"), symbol: "cursorarrow", isOn: $state.showBuddy)
+                }
+                HStack(alignment: .top, spacing: 10) {
+                    qualityTile
+                    safetyTiles
+                }
+            }
+        case .advanced:
+            VStack(alignment: .leading, spacing: 10) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                    effectsTiles
+                    tuningTiles
+                }
+                HStack {
+                    Text(ECUL10n.text("快捷键"))
+                        .font(.system(size: 18, weight: .semibold))
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if !preview && !needsStart {
+                        Button {
+                            recordingShortcut = nil
+                            done()
+                            state.runOnboarding()
+                        } label: {
+                            Label(ECUL10n.text("新手引导"), systemImage: "sparkles.rectangle.stack")
+                        }.buttonStyle(SkyButton())
+                    }
+                }.padding(.top, 8)
+                shortcutTiles
+            }
+        }
+    }
+
+    private var languageTile: some View {
+        SettingsTile(name: ECUL10n.text("界面语言"), symbol: "globe") {
             Picker(ECUL10n.text("界面语言"), selection: $state.interfaceLanguage) {
                 languageOptions
             }
-            // NSSegmentedControl caches labels by segment ID. Rebuild only
-            // this control, never the window or the page with unsaved drafts.
+            // NSSegmentedControl caches menu names. Only recreate this picker.
             .pickerStyle(.segmented).labelsHidden().id(ECUL10n.language)
-            .frame(maxWidth: .infinity, minHeight: 37).disabled(preview)
+            .disabled(preview)
         }
-        HubBlock(title:ECUL10n.text("指针与屏幕")) {
-            HubRow(name:ECUL10n.text("显示指针"),symbol:"cursorarrow") {
-                Toggle(ECUL10n.text("显示指针"),isOn:$state.showBuddy).labelsHidden()
-            }
-            HubRow(name:ECUL10n.text("滑动尾迹"),symbol:"wind") {
-                Toggle(ECUL10n.text("滑动尾迹"),isOn:$state.cursorTrail).labelsHidden()
-            }
-            HubRow(name:ECUL10n.text("点击特效"),symbol:"sparkles") {
-                Picker(ECUL10n.text("点击特效"),selection:$state.sparkLevel) {
-                    Text(ECUL10n.choose("光环与碎光", "Ring & sparks")).tag(SparkLevel.full)
-                    Text(ECUL10n.text("轻量")).tag(SparkLevel.subtle)
-                    Text(ECUL10n.choose("关闭", "Off")).tag(SparkLevel.off)
-                }.labelsHidden().id(ECUL10n.language).frame(width:135)
-            }
-            HubRow(name:ECUL10n.text("渐变屏幕边缘"),symbol:"rectangle.inset.filled") {
-                Toggle(ECUL10n.text("渐变屏幕边缘"),isOn:$state.edgeGlow).labelsHidden()
-            }
-            HubRow(name:ECUL10n.text("传输画质"),symbol:"sparkles.tv") {
-                Picker(ECUL10n.text("传输画质"),selection:$state.captureQuality) {
-                    ForEach(CaptureQuality.allCases,id:\.self) { Text($0.localizedTitle).tag($0) }
-                }.labelsHidden().id(ECUL10n.language).frame(width:140)
-                    .help(ECUL10n.text("流畅/标准适合日常点击，延迟最低；高清/原画 4K 适合密集小字与精细排版，编码耗时更高。"))
+    }
+
+    var qualityChoice: WingpinChoice<CaptureQuality> {
+        WingpinChoice(ECUL10n.text("传输画质"), selection: $state.captureQuality,
+                      choices: CaptureQuality.allCases, symbol: { _ in "display" }) { $0.localizedTitle }
+    }
+
+    private var qualityTile: some View {
+        SettingsTile(name:ECUL10n.text("传输画质"),symbol:"sparkles.tv") {
+            qualityChoice.frame(width: 154)
+                .help(ECUL10n.text("流畅/标准适合日常点击，延迟最低；高清/原画 4K 适合密集小字与精细排版，编码耗时更高。"))
+        }
+    }
+
+    @ViewBuilder private var safetyTiles: some View {
+        SettingsTile(name:ECUL10n.text("允许前台控制"),symbol:"keyboard") {
+            Toggle(ECUL10n.text("允许前台控制"),isOn:Binding(get:{ state.driveConsent },set:{ on in
+                if on { promptDrive = true } else { state.driveConsent = false }
+            })).labelsHidden().disabled(preview)
+        }
+        SettingsTile(name:ECUL10n.text("操作前确认"),symbol:"checkmark.shield") {
+            Toggle(ECUL10n.text("操作前确认"),isOn:$state.confirmRisky).labelsHidden()
+                .help(ECUL10n.text("关闭后跳过一般输入与高风险操作确认弹窗；关闭窗口或退出应用仍会询问"))
+        }
+    }
+
+    @ViewBuilder private var effectsTiles: some View {
+        DisplaySwitchTile(name: ECUL10n.text("滑动尾迹"), symbol: "wind", isOn: $state.cursorTrail)
+        SettingsTile(name:ECUL10n.text("点击特效"),symbol:"sparkles") {
+            WingpinChoice(ECUL10n.text("点击特效"), selection: $state.sparkLevel, choices: SparkLevel.allCases,
+                          symbol: { $0 == .full ? "sparkles" : $0 == .subtle ? "circle.dotted" : "circle.slash" }) {
+                switch $0 {
+                case .full: return ECUL10n.choose("光环与碎光", "Ring & sparks")
+                case .subtle: return ECUL10n.text("轻量")
+                case .off: return ECUL10n.choose("关闭", "Off")
+                }
+            }.frame(width: 154)
+        }
+        DisplaySwitchTile(name: ECUL10n.text("渐变屏幕边缘"), symbol: "rectangle.inset.filled", isOn: $state.edgeGlow)
+    }
+
+    @ViewBuilder private var tuningTiles: some View {
+        SettingsTile(name:ECUL10n.text("游戏模式"),symbol:"gamecontroller.fill") {
+            Toggle(ECUL10n.text("游戏模式"),isOn:$state.gameMode).labelsHidden()
+                .help(ECUL10n.text("立即投递拖动，操作时加快画面刷新"))
+        }
+        if state.supportsRealtimeVisual {
+            SettingsTile(name:ECUL10n.text("显示实时视觉控制"),symbol:"video.badge.checkmark") {
+                Toggle(ECUL10n.text("显示实时视觉控制"),isOn:$state.showRealtimeVisualOption).labelsHidden()
+                    .help(ECUL10n.text("在控制台展示实时视觉控制开关与单应用提示，可随时关闭以免打扰"))
             }
         }
-        HubBlock(title:ECUL10n.text("操控")) {
-            HubRow(name:ECUL10n.text("游戏模式"),symbol:"gamecontroller.fill") {
-                Toggle(ECUL10n.text("游戏模式"),isOn:$state.gameMode).labelsHidden()
-                    .help(ECUL10n.text("立即投递拖动，操作时加快画面刷新"))
+        SettingsTile(name:ECUL10n.text("连续失败上限"),symbol:"arrow.clockwise") {
+            HStack(spacing:8) {
+                Text(ECUL10n.choose("\(state.maxConsecutiveRefusals) 次", "\(state.maxConsecutiveRefusals)"))
+                    .font(.system(size:16,weight:.medium,design:.rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(SettingsPalette.hint)
+                Stepper(ECUL10n.text("连续失败上限"),value:$state.maxConsecutiveRefusals,in:SessionCreate.minMaxConsecutiveRefusals...SessionCreate.maxMaxConsecutiveRefusals)
+                    .labelsHidden()
             }
-            if state.supportsRealtimeVisual {
-                HubRow(name:ECUL10n.text("显示实时视觉控制"),symbol:"video.badge.checkmark") {
-                    Toggle(ECUL10n.text("显示实时视觉控制"),isOn:$state.showRealtimeVisualOption).labelsHidden()
-                        .help(ECUL10n.text("在控制台展示实时视觉控制开关与单应用提示，可随时关闭以免打扰"))
+            .help(ECUL10n.text("确认未发送的安全拒绝或过时画面连续达到此次数时才暂停（默认 8 次，范围 1–30）；结果不明的操作仍立即暂停"))
+        }
+    }
+
+    private var shortcutTiles: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                SettingsTile(name: ECUL10n.text("打开控制台"), symbol: "macwindow") {
+                    ShortcutRecorder(slot: .open, active: $recordingShortcut, current: state.companion.open,
+                                     others: [state.companion.talk, state.companion.stop], clearable: true) {
+                        state.companion.open = $0
+                    }
+                }
+                SettingsTile(name: ECUL10n.text("按住说话"), symbol: "mic.fill") {
+                    ShortcutRecorder(slot: .talk, active: $recordingShortcut, current: state.companion.talk,
+                                     others: [state.companion.open, state.companion.stop], clearable: false) {
+                        if let key = $0 { state.companion.talk = key }
+                    }
                 }
             }
-            HubRow(name:ECUL10n.text("允许前台控制"),symbol:"keyboard") {
-                Toggle(ECUL10n.text("允许前台控制"),isOn:Binding(get:{ state.driveConsent },set:{ on in
-                    if on { promptDrive = true } else { state.driveConsent = false }
-                })).labelsHidden().disabled(preview)
-            }
-            HubRow(name:ECUL10n.text("操作前确认"),symbol:"checkmark.shield") {
-                Toggle(ECUL10n.text("操作前确认"),isOn:$state.confirmRisky).labelsHidden()
-                    .help(ECUL10n.text("关闭后跳过一般输入与高风险操作确认弹窗；关闭窗口或退出应用仍会询问"))
-            }
-            HubRow(name:ECUL10n.text("连续失败上限"),symbol:"arrow.clockwise") {
-                HStack(spacing:8) {
-                    Text(ECUL10n.choose("\(state.maxConsecutiveRefusals) 次", "\(state.maxConsecutiveRefusals)"))
-                        .font(.system(size:13,weight:.medium,design:.rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(SettingsPalette.hint)
-                    Stepper(ECUL10n.text("连续失败上限"),value:$state.maxConsecutiveRefusals,in:SessionCreate.minMaxConsecutiveRefusals...SessionCreate.maxMaxConsecutiveRefusals)
-                        .labelsHidden()
+            HStack(spacing: 10) {
+                SettingsTile(name: ECUL10n.text("快速停止"), symbol: "stop.circle") {
+                    ShortcutRecorder(slot: .stop, active: $recordingShortcut, current: state.companion.stop,
+                                     others: [state.companion.open, state.companion.talk], clearable: true) {
+                        state.companion.stop = $0
+                    }
                 }
-                .help(ECUL10n.text("确认未发送的安全拒绝或过时画面连续达到此次数时才暂停（默认 8 次，范围 1–30）；结果不明的操作仍立即暂停"))
-            }
-            HubRow(name:ECUL10n.text("停止操作"),symbol:"stop.circle") {
-                Text("Esc × 2").font(.system(size:14,weight:.semibold,design:.rounded)).foregroundStyle(SettingsPalette.accent)
-            }
-            if !preview && !needsStart {
-                HubRow(name:ECUL10n.text("新手引导"),symbol:"sparkles.rectangle.stack") {
-                    Button(ECUL10n.text("打开引导")) {
-                        done()
-                        state.runOnboarding()
+                SettingsTile(name: ECUL10n.choose("默认快捷键", "Default shortcuts"), symbol: "arrow.counterclockwise") {
+                    Button {
+                        recordingShortcut = nil
+                        proposedKeys = .init(symbolicHotKeys: AppState.symbolicHotKeys,
+                                             keyboardSources: AppState.keyboardSources)
+                    } label: {
+                        Label(ECUL10n.choose("查看并恢复", "Review and restore"), systemImage: "keyboard")
                     }.buttonStyle(SkyButton())
                 }
             }
         }
-        HubBlock(title:ECUL10n.text("快捷键")) {
-            HubRow(name:ECUL10n.text("打开控制台")) {
-                ShortcutRecorder(current:state.companion.open,others:[state.companion.talk,state.companion.stop],clearable:true) {
-                    state.companion.open = $0
+        .disabled(preview)
+        .wingpinPopup(isPresented: Binding(get: { proposedKeys != nil }, set: { if !$0 { proposedKeys = nil } }),
+                      size: .init(width: 390, height: 254), dialog: true) {
+            if let keys = proposedKeys {
+                WingpinQuestion(title: ECUL10n.choose("恢复默认快捷键？", "Restore default shortcuts?"),
+                                message: ECUL10n.choose(
+                                    "打开控制台  \(keys.open.display)\n按住说话  \(keys.talk.display)\n快速停止  Esc × 2\n\n会移除额外的停止快捷键，其他设置保持不变。",
+                                    "Open console  \(keys.open.display)\nPush to talk  \(keys.talk.display)\nQuick stop  Esc × 2\n\nThis removes the extra stop shortcut and keeps all other settings."),
+                                confirm: ECUL10n.choose("恢复默认", "Restore defaults"), symbol: "keyboard",
+                                cancel: { proposedKeys = nil }) {
+                    guard !preview, proposedKeys != nil else { return }
+                    proposedKeys = nil
+                    state.restoreShortcuts(keys)
                 }
             }
-            HubRow(name:ECUL10n.text("按住说话")) {
-                ShortcutRecorder(current:state.companion.talk,others:[state.companion.open,state.companion.stop],clearable:false) {
-                    if let key=$0 {state.companion.talk=key}
+        }
+    }
+
+    private var models: some View {
+        // Use eager stacks for both providers, so draft/key field identity is
+        // independent of scrolling and so keyboard traversal is predictable.
+        VStack(alignment: .leading, spacing: 10) {
+            if modelDeck == .advanced {
+                personalPreferences
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    taskSettings
+                    liveSettings
                 }
             }
-            HubRow(name:ECUL10n.text("快速停止")) {
-                ShortcutRecorder(current:state.companion.stop,others:[state.companion.open,state.companion.talk],clearable:true) {
-                    state.companion.stop = $0
+        }
+    }
+
+    @ViewBuilder private var personalPreferences: some View {
+        if state.provider == "MCP" { personalSettings }
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 258), spacing: 10)], spacing: 10) {
+            SettingsTile(name: ECUL10n.text("记住任务偏好"), symbol: "bookmark", height: 99) {
+                Toggle(ECUL10n.text("记住任务偏好"), isOn: $state.companion.memoryEnabled).labelsHidden()
+            }
+            SettingsTile(name: ECUL10n.text("本地语音识别"), symbol: "waveform", height: 99) {
+                Toggle(ECUL10n.text("本地语音识别"), isOn: Binding(
+                    get: { state.voiceLocal }, set: { state.setVoiceLocal($0) })).labelsHidden()
+            }
+            if let offline = LocalSpeechModel.named(state.speechModel) {
+                SettingsTile(name: offline.name, symbol: "waveform", height: 99) {
+                    Button(ECUL10n.choose("停用离线模型", "Disable offline model")) {
+                        state.speechModel = ""
+                    }.buttonStyle(SkyButton())
                 }
             }
         }.disabled(preview)
+        if state.voiceKeptLocal {
+            Label(ECUL10n.text(Self.localVoiceNote), systemImage: "mic.slash")
+                .font(.system(size: 14)).foregroundStyle(SettingsPalette.caution)
+        }
     }
 
-    @ViewBuilder private var models:some View {
-        HubBlock(title:ECUL10n.text("任务规划")) {
-            HubRow(name:ECUL10n.text("来源"),symbol:"cpu") {
-                Picker(ECUL10n.text("来源"),selection:Binding(get:{state.provider},set:selectModel)) {
-                    ForEach(choices,id:\.self) { Text(providerTitle($0)).tag($0) }
-                }.labelsHidden().id(ECUL10n.language).frame(width:174)
+    var sourceChoice: WingpinChoice<String> {
+        WingpinChoice(ECUL10n.text("来源"), selection: Binding(get: { state.provider }, set: selectModel),
+                      choices: choices, title: providerTitle)
+    }
+
+    private var taskSettings: some View {
+        ModelPanel(title: ECUL10n.text("任务规划"), symbol: "cpu") {
+            Group {
+                sourceChoice
             }
             if state.provider != "MCP" && state.provider != "Demo" {
-                HubRow(name:ECUL10n.text("模型")) {
+                ModelField(name:ECUL10n.text("模型")) {
                     TextField(ECUL10n.text("模型名称"),text:$modelDraft).modifier(SettingsInputSurface())
                         .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
                     Button(ECUL10n.text("保存")) {
@@ -640,71 +874,51 @@ struct ArchiveHub: View {
                     }.buttonStyle(SkyButton()).disabled(preview || modelDraft==state.model || modelDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
             }
+            if state.provider == "MCP" {
+                Button(ECUL10n.text("接入中心")) { navigation.show(.connections) }.buttonStyle(SkyButton())
+                Button(ECUL10n.choose("并行自备 API", "Personal API")) { modelDeck = .advanced }
+                    .buttonStyle(SkyButton())
+            }
             if state.provider=="Demo" { Text(ECUL10n.text(Self.demoLine)).font(.system(size:13)).frame(maxWidth:.infinity,alignment:.leading) }
             if let account=BrainLaunch.provider(named:state.provider).keyAccount {
-                HubRow(name:ECUL10n.text("API 密钥"),symbol:"key") {
+                ModelField(name:ECUL10n.text("API 密钥"),symbol:"key") {
                     keyEditor(account, draft: $keyDraft) { state.keySaved(account: account) }
                 }
                 catalog(for: account, selected: modelDraft) { modelDraft = $0 }
             }
         }
-        if state.provider=="MCP" {
-            HubBlock(title:ECUL10n.text("客户端")) {
-                HubRow(name:ECUL10n.text("从客户端发起桌面操作")) {
-                    Button(ECUL10n.text("接入中心")) { navigation.show(.connections) }.buttonStyle(SkyButton())
-                }
+    }
+
+    private var personalSettings: some View {
+        let personalOptions = [""] + choices.filter { $0 != "MCP" && $0 != "Demo" }
+        return ModelPanel(title: ECUL10n.choose("并行自备 API", "Personal API"), symbol: "sparkles", minHeight: 105) {
+            Group {
+                WingpinChoice(ECUL10n.text("自备来源"), selection: Binding(get:{ state.personalProvider },set:{ next in
+                    state.personalProvider = next
+                    state.personalModel = next.isEmpty ? "" : ModelChoice.preselectedModel(provider: next)
+                    personalModelDraft = state.personalModel
+                    personalKeyDraft = KeychainDraft()
+                    if !preview { state.brainSettingsChanged() }
+                }), choices: personalOptions) { $0.isEmpty ? ECUL10n.text("不启用") : providerTitle($0) }
             }
-            let personalOptions = [""] + choices.filter { $0 != "MCP" && $0 != "Demo" }
-            HubBlock(title:ECUL10n.text("并行自备 API（MCP 运行时仍可发任务）")) {
-                HubRow(name:ECUL10n.text("自备来源"),symbol:"sparkles") {
-                    Picker(ECUL10n.text("自备来源"),selection:Binding(get:{ state.personalProvider },set:{ next in
-                        state.personalProvider = next
-                        state.personalModel = next.isEmpty ? "" : ModelChoice.preselectedModel(provider: next)
-                        personalModelDraft = state.personalModel
-                        personalKeyDraft = KeychainDraft()
+            if !state.personalProvider.isEmpty {
+                ModelField(name:ECUL10n.text("自备模型")) {
+                    TextField(ECUL10n.text("模型名称"),text:$personalModelDraft).modifier(SettingsInputSurface())
+                        .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
+                    Button(ECUL10n.text("保存")) {
+                        state.personalModel = personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
                         if !preview { state.brainSettingsChanged() }
-                    })) {
-                        ForEach(personalOptions,id:\.self) { opt in
-                            Text(opt.isEmpty ? ECUL10n.text("不启用") : providerTitle(opt)).tag(opt)
-                        }
-                    }.labelsHidden().id(ECUL10n.language).frame(width:168)
+                        links.message(ECUL10n.text("已保存自备模型"))
+                    }.buttonStyle(SkyButton()).disabled(preview || personalModelDraft == state.personalModel || personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                 }
-                if !state.personalProvider.isEmpty {
-                    HubRow(name:ECUL10n.text("自备模型")) {
-                        TextField(ECUL10n.text("模型名称"),text:$personalModelDraft).modifier(SettingsInputSurface())
-                            .frame(minWidth: 110, idealWidth: 165, maxWidth: 170)
-                        Button(ECUL10n.text("保存")) {
-                            state.personalModel = personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines)
-                            if !preview { state.brainSettingsChanged() }
-                            links.message(ECUL10n.text("已保存自备模型"))
-                        }.buttonStyle(SkyButton()).disabled(preview || personalModelDraft == state.personalModel || personalModelDraft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
-                    }
-                    if let pAccount = BrainLaunch.provider(named: state.personalProvider).keyAccount {
-                        HubRow(name:ECUL10n.text("自备密钥"),symbol:"key") {
-                            keyEditor(pAccount, draft: $personalKeyDraft) {
-                                state.keySaved(account: pAccount)
-                            }
+                if let pAccount = BrainLaunch.provider(named: state.personalProvider).keyAccount {
+                    ModelField(name:ECUL10n.text("自备密钥"),symbol:"key") {
+                        keyEditor(pAccount, draft: $personalKeyDraft) {
+                            state.keySaved(account: pAccount)
                         }
-                        catalog(for: pAccount, selected: personalModelDraft) { personalModelDraft = $0 }
                     }
+                    catalog(for: pAccount, selected: personalModelDraft) { personalModelDraft = $0 }
                 }
-            }
-        }
-        liveSettings
-        HubBlock(title:ECUL10n.text("个人设置")) {
-            HubRow(name:ECUL10n.text("记住任务偏好"),symbol:"bookmark") {
-                Toggle(ECUL10n.text("记住任务偏好"),isOn:$state.companion.memoryEnabled).labelsHidden()
-            }
-            HubRow(name:ECUL10n.text("本地语音识别"),symbol:"waveform") {
-                Toggle(ECUL10n.text("本地语音识别"),isOn:Binding(get:{state.voiceLocal},set:{state.setVoiceLocal($0)})).labelsHidden()
-            }
-            if state.voiceKeptLocal {Text(ECUL10n.text(Self.localVoiceNote)).font(.system(size:13)) }
-        }.disabled(preview)
-        if !preview && !needsStart {
-            HStack {
-                Spacer()
-                Button(state.status == .connected ? ECUL10n.text("重新连接"):ECUL10n.text("连接")) { state.connect() }
-                    .buttonStyle(SkyButton(main:true,width:90))
             }
         }
     }
@@ -713,19 +927,18 @@ struct ArchiveHub: View {
         let current = state.liveProvider
         let choices = LiveProviders.appChoices + (LiveProviders.appChoices.contains(current) ? [] : [current])
         let account = LiveProviders.keyAccount(current)
-        return HubBlock(title: ECUL10n.text("实时协作")) {
-            HubRow(name: ECUL10n.text("实时模型"), symbol: "waveform.badge.mic") {
-                Picker(ECUL10n.text("实时模型"), selection: Binding(get: { state.liveProvider }, set: { value in
+        return ModelPanel(title: ECUL10n.text("实时协作"), symbol: "waveform.badge.mic") {
+            Group {
+                WingpinChoice(ECUL10n.text("实时模型"), selection: Binding(get: { state.liveProvider }, set: { value in
+                    guard !preview, !state.live else { return }
                     liveKeyDraft = KeychainDraft()
                     requestedLiveCatalog = LiveProviders.keyAccount(value)
                     state.setLiveProvider(value)
-                })) {
-                    ForEach(choices, id: \.self) { value in
-                        Text(value.split(separator: ":").last.map(String.init) ?? value).tag(value)
-                    }
-                }.labelsHidden().id(ECUL10n.language).frame(width: 168).disabled(preview || state.live)
+                }), choices: choices) { value in
+                    value.split(separator: ":").last.map(String.init) ?? value
+                }.disabled(preview || state.live)
             }
-            HubRow(name: ECUL10n.text("实时密钥"), symbol: "key") {
+            ModelField(name: ECUL10n.text("实时密钥"), symbol: "key") {
                 keyEditor(account, draft: $liveKeyDraft) { state.liveKeySaved() }
                     .disabled(state.live)
             }
@@ -802,15 +1015,20 @@ struct ArchiveHub: View {
         perms.poll()
     }
 
-    private func grant(_ name:String,icon:String,pane:String,ok:Bool) -> some View {
-        HubRow(name:name,symbol:icon) {
-            if ok && !sampleAccess {
-                Label(ECUL10n.text("已允许"),systemImage:"checkmark.circle.fill")
-                    .font(.system(size:13,weight:.medium)).foregroundStyle(SettingsPalette.positive)
-            } else {
-                Button(preview ? ECUL10n.text("安装后设置"):ECUL10n.text("去授权")) {PermissionsModel.open(pane)}
-                    .buttonStyle(SkyButton(width:68)).disabled(sampleAccess)
+    @ViewBuilder private func grant(_ name: String, icon: String, pane: String, ok: Bool) -> some View {
+        SettingsTile(name: name, symbol: icon) { grantAction(pane, ok: ok) }
+    }
+
+    @ViewBuilder private func grantAction(_ pane: String, ok: Bool) -> some View {
+        if ok && !sampleAccess {
+            Label(ECUL10n.text("已允许"), systemImage: "checkmark.circle.fill")
+                .font(.system(size: 13, weight: .medium)).foregroundStyle(SettingsPalette.positive)
+        } else {
+            Button(preview ? ECUL10n.text("安装后设置") : ECUL10n.text("去授权")) {
+                guard !sampleAccess else { return }
+                PermissionsModel.open(pane)
             }
+            .buttonStyle(SkyButton(width: 68)).disabled(sampleAccess)
         }
     }
 
@@ -879,17 +1097,17 @@ struct ArchiveHub: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text("\(idx + 1)")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .frame(width: 16, height: 16)
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .frame(width: 21, height: 21)
                             .background(active ? .white.opacity(0.25) : (passed ? paint(0x0866BC) : SettingsPalette.divider), in: Circle())
                             .foregroundStyle(active || passed ? .white : SettingsPalette.accent)
                         Text(guideTitles[idx])
-                            .font(.system(size: 11.5, weight: active ? .bold : .semibold))
+                            .font(.system(size: 15, weight: active ? .bold : .semibold))
                             .lineLimit(1)
                     }
                     .foregroundStyle(active ? .white : SettingsPalette.ink)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 28)
+                    .frame(height: 34)
                     .background(active ? paint(0x0866BC) : SettingsPalette.selection, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .contentShape(Rectangle())
                 }.buttonStyle(PressStyle())
@@ -901,85 +1119,70 @@ struct ArchiveHub: View {
     private var onboardingStepContent: some View {
         switch onboardingPage {
         case 0:
-            VStack(alignment: .leading, spacing: 12) {
-                HubBlock(title: ECUL10n.text("第一步：设定共享边界与权限")) {
-                    Text(ECUL10n.text("建议先选择「一个应用」，系统只采集该应用画面并对密码框自动打码，其余窗口完全隔离。"))
-                        .font(.system(size: 13)).foregroundStyle(SettingsPalette.hint).padding(.vertical, 4)
-                }
-                accessContent
-            }
+            accessContent
         case 1:
-            VStack(alignment: .leading, spacing: 12) {
-                HubBlock(title: ECUL10n.text("第二步：了解操控模式")) {
-                    guideRow(icon: "cursorarrow.and.square.on.square.dashed", title: ECUL10n.text("后台（默认）"),
-                             detail: ECUL10n.text("使用独立虚拟指针，不抢夺你的真实鼠标，可边看边做别的事。"))
-                    guideRow(icon: "arrow.triangle.2.circlepath", title: ECUL10n.text("自动 / 前台"),
-                             detail: ECUL10n.text("游戏输入、全局快捷键等场景可切入前台，操作完成即自动回后台。"))
-                    guideRow(icon: "hand.tap", title: ECUL10n.text("多键按住与并发点击"),
-                             detail: ECUL10n.text("支持同批多点点击、并发点击多个控件，及 W+Shift 等多键同时按住。"))
+            HStack(alignment: .top, spacing: 10) {
+                guideTile(icon: "cursorarrow.and.square.on.square.dashed", title: ECUL10n.text("后台（默认）"),
+                          detail: ECUL10n.text("使用独立虚拟指针，不抢夺你的真实鼠标，可边看边做别的事。"))
+                guideTile(icon: "arrow.triangle.2.circlepath", title: ECUL10n.text("自动 / 前台"),
+                          detail: ECUL10n.text("游戏输入、全局快捷键等场景可切入前台，操作完成即自动回后台。"))
+                guideTile(icon: "hand.tap", title: ECUL10n.text("多键按住与并发点击"),
+                          detail: ECUL10n.text("支持同批多点点击、并发点击多个控件，及 W+Shift 等多键同时按住。"))
+            }
+            HStack(spacing: 10) {
+                SettingsTile(name: ECUL10n.text("传输画质"), symbol: "sparkles.tv", height: 108) {
+                    qualityChoice.frame(width: 174)
                 }
-                HubBlock(title: ECUL10n.text("画面与安全确认")) {
-                    HubRow(name: ECUL10n.text("传输画质"), symbol: "sparkles.tv") {
-                        Picker(ECUL10n.text("传输画质"), selection: $state.captureQuality) {
-                            ForEach(CaptureQuality.allCases, id: \.self) { Text($0.localizedTitle).tag($0) }
-                        }.labelsHidden().id(ECUL10n.language).frame(width: 140)
-                    }
-                    HubRow(name: ECUL10n.text("操作前确认"), symbol: "checkmark.shield") {
-                        Toggle(ECUL10n.text("操作前确认"), isOn: $state.confirmRisky).labelsHidden()
-                    }
+                SettingsTile(name: ECUL10n.text("操作前确认"), symbol: "checkmark.shield", height: 108) {
+                    Toggle(ECUL10n.text("操作前确认"), isOn: $state.confirmRisky).labelsHidden()
                 }
             }
         case 2:
-            VStack(alignment: .leading, spacing: 12) {
-                HubBlock(title: ECUL10n.text("第三步：接入客户端或使用自备 API")) {
-                    guideRow(icon: "point.3.connected.trianglepath.dotted", title: ECUL10n.text("MCP 客户端接入"),
-                             detail: ECUL10n.text("自动识别 Codex、Claude Code、Gemini CLI、Antigravity、VS Code 等并一键写入配置。"))
-                    guideRow(icon: "sparkles", title: ECUL10n.text("自备 API 并行使用"),
-                             detail: ECUL10n.text("即使正在通过 MCP 协同操作，也能随时用个人 API 在控制台直接下达任务。"))
+            HStack(alignment: .top, spacing: 10) {
+                guideTile(icon: "point.3.connected.trianglepath.dotted", title: ECUL10n.text("MCP 客户端接入"),
+                          detail: ECUL10n.text("自动识别 Codex、Claude Code、Gemini CLI、Antigravity、VS Code 等并一键写入配置。"))
+                guideTile(icon: "sparkles", title: ECUL10n.text("自备 API 并行使用"),
+                          detail: ECUL10n.text("即使正在通过 MCP 协同操作，也能随时用个人 API 在控制台直接下达任务。"))
+            }
+            HStack(spacing: 10) {
+                SettingsTile(name: ECUL10n.text("客户端一键接入"), symbol: "link", height: 108) {
+                    Button(ECUL10n.text("去接入中心")) { navigation.show(.connections) }.buttonStyle(SkyButton())
                 }
-                HubBlock(title: ECUL10n.text("快捷前往")) {
-                    HubRow(name: ECUL10n.text("客户端一键接入"), symbol: "link") {
-                        Button(ECUL10n.text("去接入中心")) { navigation.show(.connections) }.buttonStyle(SkyButton())
-                    }
-                    HubRow(name: ECUL10n.text("配置个人 API 与模型"), symbol: "cpu") {
-                        Button(ECUL10n.text("去任务模型")) { navigation.show(.model) }.buttonStyle(SkyButton())
-                    }
+                SettingsTile(name: ECUL10n.text("配置个人 API 与模型"), symbol: "cpu", height: 108) {
+                    Button(ECUL10n.text("去任务模型")) { navigation.show(.model) }.buttonStyle(SkyButton())
                 }
             }
         default:
-            VStack(alignment: .leading, spacing: 12) {
-                HubBlock(title: ECUL10n.text("第四步：随时接管与安全急停")) {
-                    guideRow(icon: "stop.circle", title: ECUL10n.text("连按两次 Esc 立即急停"),
-                             detail: ECUL10n.text("任何模式下双击 Esc 均会立刻中断所有输入并松开全部按键。"))
-                    guideRow(icon: "cursorarrow.motionlines", title: ECUL10n.text("人类接管优先"),
-                             detail: ECUL10n.text("在前台模式或演示时移动鼠标，控制权会立即交还给你。"))
-                    guideRow(icon: "questionmark.circle", title: ECUL10n.text("随时重看引导"),
-                             detail: ECUL10n.text("日后可在菜单栏右键或「操作体验 → 新手引导」再次打开本向导。"))
-                }
-                HubBlock(title: ECUL10n.text("当前准备状态")) {
-                    HubRow(name: ECUL10n.text("共享方式"), symbol: "rectangle.on.rectangle") {
-                        Text(state.captureMode == .app ? (state.sharedApp ?? ECUL10n.text("待指定应用")) : ECUL10n.text("整个屏幕"))
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsPalette.accent)
-                    }
-                    HubRow(name: ECUL10n.text("主控模式"), symbol: "slider.horizontal.3") {
-                        Text(providerTitle(state.provider))
-                            .font(.system(size: 13, weight: .semibold)).foregroundStyle(SettingsPalette.accent)
-                    }
-                }
+            HStack(alignment: .top, spacing: 10) {
+                guideTile(icon: "stop.circle", title: ECUL10n.text("连按两次 Esc 立即急停"),
+                          detail: ECUL10n.text("任何模式下双击 Esc 均会立刻中断所有输入并松开全部按键。"))
+                guideTile(icon: "cursorarrow.motionlines", title: ECUL10n.text("人类接管优先"),
+                          detail: ECUL10n.text("在前台模式或演示时移动鼠标，控制权会立即交还给你。"))
+                guideTile(icon: "questionmark.circle", title: ECUL10n.text("随时重看引导"),
+                          detail: ECUL10n.text("日后可在菜单栏右键或「操作体验 → 高级设置 → 新手引导」再次打开本向导。"))
             }
+            HStack(spacing: 10) {
+                SettingsTile(name: ECUL10n.text("共享方式"), symbol: "rectangle.on.rectangle", height: 108) {
+                    Text(state.captureMode == .app ? (state.sharedApp ?? ECUL10n.text("待指定应用")) : ECUL10n.text("整个屏幕"))
+                        .lineLimit(2).truncationMode(.middle)
+                }
+                SettingsTile(name: ECUL10n.text("主控模式"), symbol: "slider.horizontal.3", height: 108) {
+                    Text(providerTitle(state.provider))
+                }
+            }.font(.system(size: 16, weight: .medium))
         }
     }
 
-    private func guideRow(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            Image(systemName: icon).font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SettingsPalette.accent).frame(width: 20).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(SettingsPalette.ink)
-                Text(detail).font(.system(size: 12)).foregroundStyle(SettingsPalette.hint)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }.padding(.vertical, 4)
+    private func guideTile(icon: String, title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Image(systemName: icon).font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(SettingsPalette.accent).accessibilityHidden(true)
+            Text(title).font(.system(size: 17, weight: .semibold))
+            Text(detail).font(.system(size: 14)).foregroundStyle(SettingsPalette.hint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(15).frame(maxWidth: .infinity, minHeight: 160, maxHeight: .infinity, alignment: .topLeading)
+        .modifier(SettingsPanel())
     }
 
     private var onboardingFooter: some View {
@@ -1005,36 +1208,66 @@ struct ArchiveHub: View {
         }.padding(.top, 2)
     }
 
-    @ViewBuilder
+    private var capturePicker: some View {
+        Picker(ECUL10n.text("共享范围"), selection: $state.captureMode) {
+            Text(ECUL10n.text("一个应用")).tag(CaptureMode.app)
+            Text(ECUL10n.choose("整个屏幕", "Screen")).tag(CaptureMode.screen)
+        }.pickerStyle(.segmented).labelsHidden().id(ECUL10n.language)
+    }
+
+    private var appPicker: some View {
+        var choices = [""]
+        if let selected = state.sharedApp, !applications.contains(selected) { choices.append(selected) }
+        return WingpinChoice(ECUL10n.text("指定应用"), selection: $state.privateApp,
+                             choices: choices + applications, symbol: { $0.isEmpty ? "macwindow" : "app" }) {
+            $0.isEmpty ? ECUL10n.text("选择正在运行的应用") : $0
+        }
+    }
+
+    private var sourceButton: some View {
+        Button(providerTitle(state.provider)) { navigation.show(.model) }.buttonStyle(SkyButton())
+    }
+
+    @ViewBuilder private var essentialGrants: some View {
+        let seen = InputReadiness.framesSeen(lastFrame: state.session?.lastScreenFrameAt, now: Date())
+        grant(ECUL10n.text("屏幕录制"), icon: "rectangle.dashed", pane: "Privacy_ScreenCapture", ok: perms.screen || seen)
+        grant(ECUL10n.text("辅助功能"), icon: "cursorarrow.click", pane: "Privacy_Accessibility", ok: perms.accessibility)
+    }
+
     private var accessContent: some View {
-        HubBlock(title:ECUL10n.text("共享范围")) {
-            HubRow(name:ECUL10n.text("画面"),symbol:"rectangle.on.rectangle") {
-                Picker(ECUL10n.text("共享范围"),selection:$state.captureMode) {
-                    Text(ECUL10n.text("一个应用")).tag(CaptureMode.app)
-                    Text(ECUL10n.choose("整个屏幕", "Screen")).tag(CaptureMode.screen)
-                }.pickerStyle(.segmented).frame(width:166).labelsHidden().id(ECUL10n.language)
-            }
-            if state.captureMode == .app {
-                HubRow(name:ECUL10n.text("指定应用"),symbol:"app") {
-                    Picker(ECUL10n.text("指定应用"), selection:$state.privateApp) {
-                        Text(ECUL10n.text("选择正在运行的应用")).tag("")
-                        if let selected=state.sharedApp,!applications.contains(selected) {
-                            Text(selected).tag(selected)
-                        }
-                        ForEach(applications,id:\.self) {Text($0).tag($0)}
-                    }.labelsHidden().id(ECUL10n.language).frame(width:166)
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(ECUL10n.text("共享范围")).font(.system(size: 18, weight: .semibold))
+                capturePicker
+                if state.captureMode == .app {
+                    appPicker
+                } else {
+                    Image(systemName: "display")
+                        .font(.system(size: 36, weight: .light))
+                        .foregroundStyle(SettingsPalette.accent)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityHidden(true)
                 }
+                if kind == "onboarding" {
+                    Text(ECUL10n.text("建议先选择「一个应用」，系统只采集该应用画面并对密码框自动打码，其余窗口完全隔离。"))
+                        .font(.system(size: 14)).foregroundStyle(SettingsPalette.hint)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Text(ECUL10n.text("操作来源")).font(.system(size: 18, weight: .semibold))
+                sourceButton
             }
-            HubRow(name:ECUL10n.text("操作来源"),symbol:"cpu") {
-                Button(providerTitle(state.provider)) { navigation.show(.model) }.buttonStyle(SkyButton())
-            }
-        }.disabled(preview)
-        HubBlock(title:ECUL10n.text("系统权限")) {
-            grant(ECUL10n.text("屏幕录制"),icon:"rectangle.dashed",pane:"Privacy_ScreenCapture",ok:perms.screen)
-            grant(ECUL10n.text("辅助功能"),icon:"cursorarrow.click",pane:"Privacy_Accessibility",ok:perms.accessibility)
-            if !needsStart {
-                grant(ECUL10n.text("输入监控"),icon:"keyboard",pane:"Privacy_ListenEvent",ok:!sampleAccess && CGPreflightListenEventAccess())
-                grant(ECUL10n.text("麦克风"),icon:"mic",pane:"Privacy_Microphone",ok:!sampleAccess && AVCaptureDevice.authorizationStatus(for:.audio) == .authorized)
+            .controlSize(.regular)
+            .padding(16).frame(width: needsStart ? 330 : 236, height: 288, alignment: .topLeading)
+            .modifier(SettingsPanel()).disabled(preview)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: needsStart ? 1 : 2), spacing: 10) {
+                essentialGrants
+                if !needsStart {
+                    grant(ECUL10n.text("输入监控"), icon: "keyboard", pane: "Privacy_ListenEvent",
+                          ok: !sampleAccess && CGPreflightListenEventAccess())
+                    grant(ECUL10n.text("麦克风"), icon: "mic", pane: "Privacy_Microphone",
+                          ok: !sampleAccess && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+                }
             }
         }
     }
@@ -1067,37 +1300,121 @@ struct ArchiveHub: View {
         return ECUL10n.choose("\(n) 步", n == 1 ? "1 step" : "\(n) steps")
     }
 
+    private var historyActions: some View {
+        let records = HistoryIndex.filter(state.tasks, matching: historySearch)
+        let searching = !HistoryIndex.searchTerm(historySearch).isEmpty
+        let available = records.contains(where: \.canRemoveFromHistory)
+        return HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                TextField(ECUL10n.text("搜索任务"), text: $historySearch)
+                    .accessibilityIdentifier("history.search")
+                if !historySearch.isEmpty {
+                    Button { historySearch = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(SettingsPalette.hint)
+                            .frame(width: 20, height: 22).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressStyle(radius: 8))
+                    .accessibilityLabel(ECUL10n.choose("清除搜索词", "Reset search"))
+                    .help(ECUL10n.choose("清除搜索词", "Reset search"))
+                    .accessibilityIdentifier("history.resetSearch")
+                }
+            }
+            .modifier(SettingsInputSurface()).frame(width: 158)
+            Text(ECUL10n.choose("\(records.count) 项", "\(records.count)"))
+                .foregroundStyle(SettingsPalette.accent).font(.system(size: 13, weight: .semibold))
+            Button {
+                askToRemove(HistoryRemoval(tasks: state.tasks, matching: historySearch))
+            } label: {
+                Label(searching ? ECUL10n.choose("清除匹配项", "Clear matches") :
+                         ECUL10n.choose("清空记录", "Clear history"), systemImage: "trash")
+            }
+            .buttonStyle(SkyButton(danger: available))
+            .disabled(preview || !available)
+            .help(ECUL10n.choose("仅清理当前范围内已结束的记录", "Remove finished records in this view only"))
+            .accessibilityIdentifier("history.clear")
+        }
+    }
+
+    private func askToRemove(_ request: HistoryRemoval?) {
+        guard !preview, let request, historyRemoval == nil else { return }
+        historyIssue = nil
+        historyRemoval = request
+    }
+
+    private func confirmRemoval(_ request: HistoryRemoval) {
+        guard !preview, historyRemoval?.id == request.id else { return }
+        historyRemoval = nil
+        switch state.removeHistory(request) {
+        case .changed:
+            historyIssue = ECUL10n.choose("记录已变化，请重新选择。", "The records changed. Select them again.")
+        case .writeFailed:
+            historyIssue = ECUL10n.choose("保存失败，记录已保留。请检查可用空间和文件权限。",
+                                           "Couldn’t save. Your records were kept. Check free space and file permissions.")
+        case .removed:
+            if let historyAnchor, !state.tasks.contains(where: { $0.id == historyAnchor }) {
+                self.historyAnchor = nil
+            }
+            if case .task = navigation.screen { navigation.back() }
+        }
+    }
+
     @ViewBuilder private var history: some View {
         let records = HistoryIndex.filter(state.tasks, matching: historySearch)
         if records.isEmpty {
             VStack(spacing: 11) {
                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 38, weight: .light)).foregroundStyle(SettingsPalette.accent)
-                Text(historySearch.isEmpty ? ECUL10n.text("还没有任务") : ECUL10n.text("未找到相关任务")).font(.system(size: 15, weight: .medium))
+                Text(HistoryIndex.searchTerm(historySearch).isEmpty ? ECUL10n.text("还没有任务") : ECUL10n.text("未找到相关任务")).font(.system(size: 15, weight: .medium))
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollViewReader { reader in
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 264), spacing: 10)], spacing: 10) {
                         ForEach(records) { task in
                             Button {
                                 historyAnchor = task.id
                                 navigation.showTask(task.id)
                             } label: {
-                                Text(task.title).font(.system(size:14,weight:.medium))
-                                    .lineLimit(2).multilineTextAlignment(.center)
-                                    .padding(.horizontal, ECUL10n.isEnglish ? 72 : 52).frame(maxWidth:.infinity, minHeight:56)
-                                    .overlay(alignment:.leading) { taskIcon(task).padding(.leading,12) }
-                                    .overlay(alignment:.trailing) {
-                                        Text(stepCount(task)).font(.system(size:12))
-                                            .foregroundStyle(SettingsPalette.hint).padding(.trailing,10)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack(spacing: 6) {
+                                        taskIcon(task).accessibilityHidden(true)
+                                        Text(taskStatus(task))
+                                        Spacer(minLength: 4)
+                                        Text(task.started, format: .dateTime.month().day().hour().minute())
+                                            .lineLimit(1).minimumScaleFactor(0.88)
+                                    }.font(.system(size: 12, weight: .medium)).foregroundStyle(SettingsPalette.hint)
+                                    Text(task.title).font(.system(size: 17, weight: .semibold))
+                                        .multilineTextAlignment(.leading).lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Spacer(minLength: 0)
+                                    Text(stepCount(task)).font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(SettingsPalette.hint)
+                                }
+                                .padding(15)
+                                .frame(maxWidth: .infinity, minHeight: 136, alignment: .topLeading)
+                                .modifier(SettingsPanel())
+                                .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+                            }.buttonStyle(PressStyle(radius: 17)).help(task.title)
+                                .accessibilityIdentifier("history.open")
+                                .overlay(alignment: .bottomTrailing) {
+                                    if task.canRemoveFromHistory {
+                                        Button { askToRemove(HistoryRemoval(task: task)) } label: {
+                                            Image(systemName: "trash")
+                                                .font(.system(size: 14, weight: .medium))
+                                                .frame(width: 32, height: 30)
+                                                .foregroundStyle(SettingsPalette.hint)
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(PressStyle(radius: 9))
+                                        .accessibilityIdentifier("history.delete")
+                                        .accessibilityLabel(ECUL10n.choose("删除记录", "Delete record"))
+                                        .help(ECUL10n.choose("删除这条记录", "Delete this record"))
+                                        .disabled(preview)
+                                        .padding(7)
                                     }
-                                    .contentShape(Rectangle())
-                            }.buttonStyle(PressStyle()).help(task.title).id(task.id)
-                            if task.id != records.last?.id {
-                                Rectangle().fill(SettingsPalette.divider).frame(height: 1).padding(.horizontal, 12)
-                            }
+                                }
+                                .id(task.id)
                         }
-                    }.background { SettingsGlass() }
+                    }.padding(.bottom, 5)
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onAppear {
@@ -1143,17 +1460,25 @@ struct ArchiveHub: View {
                     }
                 }
                 if !task.steps.isEmpty {
-                    HubBlock(title: ECUL10n.text("执行步骤")) {
-                        ForEach(task.steps) { step in
-                            HStack(alignment: .top, spacing: 9) {
-                                StepGlyph(status: step.ok ? step.status : .failed)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 258), spacing: 10)], spacing: 10) {
+                        ForEach(Array(task.steps.enumerated()), id: \.element.id) { index, step in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 7) {
+                                    StepGlyph(status: step.ok ? step.status : .failed)
+                                    Text(ECUL10n.choose("第 \(index + 1) 步", "Step \(index + 1)"))
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Spacer(minLength: 4)
+                                    if step.totalMs > 0 {
+                                        Text(ECUL10n.choose("\(Int(step.totalMs)) 毫秒", "\(Int(step.totalMs)) ms"))
+                                            .monospacedDigit().foregroundStyle(SettingsPalette.hint)
+                                    }
+                                }
                                 Text(step.displayText).textSelection(.enabled)
                                     .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 4)
-                                if step.totalMs > 0 {
-                                    Text(ECUL10n.choose("\(Int(step.totalMs)) 毫秒", "\(Int(step.totalMs)) ms")).monospacedDigit().foregroundStyle(SettingsPalette.hint).fixedSize()
-                                }
-                            }.font(.system(size: 13)).padding(.vertical, 7)
+                            }
+                            .font(.system(size: 14)).padding(14)
+                            .frame(maxWidth: .infinity, minHeight: 93, alignment: .topLeading)
+                            .modifier(SettingsPanel())
                         }
                     }
                 }
@@ -1161,6 +1486,64 @@ struct ArchiveHub: View {
         } else {
             Text(ECUL10n.text("此任务已不在历史记录中。")).frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+}
+
+private struct HistoryRemovalQuestion: View {
+    let removal: HistoryRemoval
+    let cancel: () -> Void
+    let accept: () -> Void
+
+    private var title: String {
+        switch removal.scope {
+        case .single: return ECUL10n.choose("删除这条任务记录？", "Delete this record?")
+        case .matches: return ECUL10n.choose("清除匹配的记录？", "Clear matching records?")
+        case .all: return ECUL10n.choose("清空已结束的记录？", "Clear finished records?")
+        }
+    }
+
+    private var message: String {
+        if removal.scope == .single {
+            return ECUL10n.choose("这条记录的步骤和任务说明会一并删除，且无法撤销。",
+                                  "This also removes the steps and notes for this task. This can’t be undone.")
+        }
+        let n = removal.count
+        return ECUL10n.choose(
+            "将删除 \(n) 条已结束的记录及其步骤和说明。执行中和排队中的任务会保留。此操作无法撤销。",
+            "Delete \(n) finished \(n == 1 ? "record" : "records") with steps and notes. Running and queued tasks will be kept. This can’t be undone.")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 9) {
+                Image(systemName: "trash").foregroundStyle(SettingsPalette.danger).accessibilityHidden(true)
+                Text(verbatim: title).font(.system(size: 18, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            Text(verbatim: message)
+                .font(.system(size: 14, weight: .medium)).foregroundStyle(SettingsPalette.hint)
+                .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                HistoryDialogButton(delete: false, action: cancel)
+                HistoryDialogButton(delete: true, action: accept)
+            }
+            .frame(height: 40)
+        }
+        .padding(21)
+        .frame(width: 388, height: 218)
+        .background {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(.regularMaterial)
+                SettingsGlass(radius: 20)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .shadow(color: .black.opacity(0.17), radius: 20, y: 7)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 }
 

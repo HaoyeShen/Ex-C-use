@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import SwiftUI
 import Testing
 @testable import ArchiveClient
 @testable import ArchiveCore
@@ -44,6 +45,185 @@ import Testing
     private func waitFor(_ condition: () -> Bool) async throws {
         for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(5)) }
         #expect(condition())
+    }
+
+    @Test func eachSuccessfulBatchTargetGetsAPointerWithoutExtraInput() async throws {
+        let (s, model, recorder) = fixture()
+        defer { s.close() }
+        task(s, "parallel", "active")
+        var commands = (0..<9).map { drive("tap\($0)", "click \(20 + $0 * 50) 112") }
+        commands.append(drive("same", "click 420 112"))
+        commands.append(WireCommand(cmdID: "stale", line: "click 602 381", frameSeq: 777, mode: "drive"))
+        commands.append(drive("keyboard", "press return"))
+        try deliver(s, commands, task: "parallel")
+        try await waitFor { !s.busy }
+        let expected = (0..<9).map { CGPoint(x: Double(20 + $0 * 50) + 0.5, y: 112.5) }
+        #expect(model.additionalTips + [model.pose.tip] == expected)
+        #expect(recorder.log.filter { $0.0.kind == .mouseDown }.count == 10)
+        #expect(model.sparks.count == 10 && model.sparks.allSatisfy { expected.contains($0.point) })
+        model.advance(pointer: .zero, now: BuddyModel.now + 10)
+        #expect(model.displayOpacity == 1 && model.additionalTips.count == 8)
+        try deliver(s, [drive("next", "click 61 30")], task: "parallel")
+        try await waitFor { !s.busy }
+        #expect(model.additionalTips.isEmpty)
+        task(s, "parallel", "done")
+        #expect(model.displayOpacity == 0 && model.additionalTips.isEmpty)
+    }
+
+    @Test func allPointersReachTheRenderedOverlayAndDisappearOnTakeover() async throws {
+        let (s, model, recorder) = fixture()
+        defer { s.close() }
+        task(s, "multi", "active")
+        let xs = [108, 320, 532]
+        try deliver(s, xs.map { drive("mark\($0)", "click \($0) 114") }, task: "multi")
+        try await waitFor { !s.busy }
+        #expect(recorder.log.filter { $0.0.kind == .mouseDown }.count == xs.count)
+        let now = BuddyModel.now
+        model.set(state: .working)
+        model.advance(pointer: .zero, now: now + 0.13)
+        let overlay = OverlayRootView(model: model, origin: .zero, size: CGSize(width: 640, height: 228))
+        func image() throws -> NSBitmapImageRep {
+            let renderer = ImageRenderer(content: overlay)
+            renderer.scale = 2
+            return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        }
+        func marked(_ rep: NSBitmapImageRep, _ x: Int) -> Bool {
+            // Inspect rendered pixels, not just the cached target coordinates.
+            var count = 0
+            for i in stride(from: x * 2, to: x * 2 + 52, by: 2) {
+                for j in stride(from: 228 - 52, to: 228 + 52, by: 2) {
+                    if (rep.colorAt(x: i, y: j)?.alphaComponent ?? 0) > 0.55 { count += 1 }
+                }
+            }
+            return count > 65
+        }
+        if let path = ProcessInfo.processInfo.environment["EX_C_USE_TEST_RENDER_DIR"] {
+            let rep = try image()
+            let url = URL(fileURLWithPath: path).appendingPathComponent("multi-pointers.png")
+            try #require(rep.representation(using: .png, properties: [:])).write(to: url)
+        }
+        model.advance(pointer: CGPoint(x: 25, y: 127), now: now + 2)
+        let parked = try image()
+        if let path = ProcessInfo.processInfo.environment["EX_C_USE_TEST_RENDER_DIR"] {
+            let url = URL(fileURLWithPath: path).appendingPathComponent("multi-parked.png")
+            try #require(parked.representation(using: .png, properties: [:])).write(to: url)
+        }
+        for x in xs { #expect(marked(parked, x)) }
+        #expect(!marked(parked, 208))
+        s.halt(nack: .userInput)
+        model.advance(pointer: CGPoint(x: 600, y: 52), now: now + 3)
+        let stopped = try image()
+        for x in xs { #expect(!marked(stopped, x)) }
+        #expect(model.additionalTips.isEmpty && model.displayOpacity == 0)
+        #expect(recorder.log.filter { $0.0.kind == .mouseDown }.count == xs.count)
+    }
+
+    @Test func pauseRetainsAllTargetsForExactlyTenSecondsWithoutInput() async throws {
+        let (s, model, recorder) = fixture()
+        defer { s.close() }
+        var now = BuddyModel.now
+        model.clock = { now }
+        let pause = Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"])
+        task(s, "pause", "active")
+        try deliver(s, [drive("pa", "click 97 81"), drive("pb", "click 352 160")], task: "pause")
+        try await waitFor { !s.busy }
+        let prior = model.pose.tip
+        let others = model.additionalTips
+        let posted = recorder.log.count
+        model.say("旧任务")
+        s.handle(pause)
+        #expect(!s.isExecuting && !s.inputUnfinished && model.presentedBubble == nil)
+        #expect(model.displayOpacity == 1 && model.showsStatusPill && model.state == .paused)
+        #expect(model.pauseUntil == now + 10 && model.sparks.isEmpty)
+        #expect(!others.isEmpty && model.additionalTips == others)
+        model.pillRect = CGRect(x: 10, y: 10, width: 110, height: 32)
+        let deadline = try #require(model.pauseUntil)
+        now = deadline - 0.001
+        s.handle(pause)
+        model.postedMotion(.zero, at: now)
+        model.advance(pointer: .zero, now: now)
+        #expect(model.displayOpacity == 1 && model.showsStatusPill && model.pose.tip == prior)
+        #expect(model.pauseUntil == deadline && model.additionalTips == others)
+        now = deadline
+        model.advance(pointer: .zero, now: now)
+        #expect(model.displayOpacity == 0 && !model.showsStatusPill && model.pillRect == nil)
+        #expect(model.additionalTips.isEmpty && model.canRest)
+        s.handle(pause)
+        #expect(model.displayOpacity == 0 && !model.showsStatusPill && model.pauseUntil == nil)
+        #expect(recorder.log.count == posted)
+    }
+
+    @Test func terminalResultRacingAPauseDismissesOnlyItsOwnFrozenOverlay() throws {
+        for result in ["done", "failed"] {
+            let (s, model, recorder) = fixture()
+            defer { s.close() }
+            task(s, "current", "active")
+            s.userPause()
+            let deadline = try #require(model.pauseUntil)
+            s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"]))
+            task(s, "other", "done")
+            #expect(model.pauseUntil == deadline && model.showsStatusPill)
+            task(s, "current", result)
+            #expect(model.pauseUntil == nil && !model.showsStatusPill && model.displayOpacity == 0)
+            #expect(!s.isExecuting && s.stopped && recorder.log.isEmpty)
+        }
+        let (s, model, _) = fixture()
+        defer { s.close() }
+        task(s, "local", "active")
+        s.userPause()
+        let deadline = try #require(model.pauseUntil)
+        task(s, "local", "stopped")
+        #expect(model.pauseUntil == deadline && model.showsStatusPill)
+    }
+
+    @Test func resumeOrNewTaskCannotInheritThePauseDeadline() throws {
+        let (s, model, _) = fixture()
+        defer { s.close() }
+        let now = BuddyModel.now
+        task(s, "earlier", "active")
+        s.userPause()
+        #expect(s.stopped && model.showsStatusPill && model.displayOpacity == 1)
+        s.resumeInput()
+        #expect(!s.stopped && !model.showsStatusPill && model.pauseUntil == nil)
+        task(s, "next", "active")
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"]))
+        #expect(model.showsStatusPill)
+        task(s, "fresh", "active")
+        model.advance(pointer: .zero, now: now + 100)
+        #expect(model.displayOpacity == 1 && model.pauseUntil == nil && !model.showsStatusPill)
+        model.showError("合成提示")
+        model.say("合成回复")
+        task(s, "fresh", "done")
+        #expect(model.displayOpacity == 0 && !model.showsStatusPill && model.presentedBubble == nil)
+        #expect(model.bubble?.text == "合成回复")
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Paused"]))
+        #expect(model.displayOpacity == 0 && !model.showsStatusPill)
+        model.requestConfirm(id: "new", summary: "新的确认", countdown: 30)
+        model.advance(pointer: .zero, now: BuddyModel.now + 11)
+        #expect(model.confirm?.id == "new" && model.displayOpacity == 1)
+    }
+
+    @Test func parkedTargetsFollowIndependentOwnersAndStopTogether() async throws {
+        let (s, model, _) = fixture()
+        defer { s.close() }
+        task(s, "plan", "active")
+        try deliver(s, [drive("a", "click 20 40"), drive("b", "click 70 40")], task: "plan")
+        try await waitFor { !s.busy }
+        try deliver(s, [drive("c", "click 30 90"), drive("d", "click 80 90")], control: true)
+        try await waitFor { !s.busy }
+        #expect(model.additionalTips.count == 3)
+        s.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening", "control_active": false]))
+        #expect(model.pose.tip == CGPoint(x: 70.5, y: 40.5))
+        #expect(model.additionalTips == [CGPoint(x: 20.5, y: 40.5)])
+        s.heldFrames(.webFieldUnknown, since: 0)
+        #expect(model.additionalTips.isEmpty)
+        s.heldFrames(nil, since: 0)
+        #expect(model.additionalTips.isEmpty)
+        try deliver(s, [drive("e", "click 15 20"), drive("f", "click 64 92")], task: "plan")
+        try await waitFor { !s.busy }
+        #expect(model.additionalTips.count == 1)
+        s.userStop()
+        #expect(model.displayOpacity == 0 && model.additionalTips.isEmpty && model.sparks.isEmpty)
     }
 
     @Test func terminalUpdateAloneCancelsPostedWorkAndItsQueue() async throws {

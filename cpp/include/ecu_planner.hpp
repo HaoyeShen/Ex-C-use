@@ -84,7 +84,8 @@ ProviderSpec resolve_provider(const std::string& spec);
 
 /// Builds the system prompt for Wingpin's streaming line-by-line action grammar.
 std::string build_system_prompt(int width, int height, const std::string& mode,
-                                const std::vector<std::string>& app_notes);
+                                const std::vector<std::string>& app_notes,
+                                const FrameSnapshot* frame = nullptr, bool fill_only = false);
 
 /// Streams one model turn into `on_line` callback for each complete non-empty line.
 /// Returns empty string on success, or an error message on failure.
@@ -114,6 +115,9 @@ struct PlannerHost {
                               const BrowserGuard* guard)> execute_line;
     std::function<void(const std::string& status, const std::string& summary, int turns)> on_progress;
     std::function<void(const std::string& text)> on_say;
+    // Optional native actions enrich an already-safe snapshot. The guarded
+    // omnibox route has its own stricter checks and cannot use this table.
+    std::function<void(FrameSnapshot&)> attach_controls;
     // False if a privacy boundary invalidated the frame during inference.
     std::function<bool()> frame_current;
     // Read at the refusal boundary so owner changes apply even during a turn.

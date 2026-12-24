@@ -11,6 +11,17 @@ import Testing
         #expect(Disclosure.firstRun(recipients: []).contains("on this Mac only"))
     }
 
+    @Test func liveDisclosureNamesCustomHostWithoutURLParameters() {
+        let live = "openai-realtime:example"
+        let env = ["OPENAI_BASE_URL":"https://relay.example/v1?unused=synthetic",
+                   "GEMINI_BASE_URL":"https://other.example"]
+        #expect(Disclosure.liveEndpointHost(provider: live, environment: env) == "relay.example")
+        #expect(Disclosure.liveEndpointHost(provider: "gemini-live:test", environment: env) == "other.example")
+        for url in ["https://api.openai.com/v1", "http://127.0.0.1:8090/v1"] {
+            #expect(Disclosure.liveEndpointHost(provider: live, environment: ["OPENAI_BASE_URL":url]) == nil)
+        }
+    }
+
     @Test func voiceThatStaysOnTheMacIsNotListedAsSent() {
         #expect(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true)
             == "Wingpin sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac.")

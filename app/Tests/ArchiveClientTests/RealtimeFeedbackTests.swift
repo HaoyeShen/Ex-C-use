@@ -122,6 +122,44 @@ import Testing
         }
     }
 
+    @Test func aWindowButtonFiltersTransientFramesWithoutStallingOtherActions() {
+        var normal = RealtimeExecutionBoundary(expected: 1)
+        normal.finished(at: 2)
+        #expect(normal.boundary(ok: true, resultAt: 2.004) == 2)
+        var lastButton = RealtimeExecutionBoundary(expected: 1)
+        lastButton.finished(at: 2, buttonPresentation: true)
+        #expect(lastButton.boundary(ok: true, resultAt: 2.004) == 2 + 1.0/60)
+        #expect(lastButton.boundary(ok: false, resultAt: 2.02) == 2.02)
+        var batch = RealtimeExecutionBoundary(expected: 2)
+        batch.finished(at: 2, buttonPresentation: true)
+        #expect(batch.boundary(ok: true, resultAt: 2.002) == 2.002)
+        batch.finished(at: 2.007)
+        #expect(batch.boundary(ok: true, resultAt: 2.008) == 2 + 1.0/60)
+        var slow = RealtimeExecutionBoundary(expected: 2)
+        slow.finished(at: 2, buttonPresentation: true)
+        slow.finished(at: 2.04)
+        #expect(slow.boundary(ok: true, resultAt: 2.05) == 2.04)
+    }
+
+    @Test func fastAXPressSkipsOnlyTheUnpaintedPartOfTheFrame() {
+        var fast = RealtimeExecutionBoundary(expected: 1)
+        fast.finished(at: 2.002, axPressAt: 2)
+        #expect(fast.boundary(ok: true, resultAt: 2.003) == 2.014)
+        #expect(fast.boundary(ok: false, resultAt: 2.003) == 2.003)
+        var slow = RealtimeExecutionBoundary(expected: 1)
+        slow.finished(at: 2.103, axPressAt: 2)
+        #expect(slow.boundary(ok: true, resultAt: 2.11) == 2.103)
+        for invalid in [Double.nan, .infinity, -1, 2.04] {
+            var test = RealtimeExecutionBoundary(expected: 1)
+            test.finished(at: 2, axPressAt: invalid)
+            #expect(test.boundary(ok: true, resultAt: 2.004) == 2)
+        }
+        var batch = RealtimeExecutionBoundary(expected: 2)
+        batch.finished(at: 2, buttonPresentation: true)
+        batch.finished(at: 2.001, axPressAt: 2.001)
+        #expect(batch.boundary(ok: true, resultAt: 2.002) == 2 + 1.0/60)
+    }
+
     @Test func latePreActionFrameCannotAdvanceObservation() throws {
         var frames = RealtimeFramePairs()
         let pixels = try SecureFieldMaskTests.white()

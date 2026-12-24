@@ -2,7 +2,7 @@ import AppKit
 import ArchiveCore
 import SwiftUI
 
-/// The companion body with its state effects. 28 x 28, tip at (3, 3).
+/// The companion body with its state effects. 32 × 32 pt, tip at (3, 3).
 public struct BuddyView: View {
     public let state: BuddyState
     public var micLevel: Double = 0
@@ -29,7 +29,7 @@ public struct BuddyView: View {
 
     public var body: some View {
         AzurePointer(state: state, micLevel: micLevel, time: time, breath: breath,
-                     pressAge: pressAge, dragging: dragging, travel: travel)
+                     pressAge: pressAge, dragging: dragging, travel: travel, pointSize: Theme.Buddy.size)
     }
 }
 

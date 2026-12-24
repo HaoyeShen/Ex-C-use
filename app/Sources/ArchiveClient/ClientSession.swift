@@ -111,6 +111,7 @@ public struct SessionEvents {
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
+    public var previewInvalidated: () -> Void = {}
     public var liveState: (LiveState) -> Void = { _ in }
     public var liveTranscript: (LiveTranscript) -> Void = { _ in }
     public var liveActivity: (LiveActivity) -> Void = { _ in }
@@ -159,7 +160,9 @@ public final class ClientSession {
     public let overlay: OverlayController?
     public private(set) var sessionID: String?
     public private(set) var busy = false
-    public private(set) var stopped = false
+    public private(set) var stopped = false {
+        didSet { if stopped && !oldValue { events.previewInvalidated() } }
+    }
     // A closed session may still have a callback already queued on main.
     // It must not stop a replacement session sharing this overlay.
     private var closed = false
@@ -234,9 +237,61 @@ public final class ClientSession {
     // A built-in task and an external MCP client can coexist. Their lifetime
     // must not be inferred from temporary gaps on the shared serial queue.
     private var executions = Set<Execution>()
+    // The frozen pause overlay has no input rights. Retain only a task ID
+    // so a racing terminal update for this task can dismiss it early.
+    private var pausedTask: Execution?
     private var seenTasks = SeenCommands()
     private var commandOwners: [String: Execution] = [:]
     private var inputOwner: Execution?
+
+    // Keep confirmed positions per independent executor. A command batch can
+    // also contain multiple click locations or multiple AXPress targets.
+    // Ownership is local to this session; no wire or input-routing changes.
+    private var pointerGroups: [(owner: Execution, targets: [CGPoint])] = []
+
+    private func forgetTargets() {
+        pointerGroups.removeAll()
+        overlay?.model.setAdditionalTips([])
+    }
+
+    private func refreshPeerTips(restore: Bool) {
+        guard let model = overlay?.model else { return }
+        var tips = pointerGroups.flatMap(\.targets)
+        let primary = tips.popLast()
+        if restore, let primary { model.postedMotion(primary, at: BuddyModel.now, began: true) }
+        model.setAdditionalTips(tips.filter { $0 != primary })
+    }
+
+    private func presentReceipts(_ results: [(Command, ExecOutcome)], batch: Bool = false) {
+        guard config.flyToTargets, let model = overlay?.model, model.visible,
+              !stopped, !takeoverPending, framesHeld == nil else { return }
+        var points: [CGPoint] = []
+        for (command, out) in results {
+            guard out.ok, let point = out.cursor, point.x.isFinite, point.y.isFinite else { continue }
+            switch command {
+            case .move, .click, .double, .scroll, .pressElement, .focusElement, .typeElement: break
+            case .drag:
+                // Recorded drag samples, not the initial down-point, own the tip.
+                points = [model.pose.tip]
+                continue
+            default: continue
+            }
+            // Multiple taps at the same point share one pointer and retain
+            // their own action feedback. The final target stays primary.
+            points.removeAll { $0 == point }
+            points.append(point)
+            model.didExecute(command, result: out, batchSize: results.count)
+        }
+        guard let primary = points.last else { return }
+        if let owner = inputOwner, executions.contains(owner) {
+            pointerGroups.removeAll { $0.owner == owner }
+            pointerGroups.append((owner, points))
+            refreshPeerTips(restore: batch)
+        } else {
+            if batch { model.postedMotion(primary, at: BuddyModel.now, began: true) }
+            model.setAdditionalTips(Array(points.dropLast()))
+        }
+    }
     public var isExecuting: Bool { !executions.isEmpty }
     private var currentTask: Execution? {
         executions.first { if case .task = $0 { return true }; return false }
@@ -246,6 +301,7 @@ public final class ClientSession {
     /// console to inspect a running task must be able to keep it open.
     private func beginExecution(_ next: Execution) {
         guard !stopped, !takeoverPending, !executions.contains(next) else { return }
+        pausedTask = nil
         if case .task = next, let previous = currentTask { finishExecution(previous) }
         revokeAddress()
         executions.insert(next)
@@ -259,6 +315,8 @@ public final class ClientSession {
         guard executions.remove(owner) != nil else { return }
         if owner == guardedAddressTask { guardedAddressTask = nil }
         revokeAddress()
+        let ownedPointer = pointerGroups.last?.owner == owner
+        pointerGroups.removeAll { $0.owner == owner }
         let ownedInput = revokeInput(for: owner)
         if !isExecuting { overlay?.model.answerConfirm(false) }
         if !isExecuting || ownedInput {
@@ -267,6 +325,8 @@ public final class ClientSession {
             capturer?.finishFeedback()
             if isExecuting && config.flyToTargets { overlay?.model.beginExecution() }
         }
+        if isExecuting { refreshPeerTips(restore: ownedInput || ownedPointer) }
+        else { forgetTargets() }
         if !isExecuting && !busy { restoreBackground() }
         if ownedInput && !queue.isEmpty { pump() }
     }
@@ -285,15 +345,22 @@ public final class ClientSession {
         return ownsInput
     }
 
-    private func endExecution() {
+    private func endExecution(paused: Bool) {
+        let freeze = paused && config.flyToTargets && framesHeld == nil
+        pausedTask = freeze ? (currentTask ?? pausedTask) : nil
         guardedAddressTask = nil
         executions.removeAll()
+        // Keep a frozen visual snapshot only. No command ownership or
+        // permission to post input survives a pause.
+        pointerGroups.removeAll()
         overlay?.model.answerConfirm(false)
-        overlay?.model.endExecution()
+        overlay?.model.endExecution(paused: freeze)
         overlay?.controlNotice.stop()
     }
     private var planning = false
-    private var takeoverPending = false
+    private var takeoverPending = false {
+        didSet { if takeoverPending && !oldValue { events.previewInvalidated() } }
+    }
     var acceptsTakeover: Bool {
         interruptsOnInput && !takeoverPending && !stopped &&
             (interruptiblePlan || busy || !executor.held.isEmpty)
@@ -322,6 +389,7 @@ public final class ClientSession {
 
     func recordMapping(_ mapping: Mapping, seq: UInt32) {
         if latest != mapping {
+            forgetTargets()
             revokeAddress()
             mappingLock.withLock { mappingSince = seq }
         }
@@ -406,6 +474,10 @@ public final class ClientSession {
     let work = DispatchQueue(label: "ex_c_use.exec",qos:.userInteractive)
     let axWork = DispatchQueue(label: "ex_c_use.ax")
     public private(set) var live: LiveState?
+    private var supportsLiveID = false
+    private var permitsLive = true
+    private var liveReply = ""
+    private(set) var liveRequestID: String?
     /// Whether the app's microphone is capturing right now (push to talk
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
@@ -563,7 +635,7 @@ public final class ClientSession {
         connection.onOpen = { [weak self] in self?.opened() }
         connection.onEvent = { [weak self] in self?.handle($0) }
         connection.onMedia = { [weak self] m in
-            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, !self.stopped else { return }
+            guard let self, self.mayTalk, m.kind == .voice, self.speakLive, self.live != nil, !self.stopped else { return }
             self.voice.play(m.payload)
         }
         connection.onClose = { [weak self] why in
@@ -621,6 +693,10 @@ public final class ClientSession {
         guard !closed else { return }
         closed = true
         stopped = true
+        if live != nil { voice.stop() }
+        live = nil
+        liveRequestID = nil
+        liveReply = ""
         halt(nack: nil, endAll: true)
         connection.onEvent = nil
         connection.onOpen = nil
@@ -693,6 +769,8 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        supportsLiveID = c.live_allowed != nil
+        permitsLive = c.permitsLive
         automaticInputEnabled = offeredAutomaticInput && c.automatic_input == true &&
             config.canOfferAutomaticInput && takeoverAvailable()
         if config.captureEnabled {
@@ -709,11 +787,16 @@ public final class ClientSession {
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
+    private var captureGeneration: UInt64 = 0
     func newCapturer() -> ScreenCapturer {
+        captureGeneration &+= 1
+        let epoch = captureGeneration
         let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
             DispatchQueue.main.async {
-                self?.noteScreenFrame()
-                self?.sendFrame(f)
+                guard let self, self.captureGeneration == epoch, !self.closed,
+                      self.capturer?.stopped != true else { return }
+                self.noteScreenFrame()
+                self.sendFrame(f)
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
@@ -723,11 +806,22 @@ public final class ClientSession {
     func startCapture() {
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
-        c.onHold = { [weak self] why, since in
-            DispatchQueue.main.async { self?.heldFrames(why, since: since) }
-        }
-        c.onError = { [weak self] e in
+        c.onPreviewInvalidated = { [weak self, weak c] in
             DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c else { return }
+                self.events.previewInvalidated()
+            }
+        }
+        c.onHold = { [weak self, weak c] why, since in
+            DispatchQueue.main.async {
+                guard let self, let c, self.capturer === c else { return }
+                self.heldFrames(why, since: since)
+            }
+        }
+        c.onError = { [weak self, weak c] e in
+            DispatchQueue.main.async {
+                guard let c, self?.capturer === c else { return }
+                self?.events.previewInvalidated()
                 self?.events.log(e)
                 if e.contains("target app exited") {
                     self?.capturing = false
@@ -739,6 +833,7 @@ public final class ClientSession {
                 }
             }
         }
+        events.previewInvalidated()
         capturer = c
         capturing = true
         Task {
@@ -757,6 +852,7 @@ public final class ClientSession {
     /// Keep system error text and private app names out of the overlay.
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
+        events.previewInvalidated()
         stopRealtimeVideo()
         capturing = false
         let cause = error as NSError
@@ -830,6 +926,8 @@ public final class ClientSession {
     }
 
     public func resumeInput() {
+        pausedTask = nil
+        overlay?.model.dismissPause()
         stopped = false
         syncRefusalLimit()
         tap?.resetKillSwitch()
@@ -983,12 +1081,18 @@ public final class ClientSession {
     /// Start the always-on live session (voice + screen). Audio then goes to
     /// the live model continuously via `sendLiveAudio`; no `endAudio` needed.
     public func startLive(provider: String? = nil) {
-        stopped = false
-        tap?.resetKillSwitch()
-        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive))
+        // A voice connection is not permission to reset the input kill switch.
+        guard !closed, !stopped, permitsLive else { return }
+        live = nil
+        liveReply = ""
+        liveRequestID = supportsLiveID ? UUID().uuidString : nil
+        send(EventType.liveStart, LiveStart(provider: provider, speak: speakLive, liveID: liveRequestID))
     }
 
     public func stopLive() {
+        liveRequestID = nil
+        liveReply = ""
+        live = nil  // Reject delayed microphone and playback packets before the reply.
         send(EventType.liveStop, [String: String]())
         voice.flush()
     }
@@ -1138,6 +1242,14 @@ public final class ClientSession {
         return NSBitmapImageRep(cgImage: img).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 
+    /// Dashboard display is read-only and never starts a capture or requests
+    /// a refresh. Synthetic no-capture sessions are ineligible.
+    public var permitsPreview: Bool {
+        config.captureEnabled && !config.blankFrames && !closed && !stopped && !takeoverPending &&
+            framesHeld == nil && connection.isOpen && mayTalk && capturing &&
+            capturer?.stopped == false
+    }
+
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
         lastCaptureFailure = nil
@@ -1283,6 +1395,9 @@ public final class ClientSession {
         lastFocusAfter = nil
         framesHeld = why.map { ($0, since) }
         if let why {
+            events.previewInvalidated()
+            pausedTask = nil
+            forgetTargets()
             stopRealtimeVideo()
             events.log("frames held for \(Int(clock.now() - since)) s: \(why.rawValue)")
             overlay?.model.showError(why.overlayText)
@@ -1378,11 +1493,13 @@ public final class ClientSession {
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
                 // is waiting for the user to click or type.
+                let showPause = l.label == "Paused" && !takeoverPending &&
+                    (overlay?.model.acceptsPauseLabel == true || planning || isExecuting)
                 planning = l.label == "Thinking" || l.label == "Working"
                 if l.label == "Paused" || l.label == "Listening" || l.label == "Idle" {
                     takeoverPending = false
                     if l.label == "Paused" {
-                        halt(nack: nil, endAll: true)
+                        halt(nack: nil, endAll: true, paused: showPause)
                     } else if l.label == "Listening", l.control_active == true, !stopped {
                         beginExecution(.control)
                         overlay?.controlNotice.waiting()
@@ -1397,7 +1514,11 @@ public final class ClientSession {
                 } else if l.label == "Thinking", overlay?.controlNotice.display != nil {
                     overlay?.controlNotice.setPhase("规划中")
                 }
-                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                // A stop or takeover may also be acknowledged by Paused.
+                // Never resurrect the cursor that a terminal event just hid.
+                if l.label != "Paused" {
+                    overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                }
                 events.label(l)
             }
         case EventType.commands:
@@ -1506,18 +1627,25 @@ public final class ClientSession {
                     beginExecution(owner)
                 } else {
                     _ = seenTasks.take(t.task_id)
-                    let active = executions.contains(owner)
-                    finishExecution(owner)
-                    if active && !isExecuting && t.state == "done", overlay?.model.state != .error {
-                        overlay?.model.set(state: .done)
+                    // A local pause itself produces a stopped acknowledgement.
+                    // Only a real completion or failure preempts that pause.
+                    if pausedTask == owner, t.state == "done" || t.state == "failed" {
+                        pausedTask = nil
+                        overlay?.model.dismissPause()
                     }
+                    finishExecution(owner)
                 }
                 events.task(t)
             }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
-            if let l = try? env.payload(LiveState.self) {
+            if var l = try? env.payload(LiveState.self) {
+                // A cancelled connection can still have a state update in the socket buffer.
+                if let id = l.live_id, id != liveRequestID { return }
+                if !l.on { liveRequestID = nil }
+                liveReply = ""
+                if let error = l.error { l.error = LiveState.localizedError(error) }
                 live = l.on ? l : nil
                 if !l.on { voice.flush() }
                 overlay?.model.set(state: l.on && config.sendsMicrophone ? .listening : .idle)
@@ -1525,13 +1653,23 @@ public final class ClientSession {
                 events.liveState(l)
             }
         case EventType.liveTranscript:
-            if let t = try? env.payload(LiveTranscript.self) {
-                if t.role == "user" { overlay?.model.transcript(t.text) } else { overlay?.model.say(t.text) }
+            if live != nil, let t = try? env.payload(LiveTranscript.self) {
+                if t.role == "user" {
+                    overlay?.model.transcript(t.text)
+                } else if t.final == true {
+                    // The final event carries the entire reply, not another delta.
+                    liveReply = ""
+                    overlay?.model.say(t.text)
+                } else {
+                    liveReply += t.text
+                    if liveReply.utf8.count > 8192 { liveReply = String(liveReply.suffix(1024)) }
+                    overlay?.model.say(liveReply)
+                }
                 events.liveTranscript(t)
             }
         case EventType.liveActivity:
-            if let a = try? env.payload(LiveActivity.self) {
-                if a.interrupted == true { voice.flush() }
+            if live != nil, let a = try? env.payload(LiveActivity.self) {
+                if a.interrupted == true { liveReply = ""; voice.flush() }
                 if a.who == "user", a.active, !busy { overlay?.model.set(state: .listening) }
                 events.liveActivity(a)
             }
@@ -2077,7 +2215,8 @@ public final class ClientSession {
                 }
                 return
             }
-            var measured = backend.execute(command, mapping: mapping, dragHz: cmd.drag_hz ?? 0)
+            var measured = backend.execute(command, mapping: mapping, dragHz: cmd.drag_hz ?? 0,
+                                           videoClick: cmd.video_epoch != nil && cmd.frame_seq != nil && cmd.cue == nil)
             if cmd.cue != nil && measured.ok {
                 switch command {
                 case .move,.press,.hold,.release: measured.submittedAt=self.clock.now()
@@ -2087,7 +2226,7 @@ public final class ClientSession {
             let out=measured
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
-                if self.config.flyToTargets { self.overlay?.model.didExecute(command,result:out) }
+                self.presentReceipts([(command, out)])
                 self.finish(cmd, out)
             }
         }
@@ -2137,7 +2276,7 @@ public final class ClientSession {
                     self.runDraw(cmd, d, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
-                if self.config.flyToTargets { self.overlay?.model.didExecute(command,result:out) }
+                self.presentReceipts([(command, out)])
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
                 self.finish(cmd, out)
             }
@@ -2177,7 +2316,8 @@ public final class ClientSession {
         }
         #if canImport(ECUWebRTC)
         if out.ok, let epoch = cmd.video_epoch {
-            realtimeVideo?.noteExecutedCommand(epoch: epoch)
+            realtimeVideo?.noteExecutedCommand(epoch: epoch, buttonPresentation: out.needsButtonPresentation,
+                                               axPressAt: out.via == "ax-press" ? out.postedAt : nil)
         }
         #endif
         var result = commandResult(cmd, out)
@@ -2251,9 +2391,6 @@ public final class ClientSession {
         }
         let ticket = generation
         let mapping = latest
-        if let o = overlay, let lastCenter = items.last?.entry.snapshot.center, config.flyToTargets {
-            o.model.fly(to: CGPoint(x: lastCenter.x, y: lastCenter.y), rippleOnLanding: false, action: true)
-        }
         if let notice = items.last?.cmd.activity ?? first.cmd.activity, backend === executor {
             beginControlNotice(on: mapping?.display.id ?? CGMainDisplayID(), activity: notice)
             capturer?.prepareFeedback()
@@ -2313,7 +2450,6 @@ public final class ClientSession {
         let latestSnapshot = latest
 
         var prepared: [(cmd: WireCommand, command: Command?, mapping: Mapping?, staleError: String?)] = []
-        var firstPoint: CGPoint?
         for cmd in batch {
             let fm = cmd.frame_seq.flatMap { framesSnapshot[$0] }
             let m = fm ?? latestSnapshot
@@ -2327,17 +2463,10 @@ public final class ClientSession {
                 } else if let pt = parsedCmd.point, historySnapshot.isStale(seq: cmd.frame_seq, now: now, point: pt) {
                     err = "stale_target"
                 }
-                if err == nil, firstPoint == nil, let pt = parsedCmd.point, let m {
-                    let g = m.toGlobal(Double(pt.x), Double(pt.y))
-                    firstPoint = CGPoint(x: g.x, y: g.y)
-                }
             } else {
                 err = "bad_command: unparsed"
             }
             prepared.append((cmd, parsedCmd, m, err))
-        }
-        if let g = firstPoint, let o = overlay, config.flyToTargets {
-            o.model.fly(to: g, rippleOnLanding: false, action: true)
         }
         if let notice = batch.last?.activity ?? first.activity, backend === executor {
             beginControlNotice(on: latestSnapshot?.display.id ?? CGMainDisplayID(), activity: notice)
@@ -2391,12 +2520,15 @@ public final class ClientSession {
         var wireResults: [CommandResult] = []
         wireResults.reserveCapacity(items.count)
         let lastFeedbackIndex = items.lastIndex { $0.cmd.feedback_frame == true && $0.out.ok }
-        var lastOKCursorOut: (Command, ExecOutcome)?
+        // Present before external callbacks: a callback can synchronously end
+        // the run, and a finished task must not be brought back by its results.
+        if config.flyToTargets, overlay != nil {
+            presentReceipts(items.compactMap { item in item.command.map { ($0, item.out) } }, batch: true)
+        }
         var lastLocalNote: (String, String)?
 
         for (index, item) in items.enumerated() {
             var result = commandResult(item.cmd, item.out)
-            if let cmd = item.command, item.out.ok { lastOKCursorOut = (cmd, item.out) }
             if index == lastFeedbackIndex {
                 let finished = clock.now()
                 let advance = (item.out.via == "ax-press" && finished - (item.out.postedAt ?? finished) < 0.015) ? 0.010 : 0.006
@@ -2408,9 +2540,6 @@ public final class ClientSession {
             if !item.out.ok { events.log("cmd \(item.cmd.cmd_id) (\(item.out.via)): \(item.out.error ?? "failed")") }
             events.commandDone(item.cmd, item.out)
             wireResults.append(result)
-        }
-        if let (cmd, out) = lastOKCursorOut, config.flyToTargets {
-            overlay?.model.didExecute(cmd, result: out)
         }
         send(EventType.commandResults, CommandResults(results: wireResults))
         if let (cid, note) = lastLocalNote {
@@ -2437,14 +2566,17 @@ public final class ClientSession {
             halt(nack: .escape)
             stopped = true
             onLocalPause?()
-            overlay?.model.set(state: .paused, text: "已停止")
         }
     }
 
-    public func userStop() {
+    public func userStop() { stopInput(paused: false) }
+
+    public func userPause() { stopInput(paused: true) }
+
+    private func stopInput(paused: Bool) {
         guard !closed else { return }
         stopped = true
-        halt(nack: .escape)
+        halt(nack: .escape, paused: paused)
         onLocalPause?()
     }
 
@@ -2475,7 +2607,7 @@ public final class ClientSession {
     }
 
     /// Cancel pending work, release held input, tell the brain.
-    func halt(nack scope: NackScope?, endAll: Bool = false) {
+    func halt(nack scope: NackScope?, endAll: Bool = false, paused: Bool = false) {
         let interruptPlan = scope == .userInput && interruptsOnInput && interruptiblePlan && !takeoverPending
         let ids = ([inFlight].compactMap { $0 } + inFlightBatch + queue).map(\.cmd_id)
         queue.removeAll()
@@ -2483,7 +2615,7 @@ public final class ClientSession {
         let released = cancelCurrentInput()
         if scope != nil || endAll {
             nativeQueryGeneration = UUID()
-            endExecution()
+            endExecution(paused: paused)
             stopRealtimeVideo()
             cancelSpeech()
             capturer?.finishFeedback()
