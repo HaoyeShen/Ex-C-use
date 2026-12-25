@@ -1057,6 +1057,15 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "reply_to": {
+          "type": "string",
+          "minLength": 1,
+          "description": "One-use owner reply to the latest reply_kind in this session. Send only text and reply_to. No provider override, replay, speech, routine or approval. Expired replies are rejected as stale_reply."
+        },
+        "provider": {
+          "type": "string",
+          "description": "Explicit built-in model for a personal task alongside MCP. Not valid for a reply."
+        },
         "text": {
           "type": "string"
         },
@@ -2500,6 +2509,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "reply_kind": {
+          "enum": ["question", "answer"],
+          "description": "Owner only. question is an explicit model note on a stopped task. answer is a model result on completion. Never represents a safety prompt or interrupted operation."
+        },
         "task_id": {
           "type": [
             "integer",

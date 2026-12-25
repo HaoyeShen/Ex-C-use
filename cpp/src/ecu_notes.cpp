@@ -1,11 +1,15 @@
 #include "ecu_notes.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <algorithm>
 #include <cerrno>
 #include <cctype>
@@ -34,6 +38,9 @@ std::string to_lower(std::string_view s) {
 // Bound Unicode scalar counts, including non-ASCII text from Settings.
 bool valid_text(std::string_view s, size_t limit) {
     if (s.empty() || s.size() > limit * 4) return false;
+#ifdef _WIN32
+    bool ok = win::valid_note(s);
+#else
     auto value = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(s.data()),
                                          s.size(), kCFStringEncodingUTF8, false);
     if (!value) return false;
@@ -43,11 +50,15 @@ bool valid_text(std::string_view s, size_t limit) {
               !CFStringFindCharacterFromSet(value, CFCharacterSetGetPredefined(kCFCharacterSetNewline),
                                             range, 0, nullptr);
     CFRelease(value);
+#endif
     return ok && static_cast<size_t>(std::count_if(s.begin(), s.end(), [](unsigned char c) {
         return (c & 0xc0) != 0x80;
     })) <= limit;
 }
 
+#ifdef _WIN32
+win::WriterLock writer_lock(const std::string& path) { return win::WriterLock(win::wide(path + ".lock")); }
+#else
 class File {
 public:
     explicit File(int fd) : fd_(fd) {}
@@ -74,7 +85,7 @@ File writer_lock(const std::string& path) {
     // Serialize the whole read-modify-write across independent Settings/CLI processes.
     return File(::open((path + ".lock").c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
 }
-
+#endif
 Value answer(bool ok, const std::string& err, const std::string& app, Value apps) {
     Value v = Value::object();
     v["ok"] = ok;
@@ -92,10 +103,14 @@ Value read_error() {
 }  // namespace
 
 std::string AppNotesStore::default_path() {
+#ifdef _WIN32
+    return win::utf8((win::app_dir() / L"app-notes.json").native());
+#else
     const char* home = std::getenv("HOME");
     std::string dir = std::string(home ? home : "/tmp") + "/.ex-c-use";
     ::mkdir(dir.c_str(), 0700);
     return dir + "/app-notes.json";
+#endif
 }
 
 std::string AppNotesStore::app_key(std::string_view name) {
@@ -109,6 +124,12 @@ AppNotesStore::AppNotesStore(std::string path)
     : path_(path.empty() ? default_path() : std::move(path)) {}
 
 std::optional<Value> AppNotesStore::load_map() const {
+#ifdef _WIN32
+    auto bytes = win::read_private(win::wide(path_), 256 * 1024, true);
+    if (!bytes) return std::nullopt;
+    if (bytes->empty()) return Value::object();
+    const auto& content = *bytes;
+#else
     File file(::open(path_.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
     if (file.get() < 0 && errno == ENOENT) return Value::object();
     if (!file.regular()) return std::nullopt;
@@ -121,6 +142,7 @@ std::optional<Value> AppNotesStore::load_map() const {
         if (!n) break;
         content.append(buffer, static_cast<size_t>(n));
     }
+#endif
     auto parsed = ecu::json::parse(content);
     if (!parsed || !parsed->is_object()) return std::nullopt;
     // Support the v1 envelope and the flat table saved by earlier native versions.
@@ -147,6 +169,12 @@ bool AppNotesStore::save_map(const Value& map, std::string* err_out) const {
     document["apps"] = map;
     std::string wire = ecu::json::dump(document);
     wire.push_back('\n');
+#ifdef _WIN32
+    if (!win::atomic_write(win::wide(path_), wire)) {
+        *err_out = "保存应用备注失败，原文件已保留。";
+        return false;
+    }
+#else
     std::string tmp = path_ + ".tmp.XXXXXXXX";
     File file(::mkstemp(tmp.data()));
     if (file.get() < 0) {
@@ -165,6 +193,7 @@ bool AppNotesStore::save_map(const Value& map, std::string* err_out) const {
         *err_out = "保存应用备注失败，原文件已保留。";
         return false;
     }
+#endif
     return true;
 }
 

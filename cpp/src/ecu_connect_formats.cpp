@@ -2,7 +2,11 @@
 #include "ecu_json.hpp"
 #include "tomlplusplus/toml.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <regex>
@@ -65,6 +69,10 @@ std::vector<Entry> allowed_entries(string_view client, const path& app) {
     const bool typed = client == "claude-code" || client == "vscode";
     const std::vector<string> args{"--client", string(client)};
     std::vector<Entry> entries;
+#ifdef _WIN32
+    require(app.is_absolute());
+    entries.push_back({win::utf8((app / L"ecu-mcp.exe").native()), args, typed});
+#else
     for (const auto& root : {app, path("/Applications/Wingpin.app"), path("/Applications/Ex C-use.app"), path("/Applications/C-use Archive.app")}) {
         for (const auto* name : {"ecu-mcp", "cua-mcp"}) {
             entries.push_back({(root / "Contents/MacOS" / name).string(), args, typed});
@@ -74,6 +82,7 @@ std::vector<Entry> allowed_entries(string_view client, const path& app) {
                                {"-I", "-B", "-m", module, "mcp", "--client", string(client)}, typed});
         }
     }
+#endif
     return entries;
 }
 
@@ -266,10 +275,15 @@ Patch change_yaml(const string& original, const std::vector<Entry>& allowed, boo
 }  // namespace
 
 Patch patch_config(string_view client, const path& app, const string& text, bool remove) {
+#ifdef _WIN32
+    require(text.find('\0') == string::npos);
+    (void)win::wide(text);
+#else
     auto* utf8 = CFStringCreateWithBytesNoCopy(nullptr, reinterpret_cast<const UInt8*>(text.data()),
                                                text.size(), kCFStringEncodingUTF8, false, kCFAllocatorNull);
     require(utf8 != nullptr);
     CFRelease(utf8);
+#endif
     const auto entries = allowed_entries(client, app);
     if (client == "codex" || client == "codex-key") return change_toml(text, entries, remove);
     if (client == "deepseek") return change_yaml(text, entries, remove);

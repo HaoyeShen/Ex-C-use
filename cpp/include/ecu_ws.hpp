@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ecu_transport.hpp"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -55,9 +57,9 @@ private:
 
 /// Read a single newline-delimited control message. The caller owns any bytes
 /// following the first newline, including partial data from the next message.
-bool receive_line(int fd, std::string& carry, std::string& line, int timeout_ms, size_t limit);
+bool receive_line(Socket fd, std::string& carry, std::string& line, int timeout_ms, size_t limit);
 
-/// Helper: send all bytes to a POSIX fd reliably (handles partial writes & EINTR).
-bool send_all(int fd, std::string_view bytes);
+/// Helper: send all bytes to a socket reliably (handles partial writes & EINTR).
+bool send_all(Socket fd, std::string_view bytes);
 
 }  // namespace ecu::ws

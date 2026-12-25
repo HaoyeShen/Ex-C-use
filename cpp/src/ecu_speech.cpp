@@ -4,7 +4,12 @@
 #include "ecu_http.hpp"
 #include "ecu_json.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#include "ecu_crypto.hpp"
+#else
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -29,6 +34,9 @@ bool pcm_format_ok(std::string_view pcm, int rate) {
 
 std::string normalize_words(std::string_view input, bool fold) {
     if (input.empty() || input.size() > 65536 || input.find('\0') != std::string_view::npos) return {};
+#ifdef _WIN32
+    auto utf8 = win::normalize_words(input, fold);
+#else
     auto value = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(input.data()),
                                         input.size(), kCFStringEncodingUTF8, false);
     if (!value) return {};
@@ -67,6 +75,7 @@ std::string normalize_words(std::string_view input, bool fold) {
     CFRelease(out);
     if (!ok) return {};
     utf8.resize(std::strlen(utf8.c_str()));
+#endif
     if (fold) {
         utf8.erase(0, utf8.find_first_not_of(" '-"));
         utf8.erase(utf8.find_last_not_of(" '-") + 1);
@@ -79,6 +88,14 @@ std::string preferred_canary_language(std::string_view hint) {
         return lang == "en" || lang == "de" || lang == "fr" || lang == "es";
     };
     if (allowed(hint)) return std::string(hint);
+#ifdef _WIN32
+    std::string selected = "en";
+    wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
+    if (GetUserDefaultLocaleName(locale, LOCALE_NAME_MAX_LENGTH)) {
+        const auto language = win::utf8(locale).substr(0, 2);
+        if (allowed(language)) selected = language;
+    }
+#else
     auto languages = CFLocaleCopyPreferredLanguages();
     std::string selected = "en";
     if (languages) {
@@ -93,6 +110,7 @@ std::string preferred_canary_language(std::string_view hint) {
         }
         CFRelease(languages);
     }
+#endif
     return selected;
 }
 
@@ -124,7 +142,11 @@ std::string whisper_local(std::string_view spec, std::span<const float> wave, co
     while (!base.empty() && base.back() == '/') base.pop_back();
     const auto separator = spec.find(':');
     std::string model = separator == std::string_view::npos ? "whisper-1" : std::string(spec.substr(separator + 1));
+#ifdef _WIN32
+    auto boundary = "ecu-" + crypto::random_hex(16);
+#else
     auto boundary = "ecu-" + std::to_string(arc4random()) + "-" + std::to_string(arc4random());
+#endif
     std::string body;
     auto field = [&](const std::string& name, const std::string& data) {
         body += "--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + data + "\r\n";

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ecu_transport.hpp"
+
 #include "ecu_json.hpp"
 #include "ecu_live.hpp"
 #include "ecu_notes.hpp"
@@ -32,6 +34,7 @@ struct HubConfig {
     std::string owner_token;    // optional owner HMAC secret
     std::string ready_file;     // optional startup notification file
     bool drive_allowed = false;
+    bool display_allowed = false;
     std::string provider = "archive-external:external";
     std::string stt;
     std::string stt_language;
@@ -97,7 +100,7 @@ private:
     };
 
     struct Session {
-        int ws_fd = -1;
+        Socket ws_fd = invalid_socket;
         std::mutex write_mu;
         std::string session_id;
         std::string mode = "background";
@@ -113,7 +116,11 @@ private:
         bool confirmations = true;
         int max_consecutive_refusals = ecu::planner::kMaxConsecutiveRefusals;
         std::string capture_mode = "screen";
+#ifdef _WIN32
+        std::string platform = "windows";
+#else
         std::string platform = "macos";
+#endif
         std::set<std::string> capabilities;
         std::string target_app;
         std::string frames_held;
@@ -148,6 +155,13 @@ private:
         ecu::safety::SafetyGate safety;
         int64_t next_task_id = 1;
         int64_t planner_task_id = 0;  // Bound to task_cancel under state_mu.
+        // Private, single-use continuation. Never added to the MCP task store.
+        struct Dialogue {
+            std::string task, provider, mode;
+            std::vector<std::pair<std::string, std::string>> turns;
+            bool form_only = false;
+        };
+        std::optional<Dialogue> reply;
         std::vector<ecu::json::Value> tasks;
         // A stopped task never borrows the cancellation flag of its successor.
         std::shared_ptr<std::atomic_bool> task_cancel = std::make_shared<std::atomic_bool>(false);
@@ -155,6 +169,9 @@ private:
         bool audio_overflow = false;
         std::shared_ptr<std::atomic_bool> transcription;
         std::string memory_context;
+#ifdef _WIN32
+        std::string display_drive_revocation;
+#endif
         std::unique_ptr<ecu::live::LiveController> live;
         std::atomic<bool> alive{true};
 
@@ -185,6 +202,9 @@ private:
             std::atomic_bool cancelled = false;
         };
         std::shared_ptr<VideoControl> video_control;
+#ifdef _WIN32
+        std::set<std::string> video_epochs;
+#endif
         std::string active_channel;
 
         bool send_envelope(std::string_view type, ecu::json::Value data,
@@ -209,8 +229,8 @@ private:
 
     void ws_accept_loop();
     void unix_accept_loop();
-    void handle_ws_client(int fd);
-    void handle_unix_client(int fd);
+    void handle_ws_client(Socket fd);
+    void handle_unix_client(Control fd);
     void handle_ws_text(const std::shared_ptr<Session>& s, std::string_view text);
     void handle_video_control(const std::shared_ptr<Session>& s, std::string_view type,
                               const ecu::json::Value& data);
@@ -219,7 +239,7 @@ private:
     void accept_speech(const std::shared_ptr<Session>& s, const speech::Transcript& result);
     void stop_session(const std::shared_ptr<Session>& s);
     bool finish_control(const std::string& channel_id);
-    void launch(std::function<void()> job, int fd = -1);
+    void launch(std::function<void()> job, Socket fd = invalid_socket);
 
     ecu::json::Value dispatch_control(const ecu::json::Value& req,
                                       const std::string& channel_id,
@@ -275,10 +295,13 @@ private:
                                   const std::string& origin,
                                   int max_turns = 0,
                                   int max_seconds = 0,
-                                  int max_consecutive_refusals = 0);
+                                  int max_consecutive_refusals = 0,
+                                  bool local_input = false,
+                                  const std::string& reply_to = {});
 
     void stop_active_tasks(const std::shared_ptr<Session>& s, const std::string& state = "stopped");
-    void emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task);
+    void emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task,
+                           const std::string& reply_kind = {});
 
     std::string next_cmd_id(Session& s);
     std::string verify_owner_proof(ecu::json::Value& data);
@@ -292,14 +315,17 @@ private:
 
     std::atomic<bool> running_{false};
     std::atomic<int> bound_port_{0};
-    int ws_listen_fd_ = -1;
-    int unix_listen_fd_ = -1;
+    Socket ws_listen_fd_ = invalid_socket;
+    Control unix_listen_fd_ = -1;
+#ifdef _WIN32
+    void* pipe_stop_ = nullptr;
+#endif
 
     std::thread ws_thread_;
     std::thread unix_thread_;
     std::mutex workers_mu_;
     std::vector<std::future<void>> workers_;
-    std::set<int> client_fds_;
+    std::set<Socket> client_fds_;
 
     std::mutex mu_;
     std::set<std::string> used_nonces_;

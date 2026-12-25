@@ -7,12 +7,16 @@
 #include "ecu_planner.hpp"
 #include "ecu_point.hpp"
 
+#ifdef _WIN32
+#include "ecu_win_test.hpp"
+#include "ecu_ws.hpp"
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
-
+#endif
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -34,15 +38,24 @@ class MockSSEServer {
 public:
     MockSSEServer() {
         fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-        assert(fd_ >= 0);
+        assert(fd_ != ecu::invalid_socket);
         int one = 1;
+#ifdef _WIN32
+        assert(::setsockopt(fd_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                            reinterpret_cast<const char*>(&one), sizeof(one)) == 0);
+#else
         ::setsockopt(fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
         sockaddr_in addr{};
         addr.sin_family = AF_INET;
         addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         addr.sin_port = 0;
         assert(::bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+#ifdef _WIN32
+        int len = sizeof(addr);
+#else
         socklen_t len = sizeof(addr);
+#endif
         assert(::getsockname(fd_, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
         port_ = ntohs(addr.sin_port);
         assert(::listen(fd_, 8) == 0);
@@ -51,27 +64,51 @@ public:
 
     ~MockSSEServer() {
         stop_.store(true);
+#ifdef _WIN32
+        ::shutdown(fd_, SD_BOTH);
+        ::closesocket(fd_);
+#else
         ::shutdown(fd_, SHUT_RDWR);
         ::close(fd_);
+#endif
         if (th_.joinable()) th_.join();
     }
 
     int port() const { return port_; }
+    int calls() const { return calls_.load(); }
     std::string base_url() const { return "http://127.0.0.1:" + std::to_string(port_) + "/v1"; }
 
 private:
+    static void reply(ecu::Socket fd, const std::string& text) {
+#ifdef _WIN32
+        assert(ecu::ws::send_all(fd, text));
+#else
+        ::send(fd, text.data(), text.size(), 0);
+#endif
+    }
+    static void close_client(ecu::Socket fd) {
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    }
     void serve() {
         while (!stop_.load()) {
             sockaddr_in cli{};
+#ifdef _WIN32
+            int clen = sizeof(cli);
+#else
             socklen_t clen = sizeof(cli);
-            int cfd = ::accept(fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
-            if (cfd < 0) break;
+#endif
+            ecu::Socket cfd = ::accept(fd_, reinterpret_cast<sockaddr*>(&cli), &clen);
+            if (cfd == ecu::invalid_socket) break;
             std::string req;
             char buf[8192];
             size_t header_end = std::string::npos;
             size_t content_len = 0;
             while (true) {
-                ssize_t n = ::recv(cfd, buf, sizeof(buf), 0);
+                auto n = ::recv(cfd, buf, sizeof(buf), 0);
                 if (n <= 0) break;
                 req.append(buf, static_cast<size_t>(n));
                 if (header_end == std::string::npos) {
@@ -90,22 +127,16 @@ private:
                 }
             }
             if (!req.empty()) {
-                if (req.find("\"model\":\"custom-strict\"") != std::string::npos &&
-                    req.find("\"max_tokens\"") != std::string::npos) {
-                    std::string body = "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\"}}";
-                    std::ostringstream oss;
-                    oss << "HTTP/1.1 400 Bad Request\r\n"
-                        << "Content-Type: application/json\r\n"
-                        << "Content-Length: " << body.size() << "\r\n"
-                        << "Connection: close\r\n\r\n"
-                        << body;
-                    std::string resp = oss.str();
-                    ::send(cfd, resp.data(), resp.size(), 0);
-                    ::close(cfd);
-                    continue;
+                if (req.find("/v1/messages") != std::string::npos) {
+                    assert(req.find("\"max_tokens\":800") != std::string::npos);
+                } else {
+                    assert(req.find("\"max_tokens\"") == std::string::npos);
+                    assert(req.find("\"max_completion_tokens\"") == std::string::npos);
+                    assert(req.find("\"max_output_tokens\"") == std::string::npos);
+                    assert(req.find("\"maxOutputTokens\"") == std::string::npos);
+                    assert(req.find("\"num_predict\"") == std::string::npos);
                 }
                 if (req.find("\"model\":\"gpt-5\"") != std::string::npos) {
-                    assert(req.find("\"max_completion_tokens\"") != std::string::npos);
                     assert(req.find("\"max_tokens\"") == std::string::npos);
                     assert(req.find("\"temperature\"") == std::string::npos);
                     assert(req.find("\"detail\":\"high\"") != std::string::npos);
@@ -116,7 +147,41 @@ private:
                 }
                 int turn = ++calls_;
                 std::string sse;
-                if (req.find("\"model\":\"incomplete-test\"") != std::string::npos) {
+                if (req.find("\"model\":\"deepseek-flash\"") != std::string::npos) {
+                    assert(req.find("PRIVATE_THOUGHT") == std::string::npos);
+                    assert(req.find("INVALID_ACTION") == std::string::npos);
+                    const auto has = [&](const char* str) { return req.find(str) != std::string::npos; };
+                    if (turn == 2 && has("ds-recover")) {
+                        assert(has("上一次模型响应中断"));
+                        sse = R"(data: {"choices":[{"index":0,"delta":{"content":"do"}}]})" "\n\n"
+                              R"(data: {"choices":[{"index":0,"delta":{"content":"ne \"ok\""},"finish_reason":"stop"}]})" "\n\n";
+                    } else {
+                        sse = R"(data: {"choices":[{"index":0,"delta":{"reasoning_content":"PRIVATE_THOUGHT"},"finish_reason":null}]})" "\n\n"
+                              R"(data: {"choices":[{"index":0,"delta":{"content":"click 42 8\nsay \"INVALID_ACTION\"\n"}}]})" "\n\n";
+                        if (has("ds-refusal")) {
+                            sse += R"(data: {"choices":[{"delta":{"refusal":"secret"},"finish_reason":"stop"}]})" "\n\n";
+                        } else if (has("ds-mixed")) {
+                            sse += R"(data: {"choices":[{"delta":{"refusal":"secret"},"finish_reason":"length"}]})" "\n\n";
+                        } else if (has("ds-partial")) {
+                            sse += "data: [DONE]\n\n";
+                        } else if (has("ds-index")) {
+                            sse += R"(data: {"choices":[{"index":1,"delta":{},"finish_reason":"stop"}]})" "\n\n";
+                        } else if (has("ds-delta")) {
+                            sse += R"(data: {"choices":[{"delta":false,"finish_reason":"stop"}]})" "\n\n";
+                        } else if (has("ds-bad-finish")) {
+                            sse += R"(data: {"choices":[{"delta":{},"finish_reason":0}]})" "\n\ndata: [DONE]\n\n";
+                        } else if (has("ds-multiple")) {
+                            sse += R"(data: {"choices":[{"delta":{},"finish_reason":"stop"},{"delta":{}}]})" "\n\n";
+                        } else if (has("ds-invalid")) {
+                            sse += "data: {bad\n\n";
+                        } else if (!has("ds-eof")) {
+                            std::string reason = has("ds-busy") ? "insufficient_system_resource" :
+                                has("ds-filter") ? "content_filter" : has("ds-aborted") ? "aborted" :
+                                has("ds-tool") ? "tool_calls" : has("ds-unknown") ? "PRIVATE_THOUGHT" : "length";
+                            sse += "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"" + reason + "\"}]}\n\n";
+                        }
+                    }
+                } else if (req.find("\"model\":\"incomplete-test\"") != std::string::npos) {
                     sse = R"(data: {"choices":[{"delta":{"content":"click 42 8"}}]})" "\n\n";
                 } else if (req.find("\"model\":\"refused-test\"") != std::string::npos) {
                     sse = R"(data: {"choices":[{"delta":{"content":"click 42 8"},"finish_reason":"length"}]})" "\n\n";
@@ -152,7 +217,7 @@ private:
                               "data: [DONE]\n\n";
                     }
                 } else if (req.find("\"model\":\"custom-strict\"") != std::string::npos ||
-                           req.find("\"model\":\"gpt-5\"") != std::string::npos) {
+                           (req.find("\"model\":\"gpt-5\"") != std::string::npos || req.find("\"model\":\"gpt-6\"") != std::string::npos)) {
                     sse = "data: {\"choices\":[{\"delta\":{\"content\":\"done \\\"strict ok\\\"\\n\"}}]}\n\n"
                           "data: [DONE]\n\n";
                 } else {
@@ -174,13 +239,13 @@ private:
                     << "Connection: close\r\n\r\n"
                     << sse;
                 std::string resp = oss.str();
-                ::send(cfd, resp.data(), resp.size(), 0);
+                reply(cfd, resp);
             }
-            ::close(cfd);
+            close_client(cfd);
         }
     }
 
-    int fd_ = -1;
+    ecu::Socket fd_ = ecu::invalid_socket;
     int port_ = 0;
     std::atomic<bool> stop_{false};
     std::atomic<int> calls_{0};
@@ -189,9 +254,14 @@ private:
 
 void test_notes_and_cli() {
     namespace fs = std::filesystem;
+#ifdef _WIN32
+    const auto tmp = ecu::win::app_dir() / L"备注.json";
+    ecu::notes::AppNotesStore store(ecu::win::utf8(tmp.native()));
+#else
     fs::path tmp = fs::temp_directory_path() / ("ecu_notes_test_" + std::to_string(::getpid()) + ".json");
     fs::remove(tmp);
     ecu::notes::AppNotesStore store(tmp.string());
+#endif
     Value a1 = store.add("Safari", "Prefer CMD+L");
     assert(a1.get("ok")->as_bool());
     auto list = store.notes_for("Safari");
@@ -212,8 +282,11 @@ void test_notes_and_cli() {
     assert(store.notes_for("Safari").empty());
     assert(store.notes_for("访达") == std::vector<std::string>{line});
     fs::remove(tmp);
+#ifdef _WIN32
+    fs::remove(tmp.native() + L".lock");
+#else
     fs::remove(tmp.string() + ".lock");
-
+#endif
     // Point URL checks (never echo credentials)
     std::string err;
     assert(ecu::point::validate_dexter_url("ws://127.0.0.1:9999/ws", err));
@@ -222,9 +295,14 @@ void test_notes_and_cli() {
     assert(!ecu::point::validate_dexter_url("ws://127.0.0.1:9999/bad", err));
 
     // Speech model status & remove without network
+#ifdef _WIN32
+    auto mdir = ecu::win::app_dir() / L"模型";
+    ecu::win::test::set(L"EX_C_USE_MODELS_DIR", mdir.native());
+#else
     fs::path mdir = fs::temp_directory_path() / ("ecu_models_test_" + std::to_string(::getpid()));
     fs::remove_all(mdir);
     ::setenv("EX_C_USE_MODELS_DIR", mdir.c_str(), 1);
+#endif
     char arg_status[] = "status";
     char* argv_status[] = {arg_status};
     assert(ecu::cli::run_speech_model(1, argv_status) == 0);
@@ -301,8 +379,16 @@ void test_live_controller_fake() {
 
 void test_planner_sse_backends() {
     MockSSEServer srv;
+#ifdef _WIN32
+    ecu::win::test::set(L"OPENAI_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("OPENAI_API_KEY", "test-key", 1);
+#endif
+#ifdef _WIN32
+    ecu::win::test::set(L"OPENAI_BASE_URL", ecu::win::wide(srv.base_url()));
+#else
     ::setenv("OPENAI_BASE_URL", srv.base_url().c_str(), 1);
+#endif
 
     ecu::planner::TaskRequest req;
     req.task_id = 1;
@@ -341,10 +427,16 @@ void test_planner_sse_backends() {
     assert(prompt.find("最新图证实全部目标") != std::string::npos);
     assert(prompt.find("不代替用户确认") != std::string::npos);
     assert(prompt.find("0–1000") != std::string::npos);
+#ifdef _WIN32
+    assert(prompt.find("DY>0") != std::string::npos && prompt.find("control") != std::string::npos);
+    assert(prompt.find("press #N") != std::string::npos);
+    assert(prompt.find("press ctrl+l") != std::string::npos);
+#else
     assert(prompt.find("DY>0") != std::string::npos && prompt.find("cmd") != std::string::npos);
     assert(prompt.find("open \"应用名\"") != std::string::npos);
     assert(prompt.find("press #N") != std::string::npos);
     assert(prompt.find("press cmd+l") != std::string::npos);
+#endif
     assert(prompt.find("press return") != std::string::npos);
     assert(prompt.find("地址栏") != std::string::npos);
     {
@@ -470,9 +562,17 @@ void test_planner_sse_backends() {
     }
 
     // Anthropic SSE single turn
+#ifdef _WIN32
+    ecu::win::test::set(L"ANTHROPIC_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("ANTHROPIC_API_KEY", "test-ant", 1);
+#endif
     std::string ant_url = "http://127.0.0.1:" + std::to_string(srv.port());
+#ifdef _WIN32
+    ecu::win::test::set(L"ANTHROPIC_BASE_URL", ecu::win::wide(ant_url));
+#else
     ::setenv("ANTHROPIC_BASE_URL", ant_url.c_str(), 1);
+#endif
     auto spec_ant = ecu::planner::resolve_provider("anthropic:claude-test");
     std::string ant_full;
     std::vector<std::string> ant_lines;
@@ -494,9 +594,17 @@ void test_planner_sse_backends() {
     assert(!ant_lines.empty() && ant_lines[0] == "done \"anthropic ok\"");
 
     // Gemini SSE single turn
+#ifdef _WIN32
+    ecu::win::test::set(L"GEMINI_API_KEY", ecu::win::wide(ecu::crypto::random_hex(16)));
+#else
     ::setenv("GEMINI_API_KEY", "test-gem", 1);
+#endif
     std::string gem_url = "http://127.0.0.1:" + std::to_string(srv.port());
+#ifdef _WIN32
+    ecu::win::test::set(L"GEMINI_BASE_URL", ecu::win::wide(gem_url));
+#else
     ::setenv("GEMINI_BASE_URL", gem_url.c_str(), 1);
+#endif
     auto spec_gem = ecu::planner::resolve_provider("gemini:gemini-2.5-flash");
     std::vector<std::string> gem_lines;
     err = ecu::planner::stream_model_turn(
@@ -515,7 +623,7 @@ void test_planner_sse_backends() {
         assert(!err.empty() && dispatched == 0);
     }
 
-    // Proactive max_completion_tokens for openai:gpt-5
+    // Strict models omit both optional token limits and temperature.
     {
         auto spec_g5 = ecu::planner::resolve_provider("openai:gpt-5");
         std::vector<std::string> lines5;
@@ -527,7 +635,7 @@ void test_planner_sse_backends() {
         assert(!lines5.empty() && lines5[0] == "done \"strict ok\"");
     }
 
-    // Reactive HTTP 400 retry swapping max_tokens -> max_completion_tokens for custom relay
+    // A strict relay also receives neither optional output limit.
     {
         auto spec_strict = ecu::planner::resolve_provider("openrouter:custom-strict");
         spec_strict.base_url = srv.base_url();
@@ -541,12 +649,52 @@ void test_planner_sse_backends() {
         assert(!lines_strict.empty() && lines_strict[0] == "done \"strict ok\"");
     }
 
+    // Never release pre-termination output. Only a clean, independently
+    // observed turn may act after a transient DeepSeek interruption.
+    for (const auto& [scenario, diagnostic, count] : std::vector<std::tuple<std::string, std::string, int>>{
+        {"ds-recover ds-length", "", 2}, {"ds-recover ds-busy", "", 2},
+        {"ds-length", "长度", 2}, {"ds-busy", "繁忙", 2}, {"ds-filter", "过滤", 1},
+        {"ds-refusal", "拒绝", 1}, {"ds-aborted", "中止", 1}, {"ds-tool", "工具调用", 1},
+        {"ds-partial", "缺少", 1}, {"ds-index", "序号", 1}, {"ds-delta", "格式", 1},
+        {"ds-bad-finish", "格式", 1}, {"ds-multiple", "多份", 1}, {"ds-mixed", "拒绝", 1},
+        {"ds-unknown", "未知", 1}, {"ds-eof", "正常结束", 1}, {"ds-invalid", "格式", 1}}) {
+        MockSSEServer ds;
+        ecu::win::test::set_env("DEEPSEEK_BASE_URL", ds.base_url().c_str());
+        ecu::win::test::set_env("DEEPSEEK_API_KEY", "fixture");
+        auto request = req;
+        request.provider_spec = "deepseek:deepseek-flash";
+        request.text = scenario;
+        request.max_turns = 4;
+        auto local = host;
+        int obs = 0, refreshed = 0;
+        local.require_new_frame = [&](uint64_t seq) { assert(seq == 1); ++refreshed; };
+        local.observe = [&](std::string&) {
+            auto frame = snap;
+            frame.seq = ++obs;
+            return std::optional(frame);
+        };
+        local.on_say = [](const std::string&) { assert(false); };
+        local.execute_line = [](const auto&, const auto&, const auto&, const auto*) {
+            assert(false);
+            return ecu::planner::ActionReply{};
+        };
+        std::atomic<bool> ds_cancel{false};
+        const auto response = ecu::planner::run_task_loop(request, local, ds_cancel);
+        assert(ds.calls() == count && obs == count && refreshed == count - 1);
+        assert(response.error.find("PRIVATE_THOUGHT") == std::string::npos);
+        assert(response.error.find("INVALID_ACTION") == std::string::npos);
+        if (diagnostic.empty()) assert(response.status == "done" && response.summary == "ok" && response.reply_kind == "answer");
+        else assert(response.status == "error" && response.reply_kind.empty() && response.error.find(diagnostic) != std::string::npos);
+    }
+    ecu::win::test::set_env("DEEPSEEK_BASE_URL", nullptr);
+    ecu::win::test::set_env("DEEPSEEK_API_KEY", nullptr);
+
     // Gemini CLI harness resolution and offline mock execution
     {
         auto gem_cli = ecu::planner::resolve_provider("gemini-cli:gemini-2.5-pro");
         assert(gem_cli.is_cli_harness());
         assert(gem_cli.vendor == "gemini-cli" && gem_cli.model == "gemini-2.5-pro");
-
+#ifndef _WIN32
         namespace fs = std::filesystem;
         const std::string prev_home = std::getenv("HOME") ? std::getenv("HOME") : "";
         char thome[] = "/private/tmp/ecu-gem-cli.XXXXXX";
@@ -571,12 +719,16 @@ void test_planner_sse_backends() {
         fs::remove_all(thome, ec);
         assert(cli_err.empty());
         assert(!cli_lines.empty() && cli_lines[0] == "done \"gemini-cli ok\"");
+#endif
     }
 }
 
 }  // namespace
 
 int main() {
+#ifdef _WIN32
+    ecu::win::test::Root scratch;
+#endif
     test_notes_and_cli();
     test_live_backpressure();
     test_live_controller_fake();

@@ -6,6 +6,9 @@
 #include "ecu_safety.hpp"
 #include "ecu_ws.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
@@ -17,7 +20,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
-
+#endif
 #include <algorithm>
 #include <bit>
 #include <chrono>
@@ -42,6 +45,10 @@ bool crop_jpeg_roi(const std::string& raw_jpeg,
                    int full_h,
                    std::string& out_raw,
                    int out_rect[4]) {
+#ifdef _WIN32
+    (void)raw_jpeg; (void)rect; (void)full_w; (void)full_h; (void)out_raw; (void)out_rect;
+    return false;
+#else
     if (raw_jpeg.empty() || rect.size() != 4 || rect[2] <= 0 || rect[3] <= 0 || full_w <= 0 || full_h <= 0) return false;
     const int margin = 16;
     const int x0 = std::clamp(rect[0] - margin, 0, full_w);
@@ -124,6 +131,7 @@ bool crop_jpeg_roi(const std::string& raw_jpeg,
     out_rect[2] = cw;
     out_rect[3] = ch;
     return !out_raw.empty();
+#endif
 }
 
 std::string ax_element_key(const json::Value& el) {
@@ -220,12 +228,24 @@ bool is_valid_nonce(std::string_view n) {
     return true;
 }
 
+#ifndef _WIN32
 std::string default_socket_path(int port) {
     const char* home = std::getenv("HOME");
     std::string dir = std::string(home ? home : "/tmp") + "/.ex-c-use";
     ::mkdir(dir.c_str(), 0700);
     return dir + "/control-" + std::to_string(port) + ".sock";
 }
+#endif
+
+#ifdef _WIN32
+int wait_readable(WSAPOLLFD* pfd, int timeout) {
+    return WSAPoll(pfd, 1, timeout);
+}
+#else
+int wait_readable(struct pollfd* pfd, int timeout) {
+    return ::poll(pfd, 1, timeout);
+}
+#endif
 
 double steady_now_s() {
     using clock = std::chrono::steady_clock;
@@ -271,7 +291,7 @@ bool Hub::Session::send_envelope(std::string_view type, ecu::json::Value data,
 }
 
 bool Hub::Session::send_ws_json(const ecu::json::Value& msg, const std::function<bool()>& before_write) {
-    if (!alive.load() || ws_fd < 0) return false;
+    if (!alive.load() || ws_fd == invalid_socket) return false;
     const std::string text = ecu::json::dump(msg);
     const std::string frame = ecu::ws::encode_frame(ecu::ws::Opcode::Text, text);
     std::lock_guard<std::mutex> lock(write_mu);
@@ -301,6 +321,7 @@ std::optional<ecu::json::Value> Hub::Session::wait_reply(const std::string& id, 
 }
 
 void Hub::Session::cancel_waits_locked() {
+    reply.reset();
     for (auto& [_, slot] : pending) slot->cancelled = true;
     pending.clear();
     state_cv.notify_all();
@@ -430,6 +451,9 @@ void Hub::Session::resume_if_ready_locked() {
 
 bool Hub::Session::video_frame_compatible_locked(uint64_t expected) const {
     if (ring.empty() || privacy_blocked_locked()) return false;
+#ifdef _WIN32
+    if (ring.back().width <= 0 || ring.back().height <= 0) return false;
+#endif
     if (ring.back().seq == expected) return ring.back().hold_generation == hold_generation;
     auto target = ring.end();
     for (auto it = ring.rbegin(); it != ring.rend(); ++it) {
@@ -444,6 +468,9 @@ bool Hub::Session::video_frame_compatible_locked(uint64_t expected) const {
     }
     for (auto it = target; it != ring.end(); ++it) {
         if (it->hold_generation != hold_generation) return false;
+#ifdef _WIN32
+        if (it->width <= 0 || it->height <= 0 || it->display != target->display) return false;
+#endif
         if (it->width > 0 && it->height > 0) {
             if (it->width != target->width || it->height != target->height) return false;
             if (!target->display.empty() && !it->display.empty() && it->display != target->display) {
@@ -456,6 +483,7 @@ bool Hub::Session::video_frame_compatible_locked(uint64_t expected) const {
 
 // Own all jobs that reference Hub. Shutdown interrupts even a bound, idle Unix
 // connection and waits for in-flight decoding before destroying the runtime.
+#ifndef _WIN32
 void Hub::launch(std::function<void()> job, int fd) {
     std::lock_guard lock(workers_mu_);
     if (!running_.load()) {
@@ -475,7 +503,7 @@ void Hub::launch(std::function<void()> job, int fd) {
         }
     }));
 }
-
+#endif
 Hub::Hub(HubConfig cfg) : cfg_(std::move(cfg)) {}
 
 Hub::~Hub() {
@@ -508,12 +536,13 @@ std::string Hub::verify_owner_proof(ecu::json::Value& data) {
     if (!ecu::crypto::constant_time_equal(presented, expected)) return {};
     {
         std::lock_guard<std::mutex> lock(mu_);
-        used_nonces_.insert(nonce);
+        if (!used_nonces_.insert(nonce).second) return {};
     }
     return ecu::crypto::hmac_sha256_hex(
         cfg_.owner_token, std::string(kOwnerBrainRole) + nonce);
 }
 
+#ifndef _WIN32
 void Hub::write_endpoint_marker() {
     if (cfg_.owner_token.empty()) return;
     struct stat st{};
@@ -668,11 +697,11 @@ void Hub::unix_accept_loop() {
         launch([this, fd] { handle_unix_client(fd); }, fd);
     }
 }
-
-void Hub::handle_ws_client(int fd) {
+#endif
+void Hub::handle_ws_client(Socket fd) {
     // Ignore SIGPIPE on accepted sockets (macOS)
-    int one = 1;
 #ifdef SO_NOSIGPIPE
+    int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
     // Read HTTP Upgrade request
@@ -680,10 +709,10 @@ void Hub::handle_ws_client(int fd) {
     char buf[4096];
     while (req_buf.find("\r\n\r\n") == std::string::npos) {
         struct pollfd pfd{fd, POLLIN, 0};
-        if (::poll(&pfd, 1, 5000) <= 0) {
+        if (wait_readable(&pfd, 5000) <= 0) {
             return;
         }
-        ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+        auto n = ::recv(fd, buf, sizeof(buf), 0);
         if (n <= 0) {
             return;
         }
@@ -710,7 +739,11 @@ void Hub::handle_ws_client(int fd) {
         close_payload.push_back(static_cast<char>(1008 & 0xFF));
         close_payload.append("expected /v1/session");
         ecu::ws::send_all(fd, ecu::ws::encode_frame(ecu::ws::Opcode::Close, close_payload));
+#ifdef _WIN32
+        ::shutdown(fd, SD_BOTH);
+#else
         ::shutdown(fd, SHUT_RDWR);
+#endif
         return;
     }
 
@@ -722,6 +755,10 @@ void Hub::handle_ws_client(int fd) {
 
     auto session = std::make_shared<Session>();
     session->ws_fd = fd;
+#ifdef _WIN32
+    session->awaiting_fresh_frame = true;
+    const auto authenticate_by = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+#endif
     session->session_id = "s_" + ecu::crypto::random_hex(16);
 
     bool created = false;
@@ -729,6 +766,9 @@ void Hub::handle_ws_client(int fd) {
 
     auto process_frames = [&]() -> bool {
         while (auto frame = decoder.next_frame()) {
+#ifdef _WIN32
+            if (!session->alive.load()) return false;
+#endif
             if (frame->opcode == ecu::ws::Opcode::Close) {
                 std::cerr << "ecu-hub ws received close frame\n" << std::flush;
                 return false;
@@ -799,6 +839,28 @@ void Hub::handle_ws_client(int fd) {
                 }
                 if (auto* t = data->get("target_app"); t && t->is_string()) session->target_app = t->as_string();
 
+#ifdef _WIN32
+                const auto* modes = data->get("modes");
+                if (!data->get("mode") || !data->get("mode")->is_string() || !modes || !modes->is_array() ||
+                    !std::any_of(modes->as_array().begin(), modes->as_array().end(), [&](const auto& m) {
+                        return m.is_string() && m.as_string() == session->mode;
+                    })) return false;
+                std::unique_lock admission(mu_);
+                if (active_session_ && active_session_->alive.load()) return false;
+                const bool window_scope = session->capture_mode == "app" &&
+                    session->target_app.find_first_not_of(" \r\n\t") != std::string::npos;
+                const bool display_scope = cfg_.display_allowed && session->owner &&
+                    session->capture_mode == "screen" && session->target_app.empty() &&
+                    (session->mode == "drive" || session->mode == "dry-run" || session->mode == "guide");
+                if ((data->contains("capture") && !data->get("capture")->is_string()) ||
+                    (!window_scope && !display_scope) ||
+                    session->platform != "windows" ||
+                    (session->mode != "background" && session->mode != "dry-run" &&
+                     session->mode != "guide" && session->mode != "drive")) return false;
+                session->confirmations = true;
+                if (!cfg_.drive_allowed) session->drive_consent = false;
+                if (session->mode == "drive" && !session->drive_consent) return false;
+#endif
                 if (session->mode == "background" && session->drive_consent &&
                     session->capabilities.contains("input.auto")) {
                     if (const auto* modes = data->get("modes"); modes && modes->is_array()) {
@@ -865,10 +927,15 @@ void Hub::handle_ws_client(int fd) {
                 };
                 session->live = std::make_unique<ecu::live::LiveController>(std::move(lcb));
 
+#ifdef _WIN32
+                active_session_ = session;
+                admission.unlock();
+#else
                 {
                     std::lock_guard<std::mutex> lock(mu_);
                     active_session_ = session;
                 }
+#endif
                 created = true;
                 std::cerr << "ecu-hub session created mode=" << session->configured_mode
                           << " owner=" << (session->owner ? "true" : "false") << "\n" << std::flush;
@@ -886,12 +953,19 @@ void Hub::handle_ws_client(int fd) {
 
     if (process_frames()) {
         while (running_.load() && session->alive.load()) {
+#ifdef _WIN32
+            if (!created && std::chrono::steady_clock::now() >= authenticate_by) break;
+#endif
             struct pollfd pfd{fd, POLLIN, 0};
-            int rc = ::poll(&pfd, 1, 500);
+            int rc = wait_readable(&pfd, 500);
             if (rc == 0) continue;
             if (rc < 0) break;
-            ssize_t n = ::recv(fd, recv_buf, sizeof(recv_buf), 0);
+            auto n = ::recv(fd, recv_buf, sizeof(recv_buf), 0);
+#ifdef _WIN32
+            if (n < 0 && WSAGetLastError() == WSAEINTR) continue;
+#else
             if (n < 0 && errno == EINTR) continue;
+#endif
             if (n <= 0) {
                 std::cerr << "ecu-hub ws recv closed n=" << n << " errno=" << errno << "\n" << std::flush;
                 break;
@@ -965,6 +1039,13 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
     } else if (type == "media.frame.meta" && data && data->is_object()) {
         const auto* seq_v = data->get("seq");
         if (!seq_v) return;
+#ifdef _WIN32
+        auto valid_dimension = [](const json::Value* n) {
+            return n && n->is_int() && n->as_int() > 0 && n->as_int() <= 16384;
+        };
+        if (!seq_v->is_int() || seq_v->as_int() < 1 || seq_v->as_int() > UINT32_MAX ||
+            !valid_dimension(data->get("width")) || !valid_dimension(data->get("height"))) return;
+#endif
         const uint64_t seq = static_cast<uint64_t>(seq_v->as_int());
         const int w = data->get("width") ? static_cast<int>(data->get("width")->as_int()) : 0;
         const int h = data->get("height") ? static_cast<int>(data->get("height")->as_int()) : 0;
@@ -1013,10 +1094,24 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         s->resume_if_ready_locked();
         s->state_cv.notify_all();
     } else if (type == "client.state" && data && data->is_object()) {
+#ifdef _WIN32
+        std::lock_guard transition(s->transition_mu);
         std::unique_lock lock(s->state_mu);
+        const auto prior_hold = s->hold_generation;
+#else
+        std::unique_lock lock(s->state_mu);
+        const auto prior_hold = s->hold_generation;
+#endif
         if (auto* st = data->get("label"); st && st->is_string()) s->status = st->as_string();
         if (auto* dc = data->get("drive_consent"); dc && dc->is_bool()) {
+#ifdef _WIN32
+            // 初次握手未授权或已撤销时，普通状态包不能恢复前台输入。
+            if (s->capture_mode == "screen" && s->drive_consent && !dc->as_bool())
+                s->display_drive_revocation = "display_control_revoked";
+            s->drive_consent = s->drive_consent && cfg_.drive_allowed && dc->as_bool();
+#else
             s->drive_consent = dc->as_bool();
+#endif
             if (!s->drive_consent) {
                 s->drive_channel.clear();
                 s->automatic_input = false; // Re-enabling requires a new handshake.
@@ -1045,13 +1140,51 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
                 s->ax_focus_title.clear();
             }
         }
-        const auto prior_hold = s->hold_generation;
         s->update_privacy_locked(*data);
         const bool changed = prior_hold != s->hold_generation;
+#ifdef _WIN32
+        const bool held_now = changed && !s->frames_held.empty();
+        if (held_now) {
+            s->cancel_audio_locked();
+            s->safety.reset();
+            // Failure to obtain a frame does not change the authorized display.
+            // The transition above invalidates previous frames and pending actions.
+            constexpr std::string_view frame_only[] = {"display_window_enumeration_failed",
+                "display_window_privacy_check_failed", "display_windows_changed_before_capture",
+                "display_window_or_mask_changed", "display_capture_failed", "display_jpeg_failed",
+                "display_pre_capture_window_enumeration_failed", "display_post_capture_window_enumeration_failed",
+                "display_post_mask_window_enumeration_failed", "display_post_capture_window_privacy_check_failed",
+                "display_pre_capture_window_members_changed", "display_post_capture_window_members_changed",
+                "display_post_mask_window_members_changed", "display_pre_capture_window_identity_changed",
+                "display_post_capture_window_identity_changed", "display_post_mask_window_identity_changed",
+                "display_pre_capture_window_geometry_changed", "display_post_capture_window_geometry_changed",
+                "display_post_mask_window_geometry_changed", "display_window_validation_failed",
+                "display_window_masks_changed"};
+            const bool display_frame_hold = cfg_.display_allowed && s->owner && s->capture_mode == "screen" &&
+                std::ranges::find(frame_only, s->frames_held) != std::end(frame_only);
+            if (!display_frame_hold) {
+                if (s->capture_mode == "screen" && s->drive_consent) {
+                    const auto& reason = s->frames_held;
+                    s->display_drive_revocation = reason.size() <= 80 && reason.starts_with("display_") &&
+                        reason.find_first_not_of("abcdefghijklmnopqrstuvwxyz_") == std::string::npos
+                        ? reason : "display_privacy_hold";
+                }
+                s->drive_consent = false;
+            }
+            s->automatic_input = false;
+        }
+#endif
         // Live completion callbacks check the privacy gate under state_mu.
         // Release it before entering the controller to avoid a lock inversion.
         lock.unlock();
-        if (changed && s->live) s->live->discard_pending_media();
+        if (changed && s->live) {
+#ifdef _WIN32
+            if (held_now) s->live->stop(true, "隐私保护已暂停实时协作。");
+            else s->live->discard_pending_media();
+#else
+            s->live->discard_pending_media();
+#endif
+        }
     } else if (type == "ax.elements" && data && data->is_object()) {
         std::lock_guard lock(s->state_mu);
         if (s->mode != "guide" || s->privacy_blocked_locked() || s->ring.empty()) return;
@@ -1111,6 +1244,11 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         handle_video_control(s, type, *data);
     } else if (type == "computer.input.nack") {
         stop_session(s);
+#ifdef _WIN32
+        // 接管撤权要求全新握手，后续状态包不能重新授权当前连接。
+        s->alive = false;
+        ::shutdown(s->ws_fd, SD_BOTH);
+#endif
     } else if (type == "input.audio.end") {
         end_audio(s);
     } else if (type == "live.start" && data && data->is_object()) {
@@ -1143,6 +1281,18 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
         }
     } else if (type == "input.text.append" && data && data->is_object()) {
         const auto* tv = data->get("text");
+        if (const auto* ref = data->get("reply_to")) {
+            // A stale reply is never a new task, a voice command or an approval.
+            if (s->owner && ref->is_string() && !ref->as_string().empty() &&
+                tv && tv->is_string() && tv->as_string().find_first_not_of(" \t\r\n") != std::string::npos &&
+                !data->get("provider") && !data->get("replay") && !data->get("spoken") && !data->get("routine_only") &&
+                start_task_on_session(s, tv->as_string(), "", "", "model", 0, 0, 0, true, ref->as_string())) return;
+            auto error = json::Value::object();
+            error["code"] = "stale_reply";
+            error["message"] = "这条消息已失效，回复未执行。请核对当前任务。";
+            s->send_envelope("error", std::move(error));
+            return;
+        }
         if (tv && tv->is_string() && !tv->as_string().empty()) {
             const bool is_replay = data->get("replay") && data->get("replay")->as_bool();
             const std::string prov_ov = (data->get("provider") && data->get("provider")->is_string())
@@ -1152,7 +1302,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
                 auto words = speech::clean(tv->as_string());
                 accept_speech(s, {words, {}, speech::is_stop(words)});
             } else {
-                start_task_on_session(s, tv->as_string(), prov_ov, "", is_replay ? "model" : "user");
+                start_task_on_session(s, tv->as_string(), prov_ov, "", is_replay ? "model" : "user", 0, 0, 0, true);
             }
         }
     } else if (type == "task.activate" && data && data->is_object()) {
@@ -1174,7 +1324,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             }
         }
         if (!task_title.empty()) {
-            start_task_on_session(s, task_title, "", "", "user");
+            start_task_on_session(s, task_title, "", "", "user", 0, 0, 0, true);
         }
     } else if ((type == "task.dismiss" || type == "task.finish") && data && data->is_object()) {
         std::string tid;
@@ -1191,6 +1341,7 @@ void Hub::handle_ws_text(const std::shared_ptr<Session>& s, std::string_view tex
             for (auto& t : s->tasks) {
                 std::string cur = t.get("task_id") ? t.get("task_id")->as_string_or("") : "";
                 if (cur == tid && !cur.empty()) {
+                    if (s->reply && s->reply->task == tid) s->reply.reset();
                     bool was_active = (t.get("state") && t.get("state")->as_string_or("") == "active");
                     t["state"] = target_state;
                     if (was_active) {
@@ -1232,7 +1383,7 @@ void Hub::accept_speech(const std::shared_ptr<Session>& s, const speech::Transcr
         return;
     }
     if (result.stop) stop_session(s);
-    else start_task_on_session(s, result.text, "", "", "user");
+    else start_task_on_session(s, result.text, "", "", "user", 0, 0, 0, true);
 }
 
 void Hub::end_audio(const std::shared_ptr<Session>& s) {
@@ -1307,9 +1458,15 @@ void Hub::handle_video_control(const std::shared_ptr<Session>& s, std::string_vi
             std::lock_guard lock(s->state_mu);
             if (!s->privacy_blocked_locked() && !s->video_control && !s->action_busy &&
                 s->configured_mode == "background" && s->allows_input_locked("background") &&
-                s->reported_held.empty()) {
+                s->reported_held.empty()
+#ifdef _WIN32
+                && !s->automatic_input && s->video_epochs.size() < 4096 &&
+                s->video_epochs.insert(epoch->as_string()).second
+#endif
+            ) {
                 auto stream = std::make_shared<Session::VideoControl>();
                 stream->epoch = epoch->as_string();
+                s->reply.reset();
                 s->video_control = std::move(stream);
                 enabled = true;
             }
@@ -1405,9 +1562,23 @@ void Hub::stop_session(const std::shared_ptr<Session>& s) {
         ++s->stop_generation;
         s->cancel_video_locked();
         s->safety.reset();
+#ifdef _WIN32
+        if (s->capture_mode == "screen") s->display_drive_revocation = "display_stopped";
+        s->drive_consent = false;
+        s->automatic_input = false;
+        s->awaiting_fresh_frame = true;
+        ++s->hold_generation;
+        s->ring.clear();
+        s->meta_dims.clear();
+        s->meta_display.clear();
+        s->meta_captured.clear();
+#endif
         s->cancel_audio_locked();
         s->cancel_waits_locked();
     }
+#ifdef _WIN32
+    if (s->live) s->live->stop(true);
+#endif
     stop_active_tasks(s, "stopped");
     auto label = json::Value::object();
     label["label"] = "Paused";
@@ -1445,6 +1616,9 @@ void Hub::handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view d
     const size_t raw_len = data.size() - 13;
     if (kind == 0x02) {
         std::lock_guard lock(s->state_mu);
+#ifdef _WIN32
+        if (s->privacy_blocked_locked()) return;
+#endif
         if (s->audio_overflow) return;
         if (raw_len % 2 != 0 || raw_len > speech::max_pcm_bytes - s->pcm.size()) {
             s->pcm.clear();
@@ -1459,6 +1633,9 @@ void Hub::handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view d
     if (!raw_len) return;
     const double encoded_at = std::bit_cast<double>(read_be64(data.data() + 1));
     const uint32_t seq = read_be32(data.data() + 9);
+#ifdef _WIN32
+    if (kind == 0x01 && (seq == 0 || !std::isfinite(encoded_at) || encoded_at < 0)) return;
+#endif
     bool allow_live = false;
     {
         std::lock_guard lock(s->state_mu);
@@ -1504,7 +1681,7 @@ void Hub::handle_ws_binary(const std::shared_ptr<Session>& s, std::string_view d
     s->state_cv.notify_all();
 }
 
-void Hub::handle_unix_client(int fd) {
+void Hub::handle_unix_client(Control fd) {
 #ifdef SO_NOSIGPIPE
     int one = 1;
     ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -1515,7 +1692,11 @@ void Hub::handle_unix_client(int fd) {
     bool bound = false;
 
     while (running_.load()) {
+#ifdef _WIN32
+        if (!win::read_line(fd, carry, line, bound ? -1 : 5000, pipe_stop_)) break;
+#else
         if (!ecu::ws::receive_line(fd, carry, line, bound ? -1 : 5000, 16 * 1024 * 1024)) break;
+#endif
         if (line.empty()) continue;
 
         auto req = ecu::json::parse(line);
@@ -1533,7 +1714,12 @@ void Hub::handle_unix_client(int fd) {
         }
         std::string wire = ecu::json::dump(resp);
         wire.push_back('\n');
+#ifdef _WIN32
+        if (!win::write_pipe(fd, wire, pipe_stop_)) break;
+        if (!keep) win::wait_pipe_reader(fd, pipe_stop_);
+#else
         if (!ecu::ws::send_all(fd, wire)) break;
+#endif
         if (!keep) break;
     }
     if (bound) finish_control(channel_id);
@@ -2053,6 +2239,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                     return make_err("请先在原模式松开按键或鼠标。");
                 if (mode == "drive") s->drive_channel = channel_id;
                 else if (s->drive_channel == channel_id) s->drive_channel.clear();
+                s->reply.reset();
                 keep_open = true;
                 auto v = ecu::json::Value::object();
                 v["mode"] = mode;
@@ -2069,6 +2256,7 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
                     cleared_active = true;
                 }
                 s->mode = mode;
+                s->reply.reset();
             }
         }
         if (cleared_active && s->alive.load()) {
@@ -2091,8 +2279,13 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
         }
         std::lock_guard lock(s->state_mu);
         if (requested_mode.empty()) requested_mode = s->default_input_locked(channel_id);
-        if (!s->allows_input_locked(requested_mode))
+        if (!s->allows_input_locked(requested_mode)) {
+#ifdef _WIN32
+            if (s->capture_mode == "screen" && !s->display_drive_revocation.empty())
+                return make_err("整屏控制授权已撤销，请在 Wingpin 重新确认。(" + s->display_drive_revocation + ")");
+#endif
             return make_err("当前模式不允许此操作。请在 Wingpin 中检查「自动」和前台控制授权。");
+        }
     }
     if (op == "act" || op == "step") {
         const auto* lines = req.get("lines");
@@ -2150,6 +2343,11 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
             }
         }
         std::optional<uint64_t> expected_seq;
+#ifdef _WIN32
+        if (auto* exp = req.get("expected_seq"); exp &&
+            (!exp->is_int() || exp->as_int() <= 0 || exp->as_int() > UINT32_MAX))
+            return make_err("stale_frame：无效的画面序号。");
+#endif
         if (auto* exp = req.get("expected_seq"); exp && exp->is_int()) {
             expected_seq = static_cast<uint64_t>(exp->as_int());
         }
@@ -2301,7 +2499,8 @@ ecu::json::Value Hub::dispatch_control(const ecu::json::Value& req,
     return make_err("不支持的 Hub 操作: " + op);
 }
 
-void Hub::emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task) {
+void Hub::emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::Value& task,
+                            const std::string& reply_kind) {
     if (!s || !s->alive.load()) return;
     s->state_cv.notify_all();
     ecu::json::Value tu = ecu::json::Value::object();
@@ -2311,6 +2510,7 @@ void Hub::emit_task_updated(const std::shared_ptr<Session>& s, const ecu::json::
     if (const auto* ti = task.get("title")) tu["title"] = *ti;
     if (const auto* no = task.get("notes")) tu["notes"] = *no;
     if (const auto* orig = task.get("origin")) tu["origin"] = *orig;
+    if (s->owner && !reply_kind.empty()) tu["reply_kind"] = reply_kind;
     s->send_envelope("task.updated", std::move(tu));
 }
 
@@ -2321,6 +2521,7 @@ void Hub::stop_active_tasks(const std::shared_ptr<Session>& s, const std::string
     {
         std::lock_guard<std::mutex> lock(s->state_mu);
         s->task_cancel->store(true);
+        s->reply.reset();
         for (auto& t : s->tasks) {
             if (t.get("state") && t.get("state")->as_string_or("") == "active") {
                 s->cancel_waits_locked();
@@ -2413,10 +2614,26 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                                    const std::string& origin,
                                    int max_turns,
                                    int max_seconds,
-                                   int max_consecutive_refusals) {
+                                   int max_consecutive_refusals,
+                                   bool local_input,
+                                   const std::string& reply_to) {
     std::string eff_provider = provider_override.empty() ? cfg_.provider : provider_override;
     std::lock_guard transition(s->transition_mu);
     if (!s->alive.load()) return 0;
+    Session::Dialogue dialogue;
+    std::optional<uint64_t> reply_frame;
+    if (!reply_to.empty()) {
+        std::lock_guard lock(s->state_mu);
+        if (!local_input || !s->owner || !s->reply || s->reply->task != reply_to ||
+            s->reply->mode != (s->automatic_input ? "auto" : s->mode) ||
+            s->task_cancel->load() || s->planner_task_id || !s->active_channel.empty() ||
+            s->action_busy || !s->pending.empty() || s->privacy_blocked_locked() ||
+            s->video_control || s->ring.empty()) return 0;
+        reply_frame = s->ring.back().seq;
+        dialogue = std::move(*s->reply);
+        s->reply.reset();
+        eff_provider = dialogue.provider;
+    }
     stop_active_tasks(s, "stopped");
     auto token = std::make_shared<std::atomic_bool>(false);
 
@@ -2437,7 +2654,8 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         task_rec["id"] = tid;
         task_rec["task_id"] = std::to_string(tid);
         task_rec["state"] = reject_external ? "failed" : "active";
-        task_rec["title"] = text;
+        // Do not expose the user's follow-up text in history, memory or MCP titles.
+        task_rec["title"] = dialogue.turns.empty() ? text : dialogue.turns.front().first;
         task_rec["origin"] = origin;
         task_rec["mode"] = mode_snap;
         ecu::json::Value notes = ecu::json::Value::array();
@@ -2450,15 +2668,19 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
     emit_task_updated(s, task_rec);
     if (reject_external) return tid;
 
-    launch([this, s, tid, text, eff_provider, mode_snap, max_turns, max_seconds, max_consecutive_refusals, token]() {
+    launch([this, s, tid, text, eff_provider, mode_snap, max_turns, max_seconds, max_consecutive_refusals,
+            token, local_input, reply_frame, dialogue = std::move(dialogue)]() mutable {
         ecu::planner::TaskRequest treq;
         treq.task_id = tid;
         treq.text = text;
+        treq.dialogue = std::move(dialogue.turns);
+        treq.inherited_form_only = dialogue.form_only;
         treq.provider_spec = eff_provider;
         treq.mode = mode_snap;
         treq.max_turns = max_turns;
         treq.max_seconds = max_seconds;
         ecu::planner::PlannerHost host;
+        host.owner_conversation = local_input && s->owner;
         host.refusal_limit = [s, max_consecutive_refusals] {
             std::lock_guard lock(s->state_mu);
             // A task may request a stricter limit, never raise the owner's live limit.
@@ -2471,7 +2693,7 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
             : std::chrono::steady_clock::time_point::max();
         int64_t planned_generation = -1;
         PlannedFrame plan;
-        std::optional<uint64_t> after_seq;
+        std::optional<uint64_t> after_seq = reply_frame;
         double captured_after = -1;
         auto ax_retry_after = std::chrono::steady_clock::time_point::min();
         host.observe = [this, s, token, deadline, &planned_generation, &plan, &after_seq, &captured_after](std::string& err_out) {
@@ -2482,6 +2704,11 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
             frame->browser_address_guard = s->capture_mode == "app" &&
                 s->capabilities.contains("browser.address-guard") && !s->native_busy_locked();
             return frame;
+        };
+        host.require_new_frame = [s, token, &after_seq](uint64_t seq) {
+            after_seq = std::max(after_seq.value_or(0), seq);
+            if (s->alive.load() && !token->load())
+                s->send_envelope("media.frame.refresh", ecu::json::Value::object());
         };
         host.attach_controls = [this, s, token, deadline, &planned_generation, &ax_retry_after]
                                (planner::FrameSnapshot& frame) {
@@ -2694,6 +2921,7 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
         else if (result.status == "error" || result.status == "timeout" || result.status == "max_turns") final_state = "failed";
 
         bool reset_label = false;
+        std::string reply_kind;
         std::optional<ecu::json::Value> final_task;
         {
             std::lock_guard<std::mutex> lock(s->state_mu);
@@ -2702,6 +2930,20 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                 s->planner_task_id = 0;
                 reset_label = s->active_channel.empty();
                 if (reset_label) s->reset_input_locked();
+                if (local_input && s->owner && reset_label && !s->video_control &&
+                    !s->privacy_blocked_locked() && s->hold_generation == planned_generation &&
+                    !result.reply_kind.empty() && !result.summary.empty()) {
+                    dialogue.task = std::to_string(tid);
+                    dialogue.provider = eff_provider;
+                    dialogue.mode = mode_snap;
+                    dialogue.form_only = result.form_only;
+                    dialogue.turns = std::move(treq.dialogue);
+                    dialogue.turns.emplace_back(text, result.summary);
+                    // Retain the original task and the latest five exchanges.
+                    if (dialogue.turns.size() > 6) dialogue.turns.erase(dialogue.turns.begin() + 1);
+                    s->reply = std::move(dialogue);
+                    reply_kind = result.reply_kind;
+                }
             }
             for (auto& t : s->tasks) {
                 if (t.get("id") && t.get("id")->is_int() && t.get("id")->as_int() == tid) {
@@ -2720,11 +2962,13 @@ int64_t Hub::start_task_on_session(const std::shared_ptr<Session>& s,
                 }
             }
         }
-        if (final_task) emit_task_updated(s, *final_task);
+        if (final_task) emit_task_updated(s, *final_task, reply_kind);
 
         if (reset_label && s->alive.load()) {
+            // Planner-level task completion/refusal pause leaves the shared scope
+            // live. Genuine emergency stops and takeovers go through stop_session().
             ecu::json::Value lbl = ecu::json::Value::object();
-            lbl["label"] = (final_state == "stopped") ? "Paused" : "Listening";
+            lbl["label"] = "Listening";
             lbl["control_active"] = false;
             s->send_envelope("computer.label.updated", std::move(lbl));
         }
@@ -2874,6 +3118,10 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
             task_turn = "task:" + std::to_string(s->planner_task_id);
         }
         before_ax_version = s->ax_version;
+#ifdef _WIN32
+        if (s->ring.empty() || s->ring.back().width <= 0 || s->ring.back().height <= 0)
+            return fail("stale_frame：需要一张带完整映射的新画面。");
+#endif
         if (expected_seq) {
             const bool valid = video_epoch.empty()
                 ? (*expected_seq == frame_seq)
@@ -2889,6 +3137,7 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                 return fail("stale_table: 控件列表已失效，请重新查看。");
             }
         }
+        s->reply.reset();
         s->action_busy = true;
         s->input_owner = lane_owner;
     }
@@ -3129,7 +3378,10 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                    err.starts_with("bad_command:") ||
                    err.starts_with("mouse_held:") ||
                    err.starts_with("open_not_found") ||
-                   err.starts_with("open_invalid_url");
+                   err.starts_with("open_invalid_url") ||
+                   err == "unknown key" ||
+                   err == "invalid_key_operation" ||
+                   err == "shortcut escapes the shared display";
         };
         auto record_failure = [&](const PreparedCmd& p, const json::Value& r) {
             saw_failure = true;
@@ -3285,6 +3537,14 @@ ecu::json::Value Hub::dispatch_lines(const std::shared_ptr<Session>& s,
                     s->send_envelope("computer.label.updated", std::move(rlbl));
 
                     const bool approved = creply && creply->get("approved") && creply->get("approved")->as_bool();
+#ifdef _WIN32
+                    if (approved) {
+                        std::lock_guard guard(s->state_mu);
+                        if (s->ring.empty() || (video_epoch.empty() ? s->ring.back().seq != frame_seq
+                                                                   : !s->video_frame_compatible_locked(frame_seq)))
+                            return fail("stale_frame：确认期间画面已变化，请重新观察。");
+                    }
+#endif
                     if (!approved) {
                         ecu::json::Value sfin = ecu::json::Value::object();
                         sfin["cmd_id"] = p.cid;

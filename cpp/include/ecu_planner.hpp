@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ecu::planner {
@@ -70,6 +71,9 @@ struct TaskRequest {
     int max_turns = 0;     // 0 = unlimited until done/blocked/stopped
     int max_seconds = 0;   // 0 = unlimited
     int max_consecutive_refusals = kMaxConsecutiveRefusals;
+    // Text-only turns from the same owner. Never reuse a frame, table or approval.
+    std::vector<std::pair<std::string, std::string>> dialogue;
+    bool inherited_form_only = false;
 };
 
 struct TaskResult {
@@ -77,6 +81,8 @@ struct TaskResult {
     std::string summary;
     std::string error;
     int turns = 0;
+    std::string reply_kind; // Only explicit model note / done, never a safety stop.
+    bool form_only = false;
 };
 
 /// Parses `<vendor>:<model>` and resolves default URL + env API key cleanly.
@@ -115,11 +121,14 @@ struct PlannerHost {
                               const BrowserGuard* guard)> execute_line;
     std::function<void(const std::string& status, const std::string& summary, int turns)> on_progress;
     std::function<void(const std::string& text)> on_say;
+    bool owner_conversation = false;
     // Optional native actions enrich an already-safe snapshot. The guarded
     // omnibox route has its own stricter checks and cannot use this table.
     std::function<void(FrameSnapshot&)> attach_controls;
     // False if a privacy boundary invalidated the frame during inference.
     std::function<bool()> frame_current;
+    // A provider retry needs new evidence, never the frame of the failed turn.
+    std::function<void(uint64_t seq)> require_new_frame;
     // Read at the refusal boundary so owner changes apply even during a turn.
     std::function<int()> refusal_limit;
 };

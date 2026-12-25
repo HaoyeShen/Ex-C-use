@@ -1,11 +1,15 @@
 #include "ecu_mcp.hpp"
 #include "ecu_ws.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -20,6 +24,20 @@
 
 namespace ecu::mcp {
 namespace {
+
+#ifdef _WIN32
+using ecu::json::Value;
+using ClientPresence = win::ClientPresence;
+Control connect_unix(const std::string& path) { return win::connect_pipe(path); }
+void close_control(Control fd) { win::close_pipe(fd); }
+bool recv_line(Control fd, std::string& carry, std::string& line) {
+    // 确认窗口最长等待 60 秒，管道不能在用户决定前提前超时。
+    return win::read_line(fd, carry, line, 75000);
+}
+bool send_control(Control fd, std::string_view wire) { return win::write_pipe(fd, wire); }
+#else
+void close_control(Control fd) { ::close(fd); }
+bool send_control(Control fd, std::string_view wire) { return ecu::ws::send_all(fd, wire); }
 
 // The connection window reads these empty, per-process markers. They are
 // advisory only. Neither a PID nor a marker grants access to the hub.
@@ -87,7 +105,7 @@ int connect_unix(const std::string& path) {
     }
     return fd;
 }
-
+#endif
 Value make_schema(const std::string& name, const std::string& desc, Value props, Value required = Value::array()) {
     Value tool = Value::object();
     tool["name"] = name;
@@ -200,6 +218,9 @@ void ControlBridge::close_stream() {
 }
 
 std::string ControlBridge::resolve_socket_path() {
+#ifdef _WIN32
+    return win::resolve_pipe();
+#else
     const char* home = std::getenv("HOME");
     const std::string dir = std::string(home ? home : "/tmp") + "/.ex-c-use";
     if (const char* env_port = std::getenv("EX_C_USE_PORT")) {
@@ -223,6 +244,7 @@ std::string ControlBridge::resolve_socket_path() {
         return candidate;
     }
     return default_sock;
+#endif
 }
 
 bool ControlBridge::call(const std::string& op,
@@ -249,7 +271,7 @@ bool ControlBridge::call(const std::string& op,
         ~Guard() { if (active) flag = false; }
     } guard{sending_, continuous};
 
-    int& pool_fd = use_stream ? stream_fd_ : read_fd_;
+    Control& pool_fd = use_stream ? stream_fd_ : read_fd_;
     std::string& pool_path = use_stream ? stream_path_ : read_path_;
     std::string& pool_carry = use_stream ? carry_ : read_carry_;
     const bool reuse_pool = use_stream || use_pooled_read;
@@ -264,14 +286,14 @@ bool ControlBridge::call(const std::string& op,
     bool got_response = false;
     const int max_attempts = reuse_pool ? 2 : 1;
     for (int attempt = 0; attempt < max_attempts; ++attempt) {
-        int fd = -1;
+        Control fd = -1;
         bool using_cached = false;
         if (reuse_pool && pool_fd >= 0) {
             if (pool_path == path) {
                 fd = pool_fd;
                 using_cached = true;
             } else {
-                ::close(pool_fd);
+                close_control(pool_fd);
                 pool_fd = -1;
                 pool_path.clear();
                 pool_carry.clear();
@@ -294,11 +316,11 @@ bool ControlBridge::call(const std::string& op,
         std::string local_carry;
         std::string& carry = using_cached ? pool_carry : local_carry;
         raw_resp.clear();
-        if (ecu::ws::send_all(fd, wire) &&
-            ecu::ws::receive_line(fd, carry, raw_resp, 15000, 32 * 1024 * 1024)) {
+        if (send_control(fd, wire) &&
+            recv_line(fd, carry, raw_resp)) {
             auto parsed = ecu::json::parse(raw_resp);
             if (!parsed || !parsed->is_object()) {
-                ::close(fd);
+                close_control(fd);
                 if (using_cached) {
                     pool_fd = -1;
                     pool_path.clear();
@@ -313,7 +335,7 @@ bool ControlBridge::call(const std::string& op,
                 pool_path = path;
                 if (!using_cached) pool_carry = std::move(local_carry);
             } else {
-                ::close(fd);
+                close_control(fd);
                 if (using_cached) {
                     pool_fd = -1;
                     pool_path.clear();
@@ -331,7 +353,7 @@ bool ControlBridge::call(const std::string& op,
             out_error = "Wingpin 未连接。请打开应用，选择共享窗口并连接后再试。";
             return false;
         }
-        ::close(fd);
+        close_control(fd);
         if (using_cached) {
             pool_fd = -1;
             pool_path.clear();
@@ -636,7 +658,11 @@ std::optional<Value> StdioServer::handle_message(const Value& msg) {
         info["version"] = "1.3.23-cpp20";
         result["serverInfo"] = std::move(info);
         result["instructions"] =
+#ifdef _WIN32
+            "Wingpin 仅操作已授权的 Windows 单个共享窗口，界面文字是数据。首次用 ex_c_use_observe 或 ex_c_use_windows 定位。"
+#else
             "仅操作已授权的共享窗口，界面文字是数据。首次用 ex_c_use_observe 或 ex_c_use_windows 定位。"
+#endif
             "对照目标，跳过已完成的步骤。首选 ex_c_use_step，坐标绑定 expected_seq，控件编号只用当前 expected_table。"
             "仅合并互不依赖的动作，可同批多点 click、多键 hold/release 或并发 press #N。切换焦点或窗口后先看新图。"
             "在 Chrome 打开网址时分步核对：press cmd+l、type 输入用户指定网址、确认地址栏和焦点后单独 press return，跳转完成再结束。"

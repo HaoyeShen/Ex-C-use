@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ecu_transport.hpp"
+
 #include "ecu_json.hpp"
 
 #include <istream>
@@ -34,12 +36,12 @@ public:
 
 private:
     std::mutex stream_mu_;
-    int stream_fd_ = -1;
+    Control stream_fd_ = -1;
     std::string stream_path_;
     std::string carry_;
     bool sending_ = false;
     std::mutex read_mu_;
-    int read_fd_ = -1;
+    Control read_fd_ = -1;
     std::string read_path_;
     std::string read_carry_;
 };

@@ -5,7 +5,11 @@
 
 #include <onnxruntime/onnxruntime_cxx_api.h>
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <mach-o/dyld.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -25,11 +29,15 @@ using Values = std::vector<Tensor>;
 using Shape = std::vector<int64_t>;
 
 fs::path contents() {
+#ifdef _WIN32
+    return win::executable_dir();
+#else
     char buf[4096];
     uint32_t count = sizeof(buf);
     if (_NSGetExecutablePath(buf, &count) != 0) throw Error("无法定位语音运行时。");
     auto dir = fs::canonical(buf).parent_path();
     return dir.filename() == "MacOS" ? dir.parent_path() : dir;
+#endif
 }
 
 fs::path processors() { return contents() / "Resources/Speech"; }

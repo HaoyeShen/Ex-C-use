@@ -1,14 +1,16 @@
 #include "ecu_crypto.hpp"
 #include "ecu_fast.hpp"
 
+#ifndef _WIN32
 #include <CommonCrypto/CommonDigest.h>
 #include <CommonCrypto/CommonHMAC.h>
 #include <Security/SecRandom.h>
-
+#endif
 #include <vector>
 
 namespace ecu::crypto {
 
+#ifndef _WIN32
 std::string sha1_raw(std::string_view input) {
     unsigned char digest[CC_SHA1_DIGEST_LENGTH];
     CC_SHA1(input.data(), static_cast<CC_LONG>(input.size()), digest);
@@ -30,7 +32,7 @@ std::string hmac_sha256_hex(std::string_view key, std::string_view message) {
     }
     return out;
 }
-
+#endif
 bool constant_time_equal(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     unsigned char diff = 0;
@@ -50,6 +52,7 @@ std::string ws_accept_key(std::string_view client_key) {
     return ecu::fast::base64_encode(reinterpret_cast<const uint8_t*>(raw.data()), raw.size());
 }
 
+#ifndef _WIN32
 std::string random_hex(size_t num_bytes) {
     std::vector<uint8_t> buf(num_bytes, 0);
     if (num_bytes > 0) {
@@ -64,5 +67,5 @@ std::string random_hex(size_t num_bytes) {
     }
     return out;
 }
-
+#endif
 }  // namespace ecu::crypto

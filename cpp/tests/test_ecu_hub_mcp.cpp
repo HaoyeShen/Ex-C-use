@@ -6,12 +6,15 @@
 #include "ecu_ws.hpp"
 #include "ecu_safety.hpp"
 
+#ifdef _WIN32
+#include "ecu_win_test.hpp"
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cassert>
@@ -64,9 +67,38 @@ std::string make_binary_frame(uint64_t seq, std::string_view jpeg) {
     return out;
 }
 
+#ifdef _WIN32
+void close_sock(ecu::Socket s) { ::closesocket(s); }
+void make_pair(ecu::Socket out[2]) {
+    ecu::Socket ls = ::socket(AF_INET, SOCK_STREAM, 0);
+    assert(ls != ecu::invalid_socket);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    assert(::bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    int len = sizeof(addr);
+    assert(::getsockname(ls, reinterpret_cast<sockaddr*>(&addr), &len) == 0);
+    assert(::listen(ls, 1) == 0);
+    ecu::Socket c = ::socket(AF_INET, SOCK_STREAM, 0);
+    assert(c != ecu::invalid_socket);
+    assert(::connect(c, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+    ecu::Socket s = ::accept(ls, nullptr, nullptr);
+    assert(s != ecu::invalid_socket);
+    ::closesocket(ls);
+    out[0] = c;
+    out[1] = s;
+}
+#else
+void close_sock(ecu::Socket s) { ::close(s); }
+void make_pair(ecu::Socket out[2]) {
+    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, out) == 0);
+}
+#endif
+
 void test_control_lines() {
-    int fd[2];
-    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    ecu::Socket fd[2];
+    make_pair(fd);
     std::string carry = "first\n\npart";
     std::string line = "discard me";
     using ecu::ws::receive_line;
@@ -82,37 +114,40 @@ void test_control_lines() {
     std::thread writer([&] {
         assert(ecu::ws::send_all(fd[0], image));
         assert(ecu::ws::send_all(fd[0], "\nnext\n"));
-        ::close(fd[0]);
+        close_sock(fd[0]);
     });
     assert(receive_line(fd[1], carry, line, 3000, image.size()+1) && line == image);
     assert(receive_line(fd[1], carry, line, 500, 8) && line == "next");
     writer.join();
     assert(!receive_line(fd[1], carry, line, 500, 8));
-    ::close(fd[1]);
+    close_sock(fd[1]);
 
-    assert(::socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0);
+    make_pair(fd);
     assert(ecu::ws::send_all(fd[0], "12345678\n"));
     assert(!receive_line(fd[1], carry, line, 500, 8));
     assert(carry.size() == 8);
-    ::close(fd[0]);
-    ::close(fd[1]);
+    close_sock(fd[0]);
+    close_sock(fd[1]);
 }
 
 }  // namespace
 
 int main() {
-    test_control_lines();
     // 1. Test RFC 6455 handshake helper
     const std::string client_key = "dGhlIHNhbXBsZSBub25jZQ==";
     assert(ecu::crypto::ws_accept_key(client_key) == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
 
-    // 单独运行测试二进制时也隔离 HOME，验证真实的端口发现和退出清理。
+#ifdef _WIN32
+    ecu::win::test::Root scratch;
+    test_control_lines();
+#else
+    test_control_lines();
     char scratch[] = "/tmp/ecu-hub-test.XXXXXX";
     assert(::mkdtemp(scratch));
     assert(::setenv("HOME", scratch, 1) == 0);
     assert(::unsetenv("EX_C_USE_PORT") == 0);
     const std::string dir = std::string(scratch) + "/.ex-c-use";
-
+#endif
     // 2. Start C++20 Hub on ephemeral port
     ecu::hub::HubConfig cfg;
     cfg.port = 0;
@@ -123,17 +158,25 @@ int main() {
 
     const int port = hub.bound_port();
     assert(port > 0);
+#ifdef _WIN32
+    const auto sock = ecu::win::pipe_name(port);
+    const auto marker = ecu::win::app_dir() / L"app-endpoint";
+    assert(hub.socket_path() == sock);
+    assert(ecu::win::read_private(marker, 96) == ecu::win::marker_value(port));
+    assert(WaitNamedPipeW(ecu::win::wide(sock).c_str(), 1500));
+#else
     const std::string sock = dir + "/control-" + std::to_string(port) + ".sock";
     const std::string marker = dir + "/app-endpoint";
     struct stat st{};
     assert(::lstat(sock.c_str(), &st) == 0 && S_ISSOCK(st.st_mode));
     assert(::lstat(marker.c_str(), &st) == 0 && S_ISREG(st.st_mode));
     assert((st.st_mode & 0777) == 0600);
+#endif
     assert(ecu::mcp::ControlBridge::resolve_socket_path() == sock);
 
     // 3. Connect mock Swift client over WebSocket
-    int ws = ::socket(AF_INET, SOCK_STREAM, 0);
-    assert(ws >= 0);
+    ecu::Socket ws = ::socket(AF_INET, SOCK_STREAM, 0);
+    assert(ws != ecu::invalid_socket);
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
@@ -152,7 +195,7 @@ int main() {
     char buf[65536];
     std::string resp_hdr;
     while (resp_hdr.find("\r\n\r\n") == std::string::npos) {
-        ssize_t n = ::recv(ws, buf, sizeof(buf), 0);
+        auto n = ::recv(ws, buf, sizeof(buf), 0);
         assert(n > 0);
         resp_hdr.append(buf, static_cast<size_t>(n));
     }
@@ -166,6 +209,12 @@ int main() {
     create["type"] = "session.create";
     ecu::json::Value cdata = ecu::json::Value::object();
     cdata["mode"] = "background";
+#ifdef _WIN32
+    cdata["platform"] = "windows";
+    cdata["modes"] = ecu::json::Value::Array{"background"};
+    cdata["capture"] = "app";
+    cdata["target_app"] = "ECU.IsolatedFixture";
+#endif
     cdata["capabilities"] = ecu::json::Value::array();
     cdata["capabilities"].as_array().push_back("native.accessibility");
     cdata["owner_nonce"] = nonce;
@@ -311,7 +360,7 @@ int main() {
                             const uint32_t next_seq = ++frame_seq;
                             // Simulate real ClientSession timing: binary JPEG arrives before media.frame.meta
                             ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Binary, make_binary_frame(next_seq, "NEWJPEG5678")));
-                            ::usleep(15000);
+                            std::this_thread::sleep_for(std::chrono::microseconds(15000));
                             ecu::json::Value meta = ecu::json::Value::object();
                             meta["type"] = "media.frame.meta";
                             ecu::json::Value md = ecu::json::Value::object();
@@ -342,7 +391,7 @@ int main() {
                     }
                 }
             }
-            ssize_t n = ::recv(ws, buf, sizeof(buf), 0);
+            auto n = ::recv(ws, buf, sizeof(buf), 0);
             if (n <= 0) break;
             if (!dec.feed(buf, static_cast<size_t>(n))) break;
         }
@@ -369,11 +418,18 @@ int main() {
         assert(schemas.find(marker) != std::string::npos);
 
     // Wait for session.created
-    for (int i = 0; i < 100 && !created_ok.load(); ++i) ::usleep(5000);
+    for (int i = 0; i < 100 && !created_ok.load(); ++i) std::this_thread::sleep_for(std::chrono::microseconds(5000));
     assert(created_ok.load());
 
     auto obs_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ex_c_use_observe","arguments":{}}})");
     auto obs_resp = mcp.handle_message(*obs_req);
+#ifdef _WIN32
+    // 首帧必须等待 JPEG 与元数据均到齐，不能只凭 session.created 放行。
+    for (int i = 0; i < 100 && obs_resp && obs_resp->get("result")->contains("isError"); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        obs_resp = mcp.handle_message(*obs_req);
+    }
+#endif
     assert(obs_resp && obs_resp->get("result")->get("content")->as_array().size() == 2);
 
     auto win_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"ex_c_use_windows","arguments":{}}})");
@@ -429,7 +485,7 @@ int main() {
         hd["frames_held"] = "password";
         hold["data"] = std::move(hd);
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(hold))));
-        ::usleep(30000);
+        std::this_thread::sleep_for(std::chrono::microseconds(30000));
         auto held_obs = mcp.handle_message(*obs_req);
         assert(held_obs && held_obs->get("result")->get("isError")->as_bool() == true);
         auto held_step = mcp.handle_message(*same_step);
@@ -444,7 +500,7 @@ int main() {
             assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Binary, make_binary_frame(n, "NEWJPEG5678"))));
         };
         auto blocked = [&] {
-            ::usleep(30000);
+            std::this_thread::sleep_for(std::chrono::microseconds(30000));
             for (const auto& req : {*obs_req, *win_req, *same_step}) {
                 auto r = mcp.handle_message(req);
                 assert(r && r->get("result")->get("isError") && r->get("result")->get("isError")->as_bool());
@@ -463,7 +519,7 @@ int main() {
         send_image(++frame_seq);
         blocked();  // no corresponding metadata yet
         send_state(R"({"type":"media.frame.meta","data":{"seq":5,"width":1280,"height":800}})");
-        ::usleep(30000);
+        std::this_thread::sleep_for(std::chrono::microseconds(30000));
         auto after_unhold = ecu::json::parse(R"({"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"ex_c_use_observe","arguments":{"if_seq":3}}})");
         auto unhold_resp = mcp.handle_message(*after_unhold);
         assert(unhold_resp && !unhold_resp->get("result")->contains("isError"));
@@ -478,7 +534,7 @@ int main() {
         send_state(R"({"type":"media.frame.meta","data":{"seq":6,"width":1280,"height":800}})");
         blocked();
         send_image(++frame_seq);
-        ::usleep(30000);
+        std::this_thread::sleep_for(std::chrono::microseconds(30000));
         auto resumed = mcp.handle_message(*obs_req);
         assert(resumed && !resumed->get("result")->contains("isError"));
     }
@@ -487,7 +543,7 @@ int main() {
     {
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
             R"({"type":"ax.snapshot","data":{"table":"t_ax1","elements":[{"n":1,"role":"AXButton","id":"b1","title":"初始","x":10,"y":10,"w":80,"h":30},{"n":2,"role":"AXSecureTextField","id":"p1","title":"旧密码","value":"SECRET_OLD","x":10,"y":50,"w":120,"h":30}]}})")));
-        ::usleep(15000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         emit_ax_update.store(true);
         emit_diff_jpeg.store(true);
         auto ax_step = ecu::json::parse(R"({"jsonrpc":"2.0","id":131,"method":"tools/call","params":{"name":"ex_c_use_step","arguments":{"lines":["click 50 25"],"after_ms":200,"feedback":"ax_diff"}}})");
@@ -517,7 +573,7 @@ int main() {
         // Privacy hold clears cached AX state so post-hold step falls back safely to image
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
             R"({"type":"client.state","data":{"frames_held":"password"}})")));
-        ::usleep(15000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text,
             R"({"type":"client.state","data":{"held":[],"pointer":{"x":20,"y":10},"drive_consent":false}})")));
         emit_diff_jpeg.store(true);
@@ -531,7 +587,11 @@ int main() {
         pd["height"] = 200;
         pm["data"] = std::move(pd);
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(pm))));
+#ifdef _WIN32
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+#else
         ::usleep(15000);
+#endif
         auto post_step = mcp.handle_message(*ax_step);
         assert(post_step && !post_step->get("result")->contains("isError"));
         assert(post_step->get("result")->get("content")->as_array().size() == 2);
@@ -551,7 +611,7 @@ int main() {
     auto seq_txt = ecu::json::parse(seq_resp->get("result")->get("content")->as_array()[0].get("text")->as_string());
     assert(seq_txt && seq_txt->get("results")->as_array().size() == 2);  // press a (0 us), press b (50000 us)
     assert(saw_cue_0.load() && saw_cue_50k.load());
-    for (int i = 0; i < 40 && !saw_clock_report.load(); ++i) ::usleep(5000);
+    for (int i = 0; i < 40 && !saw_clock_report.load(); ++i) std::this_thread::sleep_for(std::chrono::microseconds(5000));
     assert(saw_clock_report.load());
 
     // 4e2. Simultaneous multi-key hold + concurrent multi-control press #N validation
@@ -599,23 +659,34 @@ int main() {
             auto tl = mcp.handle_message(*ecu::json::parse(R"({"jsonrpc":"2.0","id":205,"method":"tools/call","params":{"name":"ex_c_use_tasks","arguments":{}}})"));
             const auto s_txt = ecu::json::dump(*tl);
             if (s_txt.find("测试并行自备模型") != std::string::npos && s_txt.find("done") != std::string::npos) break;
-            ::usleep(10000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         auto obs2 = mcp.handle_message(*ecu::json::parse(R"({"jsonrpc":"2.0","id":206,"method":"tools/call","params":{"name":"ex_c_use_observe","arguments":{}}})"));
         assert(obs2 && !obs2->get("result")->contains("isError"));
 
         // Safe pre-delivery refusal (`via: "none"`) lets the built-in planner reconsider & finish,
         // while real execution interruptions (`via: "cg_event"`) halt with detailed reason.
+#ifdef _WIN32
+        auto srv_fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        assert(srv_fd != ecu::invalid_socket);
+        int one = 1;
+        ::setsockopt(srv_fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&one), sizeof(one));
+#else
         int srv_fd = ::socket(AF_INET, SOCK_STREAM, 0);
         assert(srv_fd >= 0);
         int one = 1;
         ::setsockopt(srv_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#endif
         sockaddr_in saddr{};
         saddr.sin_family = AF_INET;
         saddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         saddr.sin_port = 0;
         assert(::bind(srv_fd, reinterpret_cast<sockaddr*>(&saddr), sizeof(saddr)) == 0);
+#ifdef _WIN32
+        int slen = sizeof(saddr);
+#else
         socklen_t slen = sizeof(saddr);
+#endif
         assert(::getsockname(srv_fd, reinterpret_cast<sockaddr*>(&saddr), &slen) == 0);
         const int srv_port = ntohs(saddr.sin_port);
         assert(::listen(srv_fd, 8) == 0);
@@ -625,15 +696,21 @@ int main() {
         std::thread sse_thread([&] {
             while (!sse_stop.load()) {
                 sockaddr_in cli{};
+#ifdef _WIN32
+                int clen = sizeof(cli);
+                auto cfd = ::accept(srv_fd, reinterpret_cast<sockaddr*>(&cli), &clen);
+                if (cfd == ecu::invalid_socket) break;
+#else
                 socklen_t clen = sizeof(cli);
                 int cfd = ::accept(srv_fd, reinterpret_cast<sockaddr*>(&cli), &clen);
                 if (cfd < 0) break;
+#endif
                 std::string req;
                 char rbuf[4096];
                 size_t hdr_end = std::string::npos;
                 size_t cl = 0;
                 while (true) {
-                    ssize_t n = ::recv(cfd, rbuf, sizeof(rbuf), 0);
+                    auto n = ::recv(cfd, rbuf, sizeof(rbuf), 0);
                     if (n <= 0) break;
                     req.append(rbuf, static_cast<size_t>(n));
                     if (hdr_end == std::string::npos) {
@@ -656,10 +733,17 @@ int main() {
                 oss << "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: "
                     << sse.size() << "\r\nConnection: close\r\n\r\n" << sse;
                 const auto resp = oss.str();
-                ::send(cfd, resp.data(), resp.size(), 0);
-                ::close(cfd);
+                ::send(cfd, resp.data(), static_cast<int>(resp.size()), 0);
+                close_sock(cfd);
             }
         });
+#ifdef _WIN32
+        const std::string saved_key = ecu::win::environment("OPENAI_API_KEY");
+        const std::string saved_url = ecu::win::environment("OPENAI_BASE_URL");
+        const std::string mock_url = "http://127.0.0.1:" + std::to_string(srv_port) + "/v1";
+        ecu::win::test::set_env("OPENAI_API_KEY", "test-key");
+        ecu::win::test::set_env("OPENAI_BASE_URL", mock_url.c_str());
+#else
         const char* prev_key = std::getenv("OPENAI_API_KEY");
         const char* prev_url = std::getenv("OPENAI_BASE_URL");
         const std::string saved_key = prev_key ? prev_key : "";
@@ -667,6 +751,7 @@ int main() {
         const std::string mock_url = "http://127.0.0.1:" + std::to_string(srv_port) + "/v1";
         ::setenv("OPENAI_API_KEY", "test-key", 1);
         ::setenv("OPENAI_BASE_URL", mock_url.c_str(), 1);
+#endif
 
         auto find_task = [&](const std::string& title) -> std::optional<ecu::json::Value> {
             auto tl = mcp.handle_message(*ecu::json::parse(R"({"jsonrpc":"2.0","id":207,"method":"tools/call","params":{"name":"ex_c_use_tasks","arguments":{}}})"));
@@ -697,7 +782,7 @@ int main() {
                     break;
                 }
             }
-            ::usleep(15000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         assert(rec_done);
 
@@ -720,16 +805,25 @@ int main() {
                     break;
                 }
             }
-            ::usleep(15000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
         assert(intr_stopped);
 
         sse_stop.store(true);
+#ifdef _WIN32
+        ::shutdown(srv_fd, SD_BOTH);
+#else
         ::shutdown(srv_fd, SHUT_RDWR);
-        ::close(srv_fd);
+#endif
+        close_sock(srv_fd);
         if (sse_thread.joinable()) sse_thread.join();
+#ifdef _WIN32
+        ecu::win::test::set_env("OPENAI_API_KEY", saved_key.empty() ? nullptr : saved_key.c_str());
+        ecu::win::test::set_env("OPENAI_BASE_URL", saved_url.empty() ? nullptr : saved_url.c_str());
+#else
         if (saved_key.empty()) ::unsetenv("OPENAI_API_KEY"); else ::setenv("OPENAI_API_KEY", saved_key.c_str(), 1);
         if (saved_url.empty()) ::unsetenv("OPENAI_BASE_URL"); else ::setenv("OPENAI_BASE_URL", saved_url.c_str(), 1);
+#endif
     }
 
     {
@@ -758,7 +852,11 @@ int main() {
     assert(deny_resp->get("result")->get("content")->as_array()[0].get("text")->as_string().find("blocked:") != std::string::npos);
 
     approve_next_confirm.store(false);
+#ifdef _WIN32
+    auto quit_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":144,"method":"tools/call","params":{"name":"ex_c_use_act","arguments":{"lines":["press alt+f4"]}}})");
+#else
     auto quit_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":144,"method":"tools/call","params":{"name":"ex_c_use_act","arguments":{"lines":["press cmd+q"]}}})");
+#endif
     auto quit_resp = mcp.handle_message(*quit_req);
     assert(quit_resp && quit_resp->get("result")->get("content")->as_array()[0].get("text")->as_string().find("cancelled") != std::string::npos);
     assert(confirm_requests.load() == 1);
@@ -773,7 +871,7 @@ int main() {
         hd["held"] = std::move(harr);
         held_state["data"] = std::move(hd);
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(held_state))));
-        ::usleep(30000);
+        std::this_thread::sleep_for(std::chrono::microseconds(30000));
         auto held_del = ecu::json::parse(R"({"jsonrpc":"2.0","id":145,"method":"tools/call","params":{"name":"ex_c_use_act","arguments":{"lines":["press delete"]}}})");
         auto hd_resp = mcp.handle_message(*held_del);
         assert(hd_resp && hd_resp->get("result")->get("content")->as_array()[0].get("text")->as_string().find("(ok)") != std::string::npos);
@@ -785,7 +883,7 @@ int main() {
         cd["held"] = ecu::json::Value::array();
         clear_held["data"] = std::move(cd);
         assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(clear_held))));
-        ::usleep(30000);
+        std::this_thread::sleep_for(std::chrono::microseconds(30000));
     }
 
     // 4f. Test native offline decide + task_status
@@ -814,15 +912,33 @@ int main() {
     auto finish_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"ex_c_use_stop","arguments":{"completed":true}}})");
     auto finish_resp = mcp.handle_message(*finish_req);
     assert(finish_resp && !finish_resp->get("result")->contains("isError"));
-    for (int i = 0; i < 40 && !saw_listen_end.load(); ++i) ::usleep(5000);
+    for (int i = 0; i < 40 && !saw_listen_end.load(); ++i) std::this_thread::sleep_for(std::chrono::microseconds(5000));
     assert(saw_listen_end.load());
 
     auto stop_req = ecu::json::parse(R"({"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"ex_c_use_stop","arguments":{"completed":false}}})");
     auto stop_resp = mcp.handle_message(*stop_req);
     assert(stop_resp && !stop_resp->get("result")->contains("isError"));
-    for (int i = 0; i < 40 && !saw_paused.load(); ++i) ::usleep(5000);
+    for (int i = 0; i < 40 && !saw_paused.load(); ++i) std::this_thread::sleep_for(std::chrono::microseconds(5000));
     assert(saw_paused.load());
 
+#ifdef _WIN32
+    // 急停清空了旧画面。先验证旧画面不可重用，再发送新的合成帧。
+    auto stopped = mcp.handle_message(*obs_req);
+    assert(stopped && stopped->get("result")->contains("isError"));
+    const auto fresh = ++frame_seq;
+    auto info = ecu::json::Value::object();
+    info["type"] = "media.frame.meta";
+    info["data"] = ecu::json::Value::Object{{"seq", static_cast<int64_t>(fresh)}, {"width", 320}, {"height", 200}};
+    assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Text, ecu::json::dump(info))));
+    assert(ecu::ws::send_all(ws, encode_client_frame(ecu::ws::Opcode::Binary, make_binary_frame(fresh, "NEWJPEG5678"))));
+    bool resumed = false;
+    for (int i = 0; i < 100 && !resumed; ++i) {
+        const auto observation = mcp.handle_message(*obs_req);
+        resumed = observation && !observation->get("result")->contains("isError");
+        if (!resumed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(resumed);
+#endif
     // Benchmark 50 round-trip MCP step calls (after_ms=0) through C++20 MCP + Unix Socket + WebSocket Hub
     std::vector<double> samples;
     samples.reserve(50);
@@ -840,15 +956,25 @@ int main() {
     const double p95 = samples[static_cast<size_t>(samples.size() * 0.95) - 1];
 
     client_running.store(false);
+#ifdef _WIN32
+    ::shutdown(ws, SD_BOTH);
+    ::closesocket(ws);
+#else
     ::shutdown(ws, SHUT_RDWR);
     ::close(ws);
+#endif
     if (client_thread.joinable()) client_thread.join();
     hub.stop();
+#ifdef _WIN32
+    assert(!std::filesystem::exists(marker));
+    assert(ecu::mcp::ControlBridge::resolve_socket_path().empty());
+    assert(!WaitNamedPipeW(ecu::win::wide(sock).c_str(), 100));
+#else
     assert(::access(sock.c_str(), F_OK) == -1);
     assert(::access(marker.c_str(), F_OK) == -1);
     assert(::rmdir(dir.c_str()) == 0);
     assert(::rmdir(scratch) == 0);
-
+#endif
     std::cout << "PASS test_ecu_hub_mcp (14 tools, WS HMAC, SafetyGate, confirm, ControlCue, clock.report, decide, privacy, native table, stop)\n";
     std::cout << "C++20 MCP+Hub step (after_ms=0, 50 samples): p50=" << p50 << "ms p95=" << p95 << "ms\n";
     return 0;

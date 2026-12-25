@@ -1,9 +1,13 @@
 #include "ecu_ws.hpp"
 #include "ecu_crypto.hpp"
 
+#ifdef _WIN32
+#include "ecu_win.hpp"
+#else
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -185,7 +189,7 @@ std::optional<Frame> FrameDecoder::next_frame() {
     }
 }
 
-bool receive_line(int fd, std::string& carry, std::string& line, int timeout_ms, size_t limit) {
+bool receive_line(Socket fd, std::string& carry, std::string& line, int timeout_ms, size_t limit) {
     size_t scanned = 0;
     while (carry.size() <= limit) {
         const size_t nl = carry.find('\n', scanned);
@@ -203,8 +207,13 @@ bool receive_line(int fd, std::string& carry, std::string& line, int timeout_ms,
         // JPEG replies can span hundreds of reads. Do not re-scan the prefix.
         scanned = carry.size();
         if (scanned == limit) return false;
+#ifdef _WIN32
+        WSAPOLLFD pfd{fd, POLLIN, 0};
+        if (WSAPoll(&pfd, 1, timeout_ms) <= 0) return false;
+#else
         struct pollfd pfd{fd, POLLIN, 0};
         if (::poll(&pfd, 1, timeout_ms) <= 0) return false;
+#endif
         char buf[16384];
         const auto n = ::recv(fd, buf, std::min(limit - scanned, sizeof(buf)), 0);
         if (n < 0 && errno == EINTR) continue;
@@ -214,10 +223,11 @@ bool receive_line(int fd, std::string& carry, std::string& line, int timeout_ms,
     return false;
 }
 
-bool send_all(int fd, std::string_view bytes) {
+bool send_all(Socket fd, std::string_view bytes) {
     size_t sent = 0;
     while (sent < bytes.size()) {
-        const ssize_t n = ::send(fd, bytes.data() + sent, bytes.size() - sent,
+        const auto n = ::send(fd, bytes.data() + sent,
+                               static_cast<int>(std::min<size_t>(bytes.size() - sent, 1 << 20)),
 #ifdef MSG_NOSIGNAL
                                  MSG_NOSIGNAL
 #else
@@ -226,7 +236,12 @@ bool send_all(int fd, std::string_view bytes) {
         );
         if (n > 0) {
             sent += static_cast<size_t>(n);
-        } else if (n < 0 && errno == EINTR) {
+        }
+#ifdef _WIN32
+        else if (n < 0 && WSAGetLastError() == WSAEINTR) {
+#else
+        else if (n < 0 && errno == EINTR) {
+#endif
             continue;
         } else {
             return false;

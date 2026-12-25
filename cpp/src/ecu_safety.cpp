@@ -225,7 +225,9 @@ Verdict SafetyGate::evaluate(const ecu::commands::ParsedCommand& cmd,
             has_all(active, {"shift", "delete"}) || has_all(active, {"cmd", "forwarddelete"}) ||
             has_all(active, {"shift", "forwarddelete"})) {
             v = Verdict{"confirm", "删除快捷键", 0.8, "cpp_gate"};
-        } else if (has_all(active, {"cmd", "return"}) || has_all(active, {"cmd", "enter"})) {
+        } else if (has_all(active, {"cmd", "return"}) || has_all(active, {"cmd", "enter"}) ||
+                   (platform == "windows" && (has_all(active, {"control", "return"}) ||
+                                              has_all(active, {"control", "enter"})))) {
             v = Verdict{"confirm", "发送/提交快捷键", 0.8, "cpp_gate"};
         } else if ((own.contains("return") || own.contains("enter") || own.contains("space")) &&
                    !ax_focus_title.empty() && !is_back_out_label(ax_focus_title) &&

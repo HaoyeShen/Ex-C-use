@@ -1,10 +1,11 @@
 # Wingpin
 
-**Wingpin（WPin）** 是面向 Apple Silicon Mac 的桌面助手。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
+**Wingpin（WPin）** 是面向 **macOS（Apple Silicon，macOS 14+）** 与 **Windows x64** 的原生桌面助手。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用或显示器，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
 
-**[下载 Wingpin 1.3.23 · 构建 27（DMG，22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
+- **macOS（Apple Silicon · macOS 14+）**：**[下载 Wingpin 1.3.23 · 构建 27（DMG，22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
+- **Windows x64（便携版 · `1.3.23.24` / R24）**：**[下载 Wingpin Windows x64（ZIP，15.5 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[Windows 说明](https://github.com/HaoyeShen/Wingpin/tree/codex/downloads/v1.3.23-windows)　[Windows 构建文档](windows/README.md)
 
-适用于 **Apple Silicon · macOS 14 及以上**。采用自研 C++20 后端、Swift 原生客户端和 WebRTC 实时视觉通道，运行时无需 Python。
+现已不再局限于 Apple Silicon Mac：macOS 端采用 Swift 原生客户端与 C++20 后端；Windows x64 端采用自研 `WPinGfx`、Win32/UIA 原生客户端与同一套 C++20 后端，两端运行时均无需 Python。Windows x64（R24）已完成 Windows Server 2012 R2 Datacenter x64 原生验收（`12/12` 通过，非模型延迟 `80/80 < 50 ms`）；Windows 10/11 待实机验收。
 
 <p align="center">
   <picture>
