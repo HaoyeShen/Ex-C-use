@@ -2,7 +2,7 @@
 
 适用于 Windows x64 的独立原生便携版，内含 `Wingpin.exe`、`ecu-hub.exe`、`ecu-mcp.exe`、自研 `WPinGfx` 渲染与隐私遮罩组件、协议文件、验证报告及第三方许可。无需另装 Python。
 
-**[下载 Wingpin Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)
+**[下载 Wingpin Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23-windows-r24)
 
 ## 主要改进（R24）
 

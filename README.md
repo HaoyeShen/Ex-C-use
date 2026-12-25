@@ -1,18 +1,20 @@
-# Wingpin 1.3.23（构建 27）
+# Wingpin 1.3.23（macOS & Windows x64）
 
-适用于 Apple Silicon Mac 和 macOS 14 及以上版本。安装包内含 Swift 原生客户端、自研 C++20 后端和 WebRTC 实时视觉组件，无需另装 Python。
+Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 **Windows x64（便携版 `1.3.23.24` / R24）**，不再仅面向 Apple Silicon Mac。两端均基于自研 C++20 后端与原生客户端，运行时无需另装 Python。
+
+## macOS（Apple Silicon · 构建 27）
 
 **[下载 Wingpin · 22.6 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)　[对应源码](https://github.com/HaoyeShen/Wingpin/tree/v1.3.23)　[使用指南](https://github.com/HaoyeShen/Wingpin/blob/v1.3.23/docs/guide.md)
 
 本版修复了确认删除任务记录时的点击问题。新增控制台共享预览，改进多指针显示、浏览器操作与实时协作。
 
-## Windows x64（便携版 · 修订 R24）
+## Windows x64（便携版 · `1.3.23.24` / 修订 R24）
 
-适用于 Windows x64 的独立原生便携版，无需另装 Python。
+独立原生便携版，内含自研 `WPinGfx`、隐私遮罩、Win32/UIA 客户端、WebRTC 实时视觉通道与 C++20 后端，无需另装 Python。
 
-**[下载 Wingpin 1.3.23.24 Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)
+**[下载 Wingpin 1.3.23.24 Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
 
-SHA-256：`cd22840d6827ee8bfe86c0453c063a45c6f072ed94fbfa6eb1313ed59a86d7e9`。已完成 Windows Server 2012 R2 x64 原生验收（`12/12` 通过，非模型延迟 `80/80 < 50 ms`）；Windows 10 / 11 待实机验收。
+SHA-256：`cd22840d6827ee8bfe86c0453c063a45c6f072ed94fbfa6eb1313ed59a86d7e9`。已完成 Windows Server 2012 R2 Datacenter x64 原生验收（`12/12` 通过，非模型延迟 `80/80 < 50 ms`）；Windows 10 / 11 待实机验收。
 
 ## 安装与升级（macOS）
 
