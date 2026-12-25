@@ -1,10 +1,11 @@
 # Wingpin
 
-**Wingpin（WPin）** 是面向 Apple Silicon Mac 的桌面助手。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
+**Wingpin（WPin）** 是面向 **macOS（Apple Silicon，macOS 14 及以上）** 与 **Windows x64** 的原生桌面助手，不再仅面向 Apple Silicon Mac。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用或显示器，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
 
-**[下载 Wingpin 1.3.23 · 构建 27（DMG，22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
+- **Windows x64（便携版 · `1.3.23.24` / R24）**：**[下载 ZIP（15.5 MB）](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r24/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r24/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23-windows-r24)　[Windows 源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
+- **macOS（Apple Silicon · 构建 27）**：**[下载 DMG（22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
 
-适用于 **Apple Silicon · macOS 14 及以上**。采用自研 C++20 后端、Swift 原生客户端和 WebRTC 实时视觉通道，运行时无需 Python。
+macOS 端采用 Swift 原生客户端、自研 C++20 后端与 WebRTC 实时视觉通道；Windows x64 端采用自研 `WPinGfx`、Win32/UIA 原生客户端、WebRTC 与同一套 C++20 后端。两端运行时均无需 Python。
 
 <p align="center">
   <picture>
@@ -40,12 +41,14 @@
 
 ## 安装
 
+### macOS（Apple Silicon · macOS 14+）
+
 1. 升级前先停止任务并退出旧版。打开[安装镜像](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)，将 **Wingpin** 拖入 **Applications（应用程序）**，从「应用程序」启动。
 2. 应用更名后沿用原有偏好、钥匙串服务标识和 MCP 工具名。请在「接入中心」检查已有客户端的启动路径，重新接入仍指向旧名称的客户端，然后重启对应的 MCP 会话。
 3. 本版使用本机临时签名，未经 Apple 公证。请先核对来源和校验值。首次启动或升级时 macOS 可能要求重新授权屏幕录制和辅助功能。
 
 <details>
-<summary>在终端核对下载文件</summary>
+<summary>在终端核对下载文件（macOS）</summary>
 
 将同一版本的 DMG 和 `.sha256` 文件放在同一目录，再在终端进入该目录。结果应为 `OK`。
 
@@ -56,6 +59,17 @@ shasum -a 256 -c Wingpin-1.3.23-macOS-arm64.dmg.sha256
 镜像的 SHA-256 为 `efb3221e51961259c77e6904bda29e17fa7a3ff1b65bbd074f6fb805e0d780a5`。
 
 </details>
+
+### Windows x64（便携版 · `1.3.23.24` / R24）
+
+1. 下载 [Wingpin-1.3.23.24-windows-x64.zip](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r24/Wingpin-1.3.23.24-windows-x64.zip) 与 `.sha256` 文件并核对校验值（`cd22840d6827ee8bfe86c0453c063a45c6f072ed94fbfa6eb1313ed59a86d7e9`）：
+
+```powershell
+Get-FileHash .\Wingpin-1.3.23.24-windows-x64.zip -Algorithm SHA256
+```
+
+2. 解压整个压缩包，双击 `bin\Wingpin.exe`（请将 `ecu-hub.exe` 与 `ecu-mcp.exe` 保留在同一目录）。连按两次 `Esc` 可全局急停。
+3. 当前原生验收平台为 Windows Server 2012 R2 Datacenter x64（`12/12` 通过，非模型端到端延迟 `80/80 < 50 ms`）；Windows 10 / 11 待实机验收。更多说明与构建方式见 [`codex/windows-1.3.23`](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)。
 
 ## 第一次使用
 
@@ -69,7 +83,7 @@ shasum -a 256 -c Wingpin-1.3.23-macOS-arm64.dmg.sha256
 
 ## 从源码构建
 
-下面的基础构建默认不包含 WebRTC。要构建与下载版相同的实时视觉功能，请在完成 ONNX Runtime 构建后改用 [WebRTC 构建步骤](docs/testing.md#启用-webrtc)。液态玻璃需要 Swift 6.2 和 macOS 26 或更新的 SDK。
+Windows x64 源码与交叉编译说明位于 [`codex/windows-1.3.23`](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23/windows/README.md) 分支。下面为 macOS 构建步骤；基础构建默认不包含 WebRTC。要构建与下载版相同的实时视觉功能，请在完成 ONNX Runtime 构建后改用 [WebRTC 构建步骤](docs/testing.md#启用-webrtc)。液态玻璃需要 Swift 6.2 和 macOS 26 或更新的 SDK。
 
 准备一台 Apple Silicon Mac，安装含 Swift 6 和 Clang 的 Xcode 或 Command Line Tools，以及 Python 3.13。首次构建需要联网下载依赖。可在 GitHub Desktop 中克隆本仓库，再从仓库根目录执行下面的命令。
 
