@@ -6,7 +6,15 @@
 
 本版修复了确认删除任务记录时的点击问题。新增控制台共享预览，改进多指针显示、浏览器操作与实时协作。
 
-## 安装与升级
+## Windows x64（便携版 · 修订 R24）
+
+适用于 Windows x64 的独立原生便携版，无需另装 Python。
+
+**[下载 Wingpin 1.3.23.24 Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)
+
+SHA-256：`cd22840d6827ee8bfe86c0453c063a45c6f072ed94fbfa6eb1313ed59a86d7e9`。已完成 Windows Server 2012 R2 x64 原生验收（`12/12` 通过，非模型延迟 `80/80 < 50 ms`）；Windows 10 / 11 待实机验收。
+
+## 安装与升级（macOS）
 
 1. 下载镜像和同名的 `.sha256` 文件，在所在目录执行下面的命令。校验结果应为 `OK`。
 2. 停止当前任务并退出旧版，打开镜像，将 Wingpin 拖入「应用程序」后启动。
