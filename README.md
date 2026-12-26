@@ -1,6 +1,6 @@
 # Wingpin 1.3.23（macOS & Windows x64）
 
-Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 **Windows x64（便携版 `1.3.23.24` / R24）**，不再仅面向 Apple Silicon Mac。两端均基于自研 C++20 后端与原生客户端，运行时无需另装 Python。
+Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 **Windows x64（安装版 `1.3.23.25` / R25）**，不再仅面向 Apple Silicon Mac。两端均基于自研 C++20 后端与原生客户端，运行时无需另装 Python。
 
 ## macOS（Apple Silicon · 构建 27）
 
@@ -8,13 +8,13 @@ Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 
 
 本版修复了确认删除任务记录时的点击问题。新增控制台共享预览，改进多指针显示、浏览器操作与实时协作。
 
-## Windows x64（便携版 · `1.3.23.24` / 修订 R24）
+## Windows x64（安装包 · `1.3.23.25` / 修订 R25）
 
-独立原生便携版，内含自研 `WPinGfx`、隐私遮罩、Win32/UIA 客户端、WebRTC 实时视觉通道与 C++20 后端，无需另装 Python。
+原生 Win32 C++20 自解压安装程序（不再发布便携压缩包），默认安装至 `%LOCALAPPDATA%\Programs\Wingpin`（无需管理员权限），自动创建桌面与开始菜单快捷方式并注册「应用与功能」卸载项，升级时保留原有偏好与已保存的 API 密钥。内含自研 `WPinGfx`、隐私遮罩、Win32/UIA 客户端、WebRTC 实时视觉通道与 C++20 后端，无需另装 Python。
 
-**[下载 Wingpin 1.3.23.24 Windows x64 · 15.5 MB](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/refs/heads/codex/downloads/v1.3.23-windows/Wingpin-1.3.23.24-windows-x64.zip.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
+**[下载 Wingpin 1.3.23.25 Windows x64 安装包 · 6.4 MB](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r25/Wingpin-1.3.23.25-Setup-x64.exe)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r25/Wingpin-1.3.23.25-Setup-x64.exe.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
 
-SHA-256：`cd22840d6827ee8bfe86c0453c063a45c6f072ed94fbfa6eb1313ed59a86d7e9`。已完成 Windows Server 2012 R2 Datacenter x64 原生验收（`12/12` 通过，非模型延迟 `80/80 < 50 ms`）；Windows 10 / 11 待实机验收。
+SHA-256：`d7b83047d61b9ca3bf3d8fd8d32abc8257ece4bfd2ea9a34c5dfbb68da113c74`。已完成 Windows Server 2012 R2 Datacenter x64 原生验收（`self-test` 55/55、`ui_live_audit` 37/37、`shell_input_test` 全绿、`boundary_rc=0`、非模型延迟 `39/40 < 50 ms`）；Windows 10 / 11 待实机验收。
 
 ## 安装与升级（macOS）
 
