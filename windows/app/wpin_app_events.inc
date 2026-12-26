@@ -258,15 +258,26 @@ void refresh_credentials(AppState& s) {
 
 void set_banner(AppState& s, std::string text, bool is_error = false) {
     s.status_banner = std::move(text);
-    s.status_banner_shown = s.status_banner;
-    s.status_banner_error = is_error;
-    s.status_banner_at = s.status_banner.empty() ? 0 : GetTickCount64();
+    if (!s.status_banner.empty()) {
+        s.status_banner_shown = s.status_banner;
+        s.status_banner_error = is_error;
+        s.status_banner_at = GetTickCount64();
+    } else {
+        s.status_banner_at = 0;
+        if (!s.anim.enabled) {
+            s.status_banner_shown.clear();
+            s.anim.banner_t = 0.0f;
+        }
+    }
 }
 
 void sync_banner_timer(AppState& s) {
-    if (s.status_banner != s.status_banner_shown) {
+    if (!s.status_banner.empty() && s.status_banner != s.status_banner_shown) {
         s.status_banner_shown = s.status_banner;
-        s.status_banner_at = s.status_banner.empty() ? 0 : GetTickCount64();
+        s.status_banner_at = GetTickCount64();
+    } else if (s.status_banner.empty() && s.anim.banner_t <= 0.001f) {
+        s.status_banner_shown.clear();
+        s.status_banner_at = 0;
     }
 }
 
@@ -418,8 +429,21 @@ LRESULT paint_edit(AppState& s, HDC dc, HWND edit) {
     return reinterpret_cast<LRESULT>(s.edit_brush);
 }
 
+void ensure_main_edits(AppState& s) {
+    if (s.history_edit || !s.main_hwnd) return;
+    const float scale = s.main_surf.dpi_scale();
+    s.history_edit = make_edit(s.main_hwnd, kEditHistory);
+    s.model_edit = make_edit(s.main_hwnd, kEditModel);
+    s.task_key_edit = make_edit(s.main_hwnd, kEditTaskKey);
+    s.live_key_edit = make_edit(s.main_hwnd, kEditLiveKey);
+    reset_font(s.main_font, s.history_edit, s.model_edit, scale);
+    for (HWND edit : {s.task_key_edit, s.live_key_edit})
+        if (edit) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(s.main_font), TRUE);
+    set_field(s.model_edit, s.model_name);
+}
+
 void render_main(AppState& s, bool force) {
-    if (!s.main_ready || !IsWindowVisible(s.main_hwnd) || IsIconic(s.main_hwnd)) return;
+    if (!s.main_ready || IsIconic(s.main_hwnd) || (!force && !IsWindowVisible(s.main_hwnd))) return;
     sync_banner_timer(s);
     const float scale = s.main_surf.dpi_scale();
     CommandList cl;
@@ -447,7 +471,9 @@ void render_popover(AppState& s, bool force) {
     if (!s.popover_hwnd || !s.popover_open) return;
     const auto snap = s.session.snapshot(false);
     const float scale = s.popover_surf.dpi_scale();
-    const int h = popover_height(s, snap);
+    const int target_h = popover_height(s, snap);
+    if (!s.anim.enabled || s.anim.popover_h <= 1.0f) s.anim.popover_h = static_cast<float>(target_h);
+    const int h = static_cast<int>(std::lround(s.anim.popover_h));
     if (s.popover_surf.height() != static_cast<uint32_t>(px(h, scale))) {
         RECT bounds{};
         GetWindowRect(s.popover_hwnd, &bounds);
@@ -1155,7 +1181,10 @@ void open_panel(AppState& s, bool reply) {
     }
     SetWindowPos(panel, HWND_TOPMOST, x, y, w, h, reply ? SWP_NOACTIVATE : 0);
     round_window(panel, w, h, px(reply ? 19 : 23, scale));
-    if (!reply) s.popover_open = true;
+    if (!reply) {
+        s.popover_open = true;
+        s.anim.trigger_popover_open(static_cast<float>(popover_height(s, s.session.snapshot(false))));
+    }
     ShowWindow(panel, reply ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (reply) render_reply(s);
     else {
@@ -1885,15 +1914,24 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
             const auto pt = mouse_point(lp, surface);
             const bool changed = hit_at(boxes, hover) != hit_at(boxes, pt);
             hover = pt;
             if (changed) draw();
             return 0;
         }
+        case WM_MOUSELEAVE: {
+            hover = {-1, -1};
+            if (!reply) s.anim.clear_pop_hover();
+            draw();
+            return 0;
+        }
         case WM_LBUTTONDOWN: {
             const auto pt = mouse_point(lp, surface);
             if (const int id = hit_at(boxes, pt)) {
+                if (!reply) s.anim.trigger_pop_press(id);
                 handle_click(s, id);
             } else if (field.inset(-6, -6).contains(pt.x, pt.y)) {
                 const auto snap = s.session.snapshot(false);
@@ -1926,21 +1964,13 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void init_main_window(AppState& s) {
+    s.anim.sync_system_pref();
     const float scale = monitor_scale(MonitorFromWindow(s.main_hwnd, MONITOR_DEFAULTTONEAREST));
     const int w = px(kWinW, scale), h = px(kWinH, scale);
     SetWindowPos(s.main_hwnd, nullptr, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     round_window(s.main_hwnd, w, h, px(19, scale));
     s.main_ready = init_surface(s.main_hwnd, s.main_surf, scale);
-    s.history_edit = make_edit(s.main_hwnd, kEditHistory);
-    s.model_edit = make_edit(s.main_hwnd, kEditModel);
-    s.task_key_edit = make_edit(s.main_hwnd, kEditTaskKey);
-    s.live_key_edit = make_edit(s.main_hwnd, kEditLiveKey);
-    reset_font(s.main_font, s.history_edit, s.model_edit, scale);
-    for (HWND edit : {s.task_key_edit, s.live_key_edit})
-        if (edit) SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(s.main_font), TRUE);
-    set_field(s.model_edit, s.model_name);
     protect_window(s.main_hwnd);
-    for (size_t i = 0; i < kShortcuts.size(); ++i) sync_shortcut(s, i);
     share_serial = static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
 }
 
@@ -1957,10 +1987,18 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return HTCLIENT;
         }
         case WM_MOUSEMOVE: {
+            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd, 0};
+            TrackMouseEvent(&tme);
             const auto pt = mouse_point(lp, s.main_surf);
             const bool changed = hit_at(s.hits, s.hover) != hit_at(s.hits, pt);
             s.hover = pt;
             if (changed) render_main(s);
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            s.hover = {-1, -1};
+            s.anim.clear_main_hover();
+            render_main(s);
             return 0;
         }
         case WM_SETCURSOR:
@@ -1973,6 +2011,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONDOWN: {
             const auto pt = mouse_point(lp, s.main_surf);
             if (const int id = hit_at(s.hits, pt)) {
+                s.anim.trigger_main_press(id);
                 handle_click(s, id);
             } else if (s.pending_confirm_id.empty()) {
                 auto focus_if_in = [&](HWND edit, Rect box) {
@@ -2037,11 +2076,26 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!s.deferred_init_done) {
                 s.deferred_init_done = true;
                 const auto inst = GetModuleHandleW(nullptr);
+                NOTIFYICONDATAW nid{};
+                nid.cbSize = sizeof(nid);
+                nid.hWnd = s.main_hwnd;
+                nid.uID = kTrayID;
+                nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+                nid.uCallbackMessage = kTrayMsg;
+                HICON icon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_WINGPIN));
+                nid.hIcon = icon ? icon : LoadIconW(nullptr, IDI_APPLICATION);
+                wcscpy_s(nid.szTip, L"Wingpin");
+                Shell_NotifyIconW(NIM_ADD, &nid);
+                s.sp_tray_ms = startup_now_ms() - s.startup_t0_ms;
+                ensure_main_edits(s);
+                for (size_t i = 0; i < kShortcuts.size(); ++i) sync_shortcut(s, i);
                 refresh_credentials(s);
                 s.pointer_overlay.init(inst);
                 s.edge_glow_overlay.init(inst);
                 install_callbacks(s);
                 render_main(s);
+                s.sp_deferred_ms = startup_now_ms() - s.startup_t0_ms;
+                write_startup_profile(s);
             }
             return 0;
         }
@@ -2056,6 +2110,8 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!clients.empty()) s.clients = std::move(clients);
             if (!windows.empty() && s.selected_win < 0 && !s.active_target) s.windows = std::move(windows);
             render_main(s);
+            s.sp_loaded_ms = startup_now_ms() - s.startup_t0_ms;
+            write_startup_profile(s);
             return 0;
         }
         case WM_INPUT:
@@ -2116,8 +2172,34 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (!s.status_banner.empty() && s.status_banner_at &&
                 now - s.status_banner_at >= (s.status_banner_error ? 10000ULL : 5000ULL)) {
                 set_banner(s, "");
-                render_main(s);
             }
+            bool anim_main_dirty = false;
+            bool anim_pop_dirty = false;
+            const auto anim_snap = s.session.snapshot(false);
+            const bool active_dot = (anim_snap.connected && !anim_snap.paused && !anim_snap.privacy_held) || s.recording;
+            const bool pulse_main_visible = active_dot && s.tab == Tab::Home && IsWindowVisible(s.main_hwnd) && !IsIconic(s.main_hwnd);
+            const bool pulse_pop_visible = active_dot && s.popover_open;
+            const float pop_target_h = s.popover_open ? static_cast<float>(popover_height(s, anim_snap)) : 0.0f;
+            s.anim.tick(dt_s, !s.status_banner.empty(), s.popover_open, pop_target_h,
+                        pulse_main_visible, pulse_pop_visible, anim_main_dirty, anim_pop_dirty);
+            if (s.status_banner.empty() && s.anim.banner_t <= 0.001f && !s.status_banner_shown.empty()) {
+                s.status_banner_shown.clear();
+                anim_main_dirty = true;
+            }
+            if (s.anim.tick_toggles(dt_s, [&](int id) {
+                    if (id == 320) return s.confirmations;
+                    if (id == 410) return s.show_pointer;
+                    if (id == 411) return s.show_trail;
+                    if (id == 413) return s.record_pointer;
+                    if (id == 414) return s.edge_glow;
+                    if (id == 421) return s.record_app_audio;
+                    if (id == kToggleLowLatencyWindow) return s.low_latency_window;
+                    return false;
+                })) {
+                anim_main_dirty = true;
+            }
+            if (anim_main_dirty) render_main(s);
+            if (anim_pop_dirty) render_popover(s);
             if (now - last >= 120) {
                 last = now;
                 if (share_selected(s)) {
@@ -2224,7 +2306,9 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_PAINT: {
             PAINTSTRUCT ps{};
             BeginPaint(hwnd, &ps);
-            render_main(s, true);
+            const bool force_paint = !s.skip_first_paint;
+            s.skip_first_paint = false;
+            render_main(s, force_paint);
             EndPaint(hwnd, &ps);
             return 0;
         }

@@ -726,15 +726,24 @@ bool SingleWindowCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, b
     const size_t raw_bytes = static_cast<size_t>(w) * static_cast<size_t>(h) * 4;
     const auto pixels_started = capture_detail::Clock::now();
     double captured_s = 0.0;
-    // Prefer PrintWindow first (fast pure-Win32 WinEventHook privacy guard + chrome ring cache
-    // + PW_CLIENTONLY achieves <50 ms without WGC's yellow border or frame-pool latency).
-    // Fall back to WGC only if PrintWindow cannot capture this window.
+    // Prefer PrintWindow first by default; allow explicit WGC-first benchmarking via
+    // WPIN_CAPTURE_BACKEND=wgc so we can compare real Windows 10/11 latency A/B.
+    wchar_t backend_env[32]{};
+    const DWORD backend_len = GetEnvironmentVariableW(L"WPIN_CAPTURE_BACKEND", backend_env,
+                                                      static_cast<DWORD>(std::size(backend_env)));
+    const bool prefer_wgc = backend_len > 0 && backend_len < std::size(backend_env) &&
+                            _wcsicmp(backend_env, L"wgc") == 0;
     bool using_wgc = false;
     uint8_t* raw = nullptr;
-    if (impl_->print_window.capture(hwnd, wr, w, h, impl_->low_latency_window, check_window,
-                                    impl_->backend, captured_s)) {
+    if (prefer_wgc && impl_->wgc.read(hwnd, wr, impl_->raw_bgra, captured_s)) {
+        if (impl_->raw_bgra.size() != raw_bytes) return privacy_hold();
+        using_wgc = true;
+        raw = impl_->raw_bgra.data();
+        impl_->backend = "WGC";
+    } else if (impl_->print_window.capture(hwnd, wr, w, h, impl_->low_latency_window, check_window,
+                                           impl_->backend, captured_s)) {
         raw = impl_->print_window.pixels;
-    } else if (impl_->wgc.read(hwnd, wr, impl_->raw_bgra, captured_s)) {
+    } else if (!prefer_wgc && impl_->wgc.read(hwnd, wr, impl_->raw_bgra, captured_s)) {
         if (impl_->raw_bgra.size() != raw_bytes) return privacy_hold();
         using_wgc = true;
         raw = impl_->raw_bgra.data();

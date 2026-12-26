@@ -142,6 +142,7 @@ public:
 
     size_t size() const { return cmds_.size(); }
     void reset();
+    void transform_from(size_t start, float dx, float dy, float alpha_mul = 1.0f);
     bool same_content(const CommandList& other) const;
 
     enum class Kind : uint8_t {

@@ -142,23 +142,52 @@ void remove_user_data() {
     }
 }
 
-void schedule_self_delete(const fs::path& self_exe, const fs::path& root) {
-    std::wstring cmd =
-        L"cmd.exe /c for /L %i in (1,1,8) do @(del /f /q \"" + self_exe.wstring() +
-        L"\" >nul 2>&1 & rd \"" + root.wstring() +
-        L"\" >nul 2>&1 & if not exist \"" + root.wstring() +
-        L"\" exit /b 0 & ping 127.0.0.1 -n 2 >nul)";
+void schedule_self_delete(const fs::path& self_exe, const fs::path& root,
+                          const std::vector<fs::path>& extra_dirs) {
+    wchar_t tmp[MAX_PATH * 2]{};
+    const DWORD tn = GetTempPathW(static_cast<DWORD>(std::size(tmp)), tmp);
+    const fs::path tmp_dir = (tn > 0 && tn < std::size(tmp)) ? fs::path(tmp) : fs::path(L"C:\\Windows\\Temp");
+    const fs::path bat = tmp_dir / (L"wpin-uninst-" + std::to_wstring(GetCurrentProcessId()) +
+                                    L"-" + std::to_wstring(GetTickCount64()) + L".cmd");
+
+    auto to_utf8 = [](const std::wstring& w) {
+        const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+        if (n <= 0) return std::string{};
+        std::string s(static_cast<size_t>(n), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
+        return s;
+    };
+
+    std::string script = "@echo off\r\nchcp 65001 >nul\r\nfor /L %%i in (1,1,15) do (\r\n";
+    script += "  if not exist \"" + to_utf8(root.wstring()) + "\" goto done\r\n";
+    script += "  del /f /q \"" + to_utf8(self_exe.wstring()) + "\" >nul 2>&1\r\n";
+    for (const auto& d : extra_dirs) {
+        script += "  rd \"" + to_utf8(d.wstring()) + "\" >nul 2>&1\r\n";
+    }
+    script += "  rd \"" + to_utf8(root.wstring()) + "\" >nul 2>&1\r\n";
+    script += "  if not exist \"" + to_utf8(root.wstring()) + "\" goto done\r\n";
+    script += "  ping 127.0.0.1 -n 2 >nul\r\n";
+    script += ")\r\n:done\r\ndel /f /q \"%~f0\" >nul 2>&1\r\n";
+
+    std::ofstream out(bat, std::ios::binary | std::ios::trunc);
+    if (!out) return;
+    out.write(script.data(), static_cast<std::streamsize>(script.size()));
+    out.close();
+
+    wchar_t sys[MAX_PATH * 2]{};
+    const DWORD sn = GetSystemDirectoryW(sys, static_cast<DWORD>(std::size(sys)));
+    const fs::path cmd_exe = (sn > 0 && sn < std::size(sys)) ? (fs::path(sys) / L"cmd.exe") : fs::path(L"cmd.exe");
+    std::wstring cmd = L"\"" + cmd_exe.wstring() + L"\" /d /c \"\"" + bat.wstring() + L"\"\"";
     std::vector<wchar_t> mut(cmd.begin(), cmd.end());
     mut.push_back(L'\0');
-    wchar_t tmp[MAX_PATH * 2]{};
-    const DWORD n = GetTempPathW(static_cast<DWORD>(std::size(tmp)), tmp);
-    const wchar_t* cwd = (n > 0 && n < std::size(tmp)) ? tmp : L"C:\\";
+
     STARTUPINFOW si{};
     si.cb = sizeof(si);
     si.dwFlags = STARTF_USESHOWWINDOW;
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi{};
-    if (CreateProcessW(nullptr, mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, cwd, &si, &pi)) {
+    if (CreateProcessW(cmd_exe.c_str(), mut.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                       nullptr, tmp_dir.c_str(), &si, &pi)) {
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
     }
@@ -223,15 +252,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 dirs.push_back(p);
             }
         }
+        in.close();
         fs::remove(manifest, ec);
     }
     std::sort(dirs.begin(), dirs.end(), [](const fs::path& a, const fs::path& b) {
         return a.wstring().size() > b.wstring().size();
     });
-    for (const auto& d : dirs) fs::remove(d, ec);
+    dirs.erase(std::unique(dirs.begin(), dirs.end()), dirs.end());
+    std::vector<fs::path> remaining_dirs;
+    for (const auto& d : dirs) {
+        if (!fs::remove(d, ec) && fs::exists(d, ec)) remaining_dirs.push_back(d);
+    }
     if (remove_data) remove_user_data();
 
-    schedule_self_delete(self_exe, root);
+    schedule_self_delete(self_exe, root, remaining_dirs);
     if (!silent) {
         MessageBoxW(nullptr, T(L"Wingpin 已卸载。", L"Wingpin has been uninstalled."), L"Wingpin", MB_OK | MB_ICONINFORMATION);
     }

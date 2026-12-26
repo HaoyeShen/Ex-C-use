@@ -316,6 +316,10 @@ int screen_benchmark(const fs::path& out, bool low_latency_window) {
     const auto& second = first.window == a.window ? b : a;
     SetForegroundWindow(first.window);
     ClientSession session;
+    std::string stop_reason;
+    session.on_emergency_stop = [&](const std::string& why) {
+        if (stop_reason.empty()) stop_reason = why;
+    };
     SessionConfig config;
     config.mode = "drive";
     config.drive_allowed = true;
@@ -373,6 +377,8 @@ int screen_benchmark(const fs::path& out, bool low_latency_window) {
             const auto frame = session.snapshot(false);
             if (frame.paused || !frame.connected) {
                 report[detail] = frame.paused ? "client_paused_before_click" : "client_disconnected_before_click";
+                if (!stop_reason.empty()) report[std::string(detail) + "_stop_reason"] = stop_reason;
+                if (!frame.hold_reason.empty()) report[std::string(detail) + "_hold_reason"] = frame.hold_reason;
                 observation_report();
                 return false;
             }
@@ -416,7 +422,16 @@ int screen_benchmark(const fs::path& out, bool low_latency_window) {
                 report[detail] = "fixture_state_did_not_change_after_click";
                 return false;
             }
-            if (!reply || !screen_click_rejected_before_input(*reply, *point)) return false;
+            if (!reply || !screen_click_rejected_before_input(*reply, *point)) {
+                const auto after = session.snapshot(false);
+                report[std::string(detail) + "_post_paused"] = after.paused;
+                report[std::string(detail) + "_post_connected"] = after.connected;
+                report[std::string(detail) + "_post_privacy_held"] = after.privacy_held;
+                report[std::string(detail) + "_post_hold_reason"] = after.hold_reason;
+                report[std::string(detail) + "_post_backend"] = after.capture_backend;
+                report[std::string(detail) + "_post_seq"] = static_cast<int64_t>(after.last_seq);
+                return false;
+            }
             report[std::string(detail) + "_last_retryable_refusal"] = result;
             last_observe = result;
             minimum_sequence = *seq + 1;

@@ -26,7 +26,8 @@ struct InputReceipt {
 /// Injected events tagged with our magic dwExtraInfo are ignored so the agent never stops itself.
 class InputArbiter {
 public:
-    static constexpr ULONG_PTR kInjectedSignature = 0x5750494E5F454355ULL; // "WPIN_ECU"
+    // Keep within 32 bits: Win10/RDP low-level mouse hooks truncate dwExtraInfo to DWORD.
+    static constexpr ULONG_PTR kInjectedSignature = 0x57504543UL; // "WPEC"
 
     InputArbiter();
     ~InputArbiter();

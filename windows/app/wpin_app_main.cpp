@@ -1,6 +1,7 @@
 #ifndef _WIN32
 int main() { return 0; }
 #else
+#include "wpin_anim.hpp"
 #include "wpin_i18n.hpp"
 #include "wpin_overlay.hpp"
 #include "wpin_voice.hpp"
@@ -327,6 +328,12 @@ struct AppState {
     std::thread startup_worker;
     std::atomic_bool startup_stop{false};
     bool deferred_init_done = false;
+    bool skip_first_paint = true;
+    std::filesystem::path startup_profile_path;
+    double startup_t0_ms = 0.0;
+    double sp_dpi_com_ms = 0.0, sp_prefs_ms = 0.0, sp_wnd_ms = 0.0, sp_gfx_ms = 0.0;
+    double sp_show_ms = 0.0, sp_render_ms = 0.0, sp_update_ms = 0.0, sp_tray_ms = 0.0;
+    double sp_deferred_ms = 0.0, sp_loaded_ms = 0.0;
 
     std::vector<ClientStatus> clients;
     std::vector<std::string> history;
@@ -334,6 +341,7 @@ struct AppState {
     std::string status_banner_shown;
     ULONGLONG status_banner_at = 0;
     bool status_banner_error = false;
+    wpin::app::UiAnim anim;
     bool answer_dismissed = false;
     std::string pending_confirm_id;
     std::string pending_confirm_text;
@@ -457,25 +465,33 @@ void draw_pill(CommandList& cl, AppState& s, const ThemePalette& p, Rect r, cons
                int hit_id, bool danger = false) {
     const bool enabled = hit_id > 0;
     const bool hov = enabled && r.contains(s.hover.x, s.hover.y);
+    const float ht = s.anim.hover_value(hit_id, hov);
+    const float po = s.anim.press_offset(hit_id);
+    if (po != 0.0f) r.y += po;
     const float rad = std::min(10.0f, r.h * 0.5f);
     if (active) {
         Color top = danger ? Color::hex(p.dark ? 0xFB7185 : 0xE11D48) : Color::hex(p.dark ? 0x3B82F6 : 0x2563EB);
         Color bot = danger ? Color::hex(p.dark ? 0xE11D48 : 0xBE123C) : Color::hex(p.dark ? 0x2563EB : 0x1D4ED8);
+        if (enabled && ht > 0.0f) {
+            top = wpin::app::color_lerp(top, danger ? Color::hex(0xF43F5E) : Color::hex(0x60A5FA), ht * 0.35f);
+            bot = wpin::app::color_lerp(bot, danger ? Color::hex(0xE11D48) : Color::hex(0x2563EB), ht * 0.35f);
+        }
         if (!enabled) { top.a *= 0.45f; bot.a *= 0.45f; }
-        else cl.shadow(r, rad, 4.0f, Color::rgba(top.r, top.g, top.b, p.dark ? 0.22f : 0.16f), 1.5f);
+        else cl.shadow(r, rad, 4.0f + ht * 2.5f, Color::rgba(top.r, top.g, top.b, (p.dark ? 0.22f : 0.16f) + ht * 0.10f), 1.5f + ht * 0.5f);
         cl.gradient_rect(r, rad, top, bot, 0.0f, Color::rgba(0, 0, 0, 0));
         cl.text(r, label, 12.5f, Color::rgba(1, 1, 1, enabled ? 0.98f : 0.72f), 600, 1);
     } else {
-        Color fill = hov ? (p.dark ? Color::hex(0x283548) : Color::hex(0xE2E8F0))
-                         : (p.dark ? Color::hex(0x1E293B) : Color::hex(0xF1F5F9));
-        Color border = hov ? p.accentPrimary : p.cardBorder;
+        const Color base_fill = p.dark ? Color::hex(0x1E293B) : Color::hex(0xF1F5F9);
+        const Color hov_fill = p.dark ? Color::hex(0x283548) : Color::hex(0xE2E8F0);
+        Color fill = wpin::app::color_lerp(base_fill, hov_fill, ht);
+        Color border = wpin::app::color_lerp(p.cardBorder, p.accentPrimary, ht);
         Color ink = danger ? p.danger : (p.dark ? Color::hex(0xE2E8F0) : Color::hex(0x334155));
         if (!enabled) {
             fill = Color::rgba(fill.r, fill.g, fill.b, 0.48f);
             border.a *= 0.50f;
             ink.a *= 0.42f;
         }
-        cl.rect(r, rad, fill, 1.0f, border);
+        cl.rect(r, rad, fill, 1.0f + ht * 0.25f, border);
         cl.text(r, label, 12.5f, ink, 550, 1);
     }
     if (enabled) add_hit(s, r, hit_id);
@@ -483,22 +499,33 @@ void draw_pill(CommandList& cl, AppState& s, const ThemePalette& p, Rect r, cons
 
 void draw_toggle(CommandList& cl, AppState& s, const ThemePalette& p, Rect row, const char* label, bool on, int hit_id) {
     const bool enabled = hit_id > 0;
+    const bool hov = enabled && row.contains(s.hover.x, s.hover.y);
+    const float ht = s.anim.hover_value(hit_id, hov);
+    const float kt = s.anim.toggle_value(hit_id, on);
     Color ink = p.textPrimary;
     if (!enabled) ink.a *= 0.46f;
     cl.text({row.x, row.y, row.w - 54.0f, row.h}, label, 13.0f, ink, 550, 0);
     const Rect sw{row.x + row.w - 44.0f, row.y + (row.h - 24.0f) * 0.5f, 44.0f, 24.0f};
-    if (on) {
-        Color top = Color::hex(p.dark ? 0x3B82F6 : 0x2563EB);
-        Color bot = Color::hex(p.dark ? 0x2563EB : 0x1D4ED8);
-        if (!enabled) { top.a *= 0.45f; bot.a *= 0.45f; }
-        cl.gradient_rect(sw, 12.0f, top, bot);
+    const Color off_track = p.dark ? Color::hex(0x334155, enabled ? 1.0f : 0.45f)
+                                   : Color::hex(0xCBD5E1, enabled ? 1.0f : 0.45f);
+    Color on_top = Color::hex(p.dark ? 0x3B82F6 : 0x2563EB);
+    Color on_bot = Color::hex(p.dark ? 0x2563EB : 0x1D4ED8);
+    if (!enabled) { on_top.a *= 0.45f; on_bot.a *= 0.45f; }
+    if (kt > 0.01f && kt < 0.99f) {
+        cl.gradient_rect(sw, 12.0f, wpin::app::color_lerp(off_track, on_top, kt),
+                         wpin::app::color_lerp(off_track, on_bot, kt));
+    } else if (kt >= 0.99f) {
+        cl.gradient_rect(sw, 12.0f, on_top, on_bot);
     } else {
-        cl.rect(sw, 12.0f, p.dark ? Color::hex(0x334155, enabled ? 1.0f : 0.45f)
-                                  : Color::hex(0xCBD5E1, enabled ? 1.0f : 0.45f));
+        cl.rect(sw, 12.0f, off_track);
     }
-    const float kx = sw.x + (on ? 32.0f : 12.0f);
+    if (enabled && ht > 0.01f) {
+        cl.rect({sw.x - 1.5f, sw.y - 1.5f, sw.w + 3.0f, sw.h + 3.0f}, 13.5f, Color::rgba(0, 0, 0, 0),
+                1.2f, Color::rgba(p.accentPrimary.r, p.accentPrimary.g, p.accentPrimary.b, 0.35f * ht));
+    }
+    const float kx = wpin::app::anim_lerp(sw.x + 12.0f, sw.x + 32.0f, kt);
     cl.circle(kx, sw.y + 13.0f, 9.0f, Color::rgba(0, 0, 0, enabled ? 0.14f : 0.06f));
-    cl.circle(kx, sw.y + 12.0f, 9.0f, Color::rgba(1, 1, 1, enabled ? 1.0f : 0.72f));
+    cl.circle(kx, sw.y + 12.0f, 9.0f + ht * 0.45f, Color::rgba(1, 1, 1, enabled ? 1.0f : 0.72f));
     if (enabled) add_hit(s, row, hit_id);
 }
 
@@ -516,25 +543,36 @@ void build_main_ui(AppState& s, CommandList& cl, float w, float h) {
     s.dark_effective = dark;
     const ThemePalette p = dashboard_palette(dark);
     const auto snap = s.session.snapshot(s.tab == Tab::Home || s.tab == Tab::Permissions);
+    s.anim.trigger_tab(static_cast<int>(s.tab), s.history_detail);
     draw_dashboard_chrome(s, cl, p, snap, w, h);
+    const size_t body_start = cl.size();
     if (s.tab == Tab::Home) draw_dashboard(s, cl, p, snap, w, h);
     else draw_dashboard_page(s, cl, p, snap, w, h);
+    const float slide_dx = (s.tab == Tab::Models || s.tab == Tab::History)
+        ? 0.0f
+        : (1.0f - wpin::app::ease_out_cubic(s.anim.page_t)) * 8.0f * s.anim.page_dir;
+    if (s.anim.enabled && s.anim.page_t < 1.0f) {
+        cl.transform_from(body_start, slide_dx, 0.0f, 0.55f + 0.45f * wpin::app::ease_out_cubic(s.anim.page_t));
+    }
 
-    if (!s.status_banner.empty()) {
-        // Place the compact dismissable toast strictly in empty header space so
-        // it never blocks Live API key inputs, save/delete buttons, pagers, or cards.
+    if (!s.status_banner.empty()) s.status_banner_shown = s.status_banner;
+    const float bt = s.anim.enabled ? wpin::app::ease_out_cubic(s.anim.banner_t) : (s.status_banner.empty() ? 0.0f : 1.0f);
+    if (!s.status_banner_shown.empty() && bt > 0.02f) {
         const float max_w = s.tab == Tab::Home ? 310.0f : (s.tab == Tab::Models ? 304.0f : 380.0f);
-        const float measured = s.main_surf.measure_text(s.status_banner, 12.0f, 600).width + 38.0f;
+        const float measured = s.main_surf.measure_text(s.status_banner_shown, 12.0f, 600).width + 38.0f;
         const float toast_w = std::clamp(measured, 120.0f, max_w);
         const Rect toast = s.tab == Tab::Home
             ? Rect{108.0f, 12.0f, toast_w, 28.0f}
             : Rect{w - 18.0f - toast_w - (s.tab == Tab::Models ? 102.0f : 0.0f), 38.0f, toast_w, 30.0f};
+        const size_t toast_start = cl.size();
         const Color tone = s.status_banner_error ? p.danger : p.accentPrimary;
+        cl.shadow(toast, toast.h * 0.5f, 6.0f, p.shadow, 2.0f);
         cl.rect(toast, toast.h * 0.5f, p.cardFill, 1.1f, tone);
-        cl.text({toast.x + 11.0f, toast.y, toast.w - 32.0f, toast.h}, s.status_banner, 12.0f,
+        cl.text({toast.x + 11.0f, toast.y, toast.w - 32.0f, toast.h}, s.status_banner_shown, 12.0f,
                 s.status_banner_error ? p.danger : p.textPrimary, 600, 0, false, true);
         cl.text({toast.x + toast.w - 22.0f, toast.y, 18.0f, toast.h}, "×", 13.0f, tone, 700, 1);
-        add_hit(s, toast, 906);
+        cl.transform_from(toast_start, 0.0f, (1.0f - bt) * -8.0f, bt);
+        if (!s.status_banner.empty()) add_hit(s, toast, 906);
     }
 
     if (!s.pending_confirm_id.empty()) {
@@ -571,6 +609,32 @@ void build_pointer_overlay(AppState& s, CommandList& cl, float w, float h, bool 
     cl.wingpin_pointer(s.ptr_x, s.ptr_y, 1.18f,
                        s.ptr_click ? PointerState::Clicking : PointerState::Working,
                        primary, secondary, s.ptr_pulse);
+}
+
+double startup_now_ms() {
+    LARGE_INTEGER c{}, f{};
+    QueryPerformanceCounter(&c);
+    QueryPerformanceFrequency(&f);
+    return f.QuadPart > 0 ? static_cast<double>(c.QuadPart) * 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
+}
+
+void write_startup_profile(const AppState& s) {
+    if (s.startup_profile_path.empty()) return;
+    ecu::json::Value j = ecu::json::Value::object();
+    j["dpi_com_ms"] = s.sp_dpi_com_ms;
+    j["prefs_ms"] = s.sp_prefs_ms;
+    j["create_window_ms"] = s.sp_wnd_ms;
+    j["gfx_init_ms"] = s.sp_gfx_ms;
+    j["first_show_ms"] = s.sp_show_ms;
+    j["first_render_ms"] = s.sp_render_ms;
+    j["first_update_ms"] = s.sp_update_ms;
+    j["tray_ms"] = s.sp_tray_ms;
+    j["deferred_ms"] = s.sp_deferred_ms;
+    j["loaded_ms"] = s.sp_loaded_ms;
+    j["gfx_backend"] = s.last_stats.backend_name();
+    j["clients_count"] = static_cast<int64_t>(s.clients.size());
+    j["windows_count"] = static_cast<int64_t>(s.windows.size());
+    ecu::win::atomic_write(s.startup_profile_path, ecu::json::dump(j) + "\n");
 }
 
 #include "wpin_app_events.inc"
@@ -627,6 +691,7 @@ int run_self_test(const std::wstring& out_dir_w) {
 
     const auto hotkey_probe = probe_hotkey_conflict(hwnd, wc);
     AppState s;
+    s.anim.enabled = false;
     s.main_hwnd = hwnd;
     s.shortcuts[static_cast<size_t>(Shortcut::Settings)].registered_id = kGlobalShortcutBase;
     s.shortcuts[static_cast<size_t>(Shortcut::Panel)].error = ERROR_HOTKEY_ALREADY_REGISTERED;
@@ -889,10 +954,13 @@ int run_self_test(const std::wstring& out_dir_w) {
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    const double t0 = startup_now_ms();
     SetProcessDpiAwareness(PROCESS_PER_MONITOR_DPI_AWARE);
     SetConsoleOutputCP(CP_UTF8);
 
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const double t_dpi_com = startup_now_ms() - t0;
+    std::filesystem::path startup_profile_path;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     for (int i = 1; i + 1 < argc; ++i) {
@@ -902,13 +970,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (SUCCEEDED(com)) CoUninitialize();
             return rc;
         }
+        if (wcscmp(argv[i], L"--startup-profile") == 0) {
+            startup_profile_path = argv[i + 1];
+        }
     }
     if (argv) LocalFree(argv);
 
     SetEnvironmentVariableW(L"EX_C_USE_USE_CREDENTIAL_MANAGER", L"1");
     AppState app;
+    app.startup_profile_path = std::move(startup_profile_path);
+    app.startup_t0_ms = t0;
+    app.sp_dpi_com_ms = t_dpi_com;
     g_app = &app;
     load_preferences(app);
+    app.sp_prefs_ms = startup_now_ms() - t0;
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = main_wnd_proc;
@@ -926,23 +1001,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (SUCCEEDED(com)) CoUninitialize();
         return 1;
     }
+    app.sp_wnd_ms = startup_now_ms() - t0;
     init_main_window(app);
+    app.sp_gfx_ms = startup_now_ms() - t0;
 
-    // Show & paint the first Dashboard frame immediately before slow discovery or overlay setup!
+    // Paint the first Dashboard frame into the DIB BEFORE ShowWindow so there is
+    // zero blank white flash; defer tray RPC + shortcuts + child EDITs until after paint!
+    render_main(app, true);
+    app.sp_render_ms = startup_now_ms() - t0;
     ShowWindow(app.main_hwnd, SW_SHOW);
-    render_main(app);
+    app.sp_show_ms = startup_now_ms() - t0;
     UpdateWindow(app.main_hwnd);
-
-    // System tray icon & animation timer
-    NOTIFYICONDATAW nid{};
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = app.main_hwnd;
-    nid.uID = kTrayID;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    nid.uCallbackMessage = kTrayMsg;
-    nid.hIcon = wc.hIcon ? wc.hIcon : LoadIconW(nullptr, IDI_APPLICATION);
-    wcscpy_s(nid.szTip, L"Wingpin");
-    Shell_NotifyIconW(NIM_ADD, &nid);
+    app.sp_update_ms = startup_now_ms() - t0;
+    app.sp_tray_ms = app.sp_update_ms;
+    write_startup_profile(app);
 
     SetTimer(app.main_hwnd, kAnimTimer, 16, nullptr);
     PostMessageW(app.main_hwnd, kStartupDeferred, 0, 0);

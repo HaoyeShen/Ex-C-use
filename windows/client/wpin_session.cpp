@@ -1040,8 +1040,10 @@ struct ClientSession::Impl {
         }
         ecu::json::Value resp = ecu::json::Value::object();
         resp["results"] = std::move(results);
-        if (refresh_after_batch) request_frame();
+        // Send completed input ACK BEFORE waking the capture thread so a transient
+        // privacy client.state cannot race ahead of the ACK and trigger a false cancel.
         send_env("computer.command.results", std::move(resp));
+        if (refresh_after_batch) request_frame();
     }
 
     void handle_server_msg(const std::string& json_text) {

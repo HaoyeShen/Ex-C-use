@@ -55,6 +55,34 @@ ThemePalette ThemePalette::for_mode(bool dark) {
 
 void CommandList::reset() { cmds_.clear(); }
 
+void CommandList::transform_from(size_t start, float dx, float dy, float alpha_mul) {
+    if (start >= cmds_.size() || (dx == 0.0f && dy == 0.0f && alpha_mul == 1.0f)) return;
+    const float am = std::clamp(alpha_mul, 0.0f, 1.0f);
+    for (size_t i = start; i < cmds_.size(); ++i) {
+        Cmd& c = cmds_[i];
+        c.r.x += dx;
+        c.r.y += dy;
+        c.a.x += dx;
+        c.a.y += dy;
+        c.b.x += dx;
+        c.b.y += dy;
+        for (auto& t : c.trail) {
+            t.x += dx;
+            t.y += dy;
+        }
+        for (auto& sp : c.sparks) {
+            sp.x += dx;
+            sp.y += dy;
+            sp.alpha *= am;
+        }
+        if (am != 1.0f) {
+            c.c0.a *= am;
+            c.c1.a *= am;
+            c.c2.a *= am;
+        }
+    }
+}
+
 void CommandList::clear(Color color) {
     Cmd c;
     c.kind = Kind::Clear;
