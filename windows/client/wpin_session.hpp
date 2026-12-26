@@ -80,6 +80,7 @@ public:
     void set_mode(const std::string& mode);
     void set_quality(int max_edge, float jpeg_quality);
     void set_decorative_pointer_overlay(HWND hwnd);
+    void set_decorative_overlays(const std::vector<HWND>& hwnds);
     void set_confirmations(bool enabled);
     void set_max_refusals(int n);
     bool send_task(const std::string& text, const std::string& provider_override = "");

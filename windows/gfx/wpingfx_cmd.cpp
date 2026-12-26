@@ -183,6 +183,18 @@ void CommandList::sparkles(const std::vector<Sparkle>& items) {
     cmds_.push_back(std::move(c));
 }
 
+void CommandList::click_spark(float cx, float cy, float age_s, uint32_t seed_id, SparkLevel level, bool simulated) {
+    if (level == SparkLevel::Off || age_s < 0.0f) return;
+    Cmd c;
+    c.kind = Kind::ClickSpark;
+    c.a = {cx, cy};
+    c.p0 = age_s;
+    c.i0 = static_cast<int>(level);
+    c.i1 = static_cast<int>(seed_id);
+    c.flag = simulated;
+    cmds_.push_back(std::move(c));
+}
+
 void CommandList::wingpin_pointer(float tip_x, float tip_y, float scale, PointerState state, Color primary,
                                   Color secondary, float pulse_phase, std::string_view label) {
     Cmd c;

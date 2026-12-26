@@ -113,7 +113,9 @@ void save_preferences(const AppState& s) {
     data["max_refusals"] = s.max_refusals;
     data["pointer"] = s.show_pointer;
     data["trail"] = s.show_trail;
-    data["sparkles"] = s.show_sparkles;
+    data["sparkles"] = (s.spark_level != SparkLevel::Off);
+    data["spark_level"] = (s.spark_level == SparkLevel::Full ? "full" : s.spark_level == SparkLevel::Subtle ? "subtle" : "off");
+    data["edge_glow"] = s.edge_glow;
     data["record_pointer"] = s.record_pointer;
     for (size_t i = 0; i < s.shortcuts.size(); ++i) {
         const std::string property = kShortcuts[i].preference;
@@ -162,6 +164,16 @@ void load_preferences(AppState& s) {
     s.show_pointer = flag("pointer", true);
     s.show_trail = flag("trail", true);
     s.show_sparkles = flag("sparkles", true);
+    if (const auto* sl = data->get("spark_level"); sl && sl->is_string()) {
+        const auto v = sl->as_string();
+        if (v == "subtle") s.spark_level = SparkLevel::Subtle;
+        else if (v == "off") s.spark_level = SparkLevel::Off;
+        else s.spark_level = SparkLevel::Full;
+    } else {
+        s.spark_level = s.show_sparkles ? SparkLevel::Full : SparkLevel::Off;
+    }
+    s.show_sparkles = (s.spark_level != SparkLevel::Off);
+    s.edge_glow = flag("edge_glow", true);
     s.record_pointer = flag("record_pointer", true);
     for (size_t i = 0; i < s.shortcuts.size(); ++i) {
         auto& shortcut = s.shortcuts[i];
@@ -782,6 +794,7 @@ void end_share(AppState& s) {
     s.live_local_note.clear();
     s.visual_local_note.clear();
     s.pointer_overlay.clear_immediately();
+    s.edge_glow_overlay.hide();
     std::lock_guard lock(s.events_mutex);
     std::erase_if(s.events, [](const UiEvent& event) { return event.type != EventType::Movie; });
 }
@@ -964,6 +977,12 @@ void queue_event(AppState& s, UiEvent event) {
     if (notify) PostMessageW(s.main_hwnd, kSessionEvent, 0, 0);
 }
 
+void sync_decorative_overlays(AppState& s) {
+    std::vector<HWND> list = s.edge_glow_overlay.decorative_hwnds();
+    if (HWND ptr = s.pointer_overlay.decorative_hwnd()) list.push_back(ptr);
+    s.session.set_decorative_overlays(list);
+}
+
 void install_callbacks(AppState& s) {
     s.session.on_pointer = [&s](float x, float y, bool click) {
         queue_event(s, {EventType::Pointer, {}, {}, {}, x, y, click});
@@ -983,11 +1002,11 @@ void install_callbacks(AppState& s) {
     s.session.on_error = [&s](const std::string& text) {
         queue_event(s, {EventType::Error, {}, {}, text});
     };
-    s.pointer_overlay.on_decorative_changed = [&s](HWND hwnd) {
-        s.session.set_decorative_pointer_overlay(hwnd);
+    s.pointer_overlay.on_decorative_changed = [&s](HWND) {
+        sync_decorative_overlays(s);
     };
-    s.pointer_overlay.set_options(s.show_pointer, s.show_trail, s.show_sparkles, s.record_pointer);
-    s.session.set_decorative_pointer_overlay(s.pointer_overlay.decorative_hwnd());
+    s.pointer_overlay.set_options(s.show_pointer, s.show_trail, s.spark_level, s.record_pointer);
+    sync_decorative_overlays(s);
 }
 
 bool copy_text(HWND owner, std::string_view text) {
@@ -1234,6 +1253,7 @@ void apply_events(AppState& s) {
         } else if (event.type == EventType::Stopped) {
             s.pending_confirm_id.clear();
             s.pointer_overlay.clear_immediately();
+            s.edge_glow_overlay.hide();
             stop_voice(s);
             stop_realtime_modes(s);
             hide_reply(s);
@@ -1651,14 +1671,34 @@ void handle_click(AppState& s, int id) {
     } else if (id == kToggleLowLatencyWindow) {
         s.low_latency_window = !s.low_latency_window;
         save_preferences(s);
-    } else if (id >= 410 && id <= 413) {
-        bool* flags[]{&s.show_pointer, &s.show_trail, &s.show_sparkles, &s.record_pointer};
-        *flags[id - 410] = !*flags[id - 410];
-        s.pointer_overlay.on_decorative_changed = [&s](HWND hwnd) {
-        s.session.set_decorative_pointer_overlay(hwnd);
-    };
-    s.pointer_overlay.set_options(s.show_pointer, s.show_trail, s.show_sparkles, s.record_pointer);
-    s.session.set_decorative_pointer_overlay(s.pointer_overlay.decorative_hwnd());
+    } else if (id >= 410 && id <= 417) {
+        if (id == 410) s.show_pointer = !s.show_pointer;
+        else if (id == 411) s.show_trail = !s.show_trail;
+        else if (id == 412) {
+            s.spark_level = (s.spark_level == SparkLevel::Off) ? SparkLevel::Full
+                          : (s.spark_level == SparkLevel::Full) ? SparkLevel::Subtle : SparkLevel::Off;
+            s.show_sparkles = (s.spark_level != SparkLevel::Off);
+        } else if (id == 413) s.record_pointer = !s.record_pointer;
+        else if (id == 414) {
+            s.edge_glow = !s.edge_glow;
+            if (!s.edge_glow) s.edge_glow_overlay.hide();
+        } else {
+            s.spark_level = (id == 415) ? SparkLevel::Full : (id == 416) ? SparkLevel::Subtle : SparkLevel::Off;
+            s.show_sparkles = (s.spark_level != SparkLevel::Off);
+            if (s.spark_level != SparkLevel::Off) {
+                RECT wr{};
+                if (GetWindowRect(s.main_hwnd, &wr)) {
+                    s.pointer_overlay.preview_spark(static_cast<float>(wr.right + 120),
+                                                    static_cast<float>((wr.top + wr.bottom) * 0.5f),
+                                                    s.spark_level);
+                }
+            }
+        }
+        s.pointer_overlay.on_decorative_changed = [&s](HWND) {
+            sync_decorative_overlays(s);
+        };
+        s.pointer_overlay.set_options(s.show_pointer, s.show_trail, s.spark_level, s.record_pointer);
+        sync_decorative_overlays(s);
         if (!s.show_pointer && s.reply_hwnd) ShowWindow(s.reply_hwnd, SW_HIDE);
         save_preferences(s);
     } else if (id == 420) {
@@ -2041,9 +2081,13 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             poll_model_catalog(s);
-            s.pointer_overlay.tick(0.016f);
-            static ULONGLONG last = 0;
+            static ULONGLONG last_tick = 0;
             const auto now = GetTickCount64();
+            const float dt_s = last_tick ? std::clamp(static_cast<float>(now - last_tick) / 1000.0f, 0.004f, 0.050f) : 0.016f;
+            last_tick = now;
+            s.pointer_overlay.tick(dt_s);
+            s.edge_glow_overlay.tick(dt_s);
+            static ULONGLONG last = 0;
             if (!s.status_banner.empty() && s.status_banner_at &&
                 now - s.status_banner_at >= (s.status_banner_error ? 10000ULL : 5000ULL)) {
                 set_banner(s, "");
@@ -2061,11 +2105,36 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                         if (snap.live_active || snap.live_connecting || snap.visual_enabled) stop_realtime_modes(s);
                         hide_reply(s);
                         s.pointer_overlay.clear_immediately();
+                        s.edge_glow_overlay.hide();
                         if (s.recording) { s.movie.stop(); s.recording = false; }
                         if (!available) end_share(s);
+                    } else if (s.edge_glow && snap.connected && !snap.paused) {
+                        RECT edge_rect{};
+                        bool have_rect = false;
+                        if (s.active_display) {
+                            DisplayChoice current;
+                            if (inspect_display(s.active_display, current)) {
+                                edge_rect = current.bounds;
+                                have_rect = true;
+                            }
+                        } else if (s.active_target && IsWindow(s.active_target)) {
+                            HMONITOR mon = MonitorFromWindow(s.active_target, MONITOR_DEFAULTTONEAREST);
+                            DisplayChoice current;
+                            if (inspect_display(mon, current)) {
+                                edge_rect = current.bounds;
+                                have_rect = true;
+                            }
+                        }
+                        if (have_rect) s.edge_glow_overlay.show_on_rect(edge_rect);
+                        else s.edge_glow_overlay.hide();
+                    } else {
+                        s.edge_glow_overlay.hide();
                     }
                     render_panels(s);
-                } else refresh_tray_tooltip(s);
+                } else {
+                    s.edge_glow_overlay.hide();
+                    refresh_tray_tooltip(s);
+                }
             }
             return 0;
         }
@@ -2154,6 +2223,7 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             nid.uID = kTrayID;
             Shell_NotifyIconW(NIM_DELETE, &nid);
             s.pointer_overlay.destroy();
+            s.edge_glow_overlay.destroy();
             PostQuitMessage(0);
             return 0;
         }

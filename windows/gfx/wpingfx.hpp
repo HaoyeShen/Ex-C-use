@@ -55,6 +55,7 @@ struct Sparkle {
 };
 
 enum class ThemeMode { System, Light, Dark };
+enum class SparkLevel : uint8_t { Full = 0, Subtle = 1, Off = 2 };
 enum class PointerState { Idle, Working, Thinking, Listening, Waiting, Paused, Done, Error, Clicking, Stopped };
 enum class BackendKind { D3D11Hardware, D3D11Warp, CpuSdf };
 
@@ -132,6 +133,7 @@ public:
     void line(Point a, Point b, float thickness, Color color);
     void comet_trail(const std::vector<TrailSample>& samples, Color head_color, Color tail_color);
     void sparkles(const std::vector<Sparkle>& items);
+    void click_spark(float cx, float cy, float age_s, uint32_t seed_id, SparkLevel level, bool simulated = false);
     void wingpin_pointer(float tip_x, float tip_y, float scale, PointerState state, Color primary, Color secondary,
                          float pulse_phase = 0.0f, std::string_view label = {});
     void bgra_image(Rect dst, const uint8_t* bgra, int img_w, int img_h, float radius = 0.0f, uint64_t cache_key = 0);
@@ -155,6 +157,7 @@ public:
         Line,
         CometTrail,
         Sparkles,
+        ClickSpark,
         Pointer,
         Image,
         Text,

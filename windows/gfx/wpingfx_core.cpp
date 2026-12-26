@@ -1013,28 +1013,50 @@ void rasterize_command_list(const CommandList& list, uint8_t* bgra, int width, i
 
         if (cmd.kind == CommandList::Kind::CometTrail) {
             if (cmd.trail.size() < 2) continue;
-            // Single-pass continuous polyline SDF: eliminates overlapping joint beads!
+            // Exact macOS AzureTrail reproduction (AzureArt.swift):
+            // Layered blue/bright/cyan/ice tapered ribbon around the MotionTrail polyline
+            // plus tip radial aura and bright specular tip disc.
+            const float opacity = std::clamp(cmd.c0.a, 0.0f, 1.0f);
+            if (opacity <= 0.004f) continue;
+            const Color col_blue = Color::hex(0x008DFF, 1.0f);
+            const Color col_bright = Color::hex(0x00C9FF, 1.0f);
+            const Color col_cyan = Color::hex(0x50EEFF, 1.0f);
+            const Color col_ice = Color::hex(0xCCFCFF, 1.0f);
+            const float pad = 23.0f * scale;
             float min_x = 1e9f, min_y = 1e9f, max_x = -1e9f, max_y = -1e9f;
-            float max_w = 1.0f;
-            for (const auto& p : cmd.trail) {
-                const float px = p.x * scale, py = p.y * scale, hw = p.width * scale;
-                min_x = std::min(min_x, px - hw);
-                min_y = std::min(min_y, py - hw);
-                max_x = std::max(max_x, px + hw);
-                max_y = std::max(max_y, py + hw);
-                max_w = std::max(max_w, hw);
+            for (const auto& pt : cmd.trail) {
+                const float px = pt.x * scale, py = pt.y * scale;
+                min_x = std::min(min_x, px - pad);
+                min_y = std::min(min_y, py - pad);
+                max_x = std::max(max_x, px + pad);
+                max_y = std::max(max_y, py + pad);
             }
-            const int x0 = std::max<int>(clip.left, static_cast<int>(std::floor(min_x - 2.0f)));
-            const int y0 = std::max<int>(clip.top, static_cast<int>(std::floor(min_y - 2.0f)));
-            const int x1 = std::min<int>(clip.right, static_cast<int>(std::ceil(max_x + 2.0f)));
-            const int y1 = std::min<int>(clip.bottom, static_cast<int>(std::ceil(max_y + 2.0f)));
+            const int x0 = std::max<int>(clip.left, static_cast<int>(std::floor(min_x)));
+            const int y0 = std::max<int>(clip.top, static_cast<int>(std::floor(min_y)));
+            const int x1 = std::min<int>(clip.right, static_cast<int>(std::ceil(max_x)));
+            const int y1 = std::min<int>(clip.bottom, static_cast<int>(std::ceil(max_y)));
+            const float tip_x = cmd.trail.front().x * scale;
+            const float tip_y = cmd.trail.front().y * scale;
+            const float inv_s = 1.0f / std::max(0.1f, scale);
+            struct RibbonPass { float r; Color col; float a; };
+            static constexpr RibbonPass kPasses[9] = {
+                {13.0f, {0.0f, 141.0f/255.0f, 1.0f, 1.0f}, 0.07f},
+                {10.0f, {0.0f, 141.0f/255.0f, 1.0f, 1.0f}, 0.08f},
+                {7.0f,  {0.0f, 141.0f/255.0f, 1.0f, 1.0f}, 0.16f},
+                {5.0f,  {0.0f, 201.0f/255.0f, 1.0f, 1.0f}, 0.15f},
+                {3.5f,  {0.0f, 201.0f/255.0f, 1.0f, 1.0f}, 0.27f},
+                {2.35f, {0.0f, 141.0f/255.0f, 1.0f, 1.0f}, 0.58f},
+                {1.6f,  {0.0f, 201.0f/255.0f, 1.0f, 1.0f}, 0.94f},
+                {1.05f, {80.0f/255.0f, 238.0f/255.0f, 1.0f, 1.0f}, 1.0f},
+                {0.53f, {204.0f/255.0f, 252.0f/255.0f, 1.0f, 1.0f}, 0.85f},
+            };
             for (int y = y0; y < y1; ++y) {
                 uint8_t* row = bgra + static_cast<size_t>(y) * stride;
                 const float py = y + 0.5f;
                 for (int x = x0; x < x1; ++x) {
                     const float px = x + 0.5f;
-                    float best_a = 0.0f;
-                    float best_age = 1.0f;
+                    uint8_t* dst = row + x * 4;
+                    float best_norm = 1e9f;
                     for (size_t i = 1; i < cmd.trail.size(); ++i) {
                         const auto& p0 = cmd.trail[i - 1];
                         const auto& p1 = cmd.trail[i];
@@ -1042,22 +1064,289 @@ void rasterize_command_list(const CommandList& list, uint8_t* bgra, int width, i
                         const float bx = p1.x * scale, by = p1.y * scale;
                         const float bax = bx - ax, bay = by - ay;
                         const float denom = bax * bax + bay * bay;
-                        const float t = denom > 1e-6f ? std::clamp(((px - ax) * bax + (py - ay) * bay) / denom, 0.0f, 1.0f) : 0.0f;
+                        const float t = denom > 1e-6f
+                            ? std::clamp(((px - ax) * bax + (py - ay) * bay) / denom, 0.0f, 1.0f)
+                            : 0.0f;
                         const float dx = px - (ax + bax * t);
                         const float dy = py - (ay + bay * t);
-                        const float dist = std::sqrt(dx * dx + dy * dy);
                         const float age = p0.age + (p1.age - p0.age) * t;
-                        const float half = std::max(0.4f, (p0.width + (p1.width - p0.width) * t) * scale * (1.0f - age * 0.80f));
-                        if (dist > half + 1.2f) continue;
-                        const float cov = (1.0f - smoothstep(half - 0.8f, half + 0.8f, dist)) * (1.0f - age);
-                        if (cov > best_a) {
-                            best_a = cov;
-                            best_age = age;
+                        const float taper = std::max(0.0f, 1.0f - age);
+                        if (taper <= 0.005f) continue;
+                        const float nd = std::sqrt(dx * dx + dy * dy) * inv_s / taper;
+                        if (nd < best_norm) best_norm = nd;
+                    }
+                    // Tip radial auras (matching macOS A.aura radius 22 & 10)
+                    const float td = std::sqrt((px - tip_x) * (px - tip_x) + (py - tip_y) * (py - tip_y)) * inv_s;
+                    if (td < 22.0f) {
+                        const float u = td / 22.0f;
+                        const float ga = (u < 0.42f ? (1.0f - 0.45f * u / 0.42f) : (0.55f * (1.0f - (u - 0.42f) / 0.58f)));
+                        blend_px(dst, col_blue.r, col_blue.g, col_blue.b, 0.23f * ga * opacity);
+                    }
+                    if (td < 10.0f) {
+                        const float u = td / 10.0f;
+                        const float ga = (u < 0.42f ? (1.0f - 0.45f * u / 0.42f) : (0.55f * (1.0f - (u - 0.42f) / 0.58f)));
+                        blend_px(dst, col_bright.r, col_bright.g, col_bright.b, 0.45f * ga * opacity);
+                    }
+                    if (best_norm <= 13.8f) {
+                        for (const auto& pass : kPasses) {
+                            if (best_norm > pass.r + 0.8f) continue;
+                            const float cov = 1.0f - smoothstep(pass.r - 0.45f, pass.r + 0.65f, best_norm);
+                            if (cov > 0.004f) blend_px(dst, pass.col.r, pass.col.g, pass.col.b, pass.a * cov * opacity);
                         }
                     }
-                    if (best_a > 0.004f) {
-                        const Color col = lerp(cmd.c0, cmd.c1, best_age);
-                        blend_px(row + x * 4, col.r, col.g, col.b, col.a * best_a);
+                    // Tip discs (matching macOS 2.8 / 1.7 / 0.9)
+                    if (td < 3.4f) {
+                        const float a28 = 1.0f - smoothstep(2.3f, 3.3f, td);
+                        blend_px(dst, col_bright.r, col_bright.g, col_bright.b, 0.26f * a28 * opacity);
+                        const float a17 = 1.0f - smoothstep(1.25f, 2.15f, td);
+                        blend_px(dst, col_cyan.r, col_cyan.g, col_cyan.b, a17 * opacity);
+                        const float a09 = 1.0f - smoothstep(0.55f, 1.35f, td);
+                        blend_px(dst, col_ice.r, col_ice.g, col_ice.b, a09 * opacity);
+                    }
+                }
+            }
+            continue;
+        }
+
+        if (cmd.kind == CommandList::Kind::ClickSpark) {
+            // Exact macOS ClickSparkView::bloom reproduction (AzureArt.swift):
+            // Supports both Full ("光环与碎光") and Subtle ("轻量").
+            const auto level = static_cast<SparkLevel>(cmd.i0);
+            if (level == SparkLevel::Off) continue;
+            const float t = cmd.p0;
+            const bool simple = (level == SparkLevel::Subtle) || cmd.flag;
+            const float max_dur = simple ? 0.32f : 0.46f;
+            if (t < 0.0f || t >= max_dur) continue;
+
+            const float cx = cmd.a.x * scale;
+            const float cy = cmd.a.y * scale;
+            const float view_s = simple ? (0.73f * scale) : scale;
+            const float inv_vs = 1.0f / std::max(0.1f, view_s);
+            const float phase = std::fmod(static_cast<float>(cmd.i1 % 29) * 137.508f, 360.0f);
+            const float extent = (simple ? 62.0f : 116.0f) * scale;
+            const int x0 = std::max<int>(clip.left, static_cast<int>(std::floor(cx - extent)));
+            const int y0 = std::max<int>(clip.top, static_cast<int>(std::floor(cy - extent)));
+            const int x1 = std::min<int>(clip.right, static_cast<int>(std::ceil(cx + extent)));
+            const int y1 = std::min<int>(clip.bottom, static_cast<int>(std::ceil(cy + extent)));
+
+            auto clamp01 = [](float v) { return std::clamp(v, 0.0f, 1.0f); };
+            auto soften = [&](float v) {
+                const float u = clamp01(v);
+                return u * u * (3.0f - 2.0f * u);
+            };
+            auto aura_at = [](float dist, float radius, float op) -> float {
+                if (dist >= radius || radius <= 0.0f || op <= 0.0f) return 0.0f;
+                const float u = dist / radius;
+                const float fade = 1.0f - u;
+                return op * fade * fade * (0.65f + 0.35f * fade);
+            };
+            auto crescent_dist = [&](float dist, float ang_deg, float r, float w, float start_deg, float len_deg) -> float {
+                if (len_deg <= 0.1f) return 1e6f;
+                float rel = std::fmod(ang_deg - start_deg, 360.0f);
+                if (rel < 0.0f) rel += 360.0f;
+                if (rel > len_deg) return 1e6f;
+                const float frac = rel / len_deg;
+                const float s = std::max(0.0f, std::sin(frac * static_cast<float>(kPi)));
+                const float half = w * 0.5f * std::pow(s, 0.53f);
+                return std::fabs(dist - r) - half;
+            };
+            auto tri_sd = [](float px, float py, float ax, float ay, float bx, float by, float cxp, float cyp) -> float {
+                const float e0x = bx - ax, e0y = by - ay;
+                const float e1x = cxp - bx, e1y = cyp - by;
+                const float e2x = ax - cxp, e2y = ay - cyp;
+                const float v0x = px - ax, v0y = py - ay;
+                const float v1x = px - bx, v1y = py - by;
+                const float v2x = px - cxp, v2y = py - cyp;
+                auto clamp_seg = [](float vx, float vy, float ex, float ey) {
+                    const float d2 = ex * ex + ey * ey;
+                    const float h = d2 > 1e-6f ? std::clamp((vx * ex + vy * ey) / d2, 0.0f, 1.0f) : 0.0f;
+                    const float dx = vx - ex * h, dy = vy - ey * h;
+                    return dx * dx + dy * dy;
+                };
+                const float d = std::sqrt(std::min({clamp_seg(v0x, v0y, e0x, e0y),
+                                                    clamp_seg(v1x, v1y, e1x, e1y),
+                                                    clamp_seg(v2x, v2y, e2x, e2y)}));
+                const float o0 = v0x * e0y - v0y * e0x;
+                const float o1 = v1x * e1y - v1y * e1x;
+                const float o2 = v2x * e2y - v2y * e2x;
+                const bool inside = (o0 >= 0.0f && o1 >= 0.0f && o2 >= 0.0f) ||
+                                    (o0 <= 0.0f && o1 <= 0.0f && o2 <= 0.0f);
+                return inside ? -d : d;
+            };
+
+            const Color col_blue = Color::hex(0x008DFF, 1.0f);
+            const Color col_bright = Color::hex(0x00C9FF, 1.0f);
+            const Color col_cyan = Color::hex(0x50EEFF, 1.0f);
+            const Color col_ice = Color::hex(0xCCFCFF, 1.0f);
+            const Color col_disk = Color::hex(0x69A1FF, 1.0f);
+            const Color col_disk_rim = Color::hex(0x5693FF, 1.0f);
+            const Color col_rim = Color::hex(0x86EEFF, 1.0f);
+            const Color col_aura1 = Color::hex(0x3876EF, 1.0f);
+            const Color col_aura2 = Color::hex(0x80A5FF, 1.0f);
+
+            if (simple) {
+                const float u = clamp01(t / 0.32f);
+                const float r = 10.0f + 34.0f * (1.0f - std::pow(1.0f - u, 3.0f));
+                const float op = 1.0f - soften((u - 0.25f) / 0.75f);
+                const float arc_start = phase - 180.0f * u;
+                for (int y = y0; y < y1; ++y) {
+                    uint8_t* row = bgra + static_cast<size_t>(y) * stride;
+                    const float dy = (y + 0.5f - cy) * inv_vs;
+                    for (int x = x0; x < x1; ++x) {
+                        const float dx = (x + 0.5f - cx) * inv_vs;
+                        const float dist = std::sqrt(dx * dx + dy * dy);
+                        if (dist > r + 12.0f || dist < r - 6.0f) continue;
+                        const float ang_deg = std::atan2(dy, dx) * (180.0f / static_cast<float>(kPi));
+                        float dash_mask = 1.0f;
+                        if (cmd.flag) {
+                            const float arc_len = std::fmod(std::max(0.0f, ang_deg + 180.0f) * r * (static_cast<float>(kPi) / 180.0f), 9.0f);
+                            dash_mask = arc_len < 5.0f ? 1.0f : 0.0f;
+                        }
+                        uint8_t* dst = row + x * 4;
+                        const float rd = std::fabs(dist - r);
+                        const float ab = (1.0f - smoothstep(1.05f, 1.95f, rd)) * dash_mask * op;
+                        if (ab > 0.005f) blend_px(dst, col_blue.r, col_blue.g, col_blue.b, ab);
+                        const float aw = (1.0f - smoothstep(0.45f, 1.25f, rd)) * dash_mask * op;
+                        if (aw > 0.005f) blend_px(dst, 1.0f, 1.0f, 1.0f, aw);
+                        if (!cmd.flag) {
+                            const float cd = crescent_dist(dist, ang_deg, r + 6.0f, 2.7f, arc_start, 158.0f);
+                            if (cd < 1.2f) {
+                                const float ca = (1.0f - smoothstep(-0.35f, 0.85f, cd)) * op;
+                                if (ca > 0.005f) blend_px(dst, col_cyan.r, col_cyan.g, col_cyan.b, ca);
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            // Full ("光环与碎光") precomputed per-frame state
+            const float turn = phase - t * 343.0f;
+            const float k = 1.0f - std::pow(1.0f - clamp01((t + 0.008f) / 0.29f), 3.0f);
+            const float disk_r = 10.0f + 36.0f * k;
+            const float fade = 1.0f - soften((t - 0.11f) / 0.09f);
+            const float light = 1.0f - soften((t - 0.022f) / 0.037f);
+            const float leave = 1.0f - soften((t - 0.19f) / 0.265f);
+            const float film = 1.0f - soften((t - 0.155f) / 0.167f);
+            const float light_r = 13.0f + 15.0f * soften(t / 0.052f);
+            const float wave_r = 9.0f + 41.0f * (1.0f - std::pow(1.0f - clamp01((t + 0.005f) / 0.306f), 2.75f));
+            const float wave_gap = 7.0f + 346.0f * std::pow(clamp01((t - 0.138f) / 0.19f), 1.68f);
+            const float wave_w = 2.35f + 1.35f * film;
+            const float outer_k = clamp01((t - 0.034f) / 0.415f);
+            const bool has_outer = (outer_k > 0.0f && outer_k < 1.0f);
+            const float rr = 27.0f + 31.0f * (1.0f - std::pow(1.0f - outer_k, 3.5f));
+            const float outer_op = soften(outer_k / 0.23f) * leave;
+            const float spin = phase + 86.0f - outer_k * 180.0f;
+            const float outer_len = 156.0f * (1.0f - outer_k * outer_k) + 3.0f;
+
+            struct TriInfo { bool active; float ax, ay, bx, by, cxp, cyp, alpha; Color tone; };
+            TriInfo tris[6]{};
+            const Color tones[4] = {Color::rgba(1, 1, 1, 1), Color::hex(0xBFFFFF), col_rim, Color::hex(0x6DCDFF)};
+            for (int i = 0; i < 6; ++i) {
+                const float n = static_cast<float>(i);
+                const float j = 0.5f + 0.5f * std::cos(phase * 0.04f + n * 2.41f);
+                const float prog = clamp01((t - j * 0.017f) / (0.301f + 0.144f * j));
+                if (prog <= 0.0f || prog >= 1.0f) continue;
+                const float pop = soften(prog / 0.24f);
+                const float a_rad = (phase + n * 66.7f + 25.0f * std::sin(n * 3.765f + phase) - prog * 14.0f) *
+                                    (static_cast<float>(kPi) / 180.0f);
+                const float travel = 1.0f - std::pow(1.0f - clamp01(prog * 1.2f), 3.1f);
+                const float dist_t = 15.0f + (38.0f + 12.0f * j) * travel;
+                const float sz = (5.8f + 5.7f * j) * (0.08f + pop * 0.92f) * (1.0f - 0.70f * soften((prog - 0.47f) / 0.53f));
+                const float tcx = std::cos(a_rad) * dist_t;
+                const float tcy = std::sin(a_rad) * dist_t;
+                const float sign = (i % 2 == 0) ? 1.0f : -1.0f;
+                tris[i] = {
+                    true,
+                    tcx, tcy - sign * sz * 1.06f,
+                    tcx - sz, tcy + sign * sz * 0.66f,
+                    tcx + sz, tcy + sign * sz * 0.66f,
+                    1.0f - soften((prog - 0.39f) / 0.6f),
+                    tones[std::min(3, static_cast<int>(prog * 3.65f))],
+                };
+            }
+
+            for (int y = y0; y < y1; ++y) {
+                uint8_t* row = bgra + static_cast<size_t>(y) * stride;
+                const float dy = (y + 0.5f - cy) * inv_vs;
+                for (int x = x0; x < x1; ++x) {
+                    const float dx = (x + 0.5f - cx) * inv_vs;
+                    const float dist = std::sqrt(dx * dx + dy * dy);
+                    if (dist > 112.0f) continue;
+                    uint8_t* dst = row + x * 4;
+                    const float ang_deg = std::atan2(dy, dx) * (180.0f / static_cast<float>(kPi));
+
+                    const float a1 = aura_at(dist, 109.0f, 0.25f * leave);
+                    if (a1 > 0.003f) blend_px(dst, col_aura1.r, col_aura1.g, col_aura1.b, a1);
+                    const float a2 = aura_at(dist, disk_r + 36.0f, 0.53f * film);
+                    if (a2 > 0.003f) blend_px(dst, col_aura2.r, col_aura2.g, col_aura2.b, a2);
+
+                    if (fade > 0.001f && dist < disk_r + 2.0f) {
+                        const float df = 1.0f - smoothstep(disk_r - 0.6f, disk_r + 0.7f, dist);
+                        blend_px(dst, col_disk.r, col_disk.g, col_disk.b, 0.96f * fade * df);
+                        const float dr = 1.0f - smoothstep(0.45f, 1.35f, std::fabs(dist - (disk_r - 0.8f)));
+                        blend_px(dst, col_disk_rim.r, col_disk_rim.g, col_disk_rim.b, 0.7f * fade * dr);
+                    }
+                    if (light > 0.001f) {
+                        const float al = aura_at(dist, light_r * 2.2f, 0.76f * light);
+                        if (al > 0.003f) blend_px(dst, 1.0f, 1.0f, 1.0f, al);
+                        if (dist < light_r + 1.5f) {
+                            const float lf = 1.0f - smoothstep(light_r - 0.6f, light_r + 0.8f, dist);
+                            blend_px(dst, 1.0f, 1.0f, 1.0f, light * lf);
+                        }
+                    }
+                    if (film > 0.001f && std::fabs(dist - wave_r) < wave_w + 5.5f) {
+                        if (wave_gap < 38.0f) {
+                            const float tr = 1.0f - smoothstep(0.25f, 0.95f, std::fabs(dist - wave_r));
+                            blend_px(dst, col_ice.r, col_ice.g, col_ice.b, 0.61f * film * tr);
+                        }
+                        const float cd = crescent_dist(dist, ang_deg, wave_r, wave_w, turn + wave_gap * 0.5f, 360.0f - wave_gap);
+                        if (cd < 6.0f) {
+                            const float halo = std::exp(-std::max(0.0f, cd) * std::max(0.0f, cd) / 7.5f) * 0.52f * film;
+                            if (halo > 0.004f) blend_px(dst, col_ice.r, col_ice.g, col_ice.b, halo);
+                            const float edge = (1.0f - smoothstep(0.0f, 0.9f, std::fabs(cd))) * 0.7f * film;
+                            if (edge > 0.004f) blend_px(dst, col_blue.r, col_blue.g, col_blue.b, edge);
+                            const float fill = (1.0f - smoothstep(-0.35f, 0.65f, cd)) * film;
+                            if (fill > 0.004f) blend_px(dst, 1.0f, 1.0f, 1.0f, fill);
+                        }
+                    }
+                    if (dist >= 10.0f && dist <= 76.0f) {
+                        for (const auto& tri : tris) {
+                            if (!tri.active) continue;
+                            const float td = tri_sd(dx, dy, tri.ax, tri.ay, tri.bx, tri.by, tri.cxp, tri.cyp);
+                            if (td > 1.4f) continue;
+                            const float te = (1.0f - smoothstep(0.0f, 0.75f, std::fabs(td))) * 0.45f * tri.alpha;
+                            if (te > 0.004f) blend_px(dst, col_blue.r, col_blue.g, col_blue.b, te);
+                            const float tf = (1.0f - smoothstep(-0.35f, 0.65f, td)) * tri.alpha;
+                            if (tf > 0.004f) blend_px(dst, tri.tone.r, tri.tone.g, tri.tone.b, tf);
+                        }
+                    }
+                    if (has_outer && std::fabs(dist - rr) < 16.0f) {
+                        const float d_sw = crescent_dist(dist, ang_deg, rr, 3.35f, spin, outer_len);
+                        const float d_tl = crescent_dist(dist, ang_deg, rr - 3.9f, 1.55f, spin + 23.0f, outer_len * 0.74f);
+                        const float d_hi = crescent_dist(dist, ang_deg, rr + 1.9f, 0.91f, spin + 16.0f, outer_len * 0.42f);
+                        if (d_sw < 14.0f) {
+                            const float gs = std::exp(-std::max(0.0f, d_sw) * std::max(0.0f, d_sw) / 34.0f) * 0.56f * outer_op;
+                            if (gs > 0.004f) blend_px(dst, col_bright.r, col_bright.g, col_bright.b, gs);
+                        }
+                        if (d_tl < 9.0f) {
+                            const float gt = std::exp(-std::max(0.0f, d_tl) * std::max(0.0f, d_tl) / 14.0f) * 0.45f * outer_op;
+                            if (gt > 0.004f) blend_px(dst, col_cyan.r, col_cyan.g, col_cyan.b, gt);
+                        }
+                        if (d_sw < 1.2f) {
+                            const float se = (1.0f - smoothstep(0.0f, 0.8f, std::fabs(d_sw))) * 0.75f * outer_op;
+                            blend_px(dst, col_blue.r, col_blue.g, col_blue.b, se);
+                            const float sf = (1.0f - smoothstep(-0.35f, 0.65f, d_sw)) * outer_op;
+                            blend_px(dst, col_rim.r, col_rim.g, col_rim.b, sf);
+                        }
+                        if (d_tl < 1.1f) {
+                            const float tf = (1.0f - smoothstep(-0.35f, 0.65f, d_tl)) * outer_op;
+                            blend_px(dst, col_ice.r, col_ice.g, col_ice.b, tf);
+                        }
+                        if (d_hi < 1.1f) {
+                            const float hf = (1.0f - smoothstep(-0.35f, 0.65f, d_hi)) * 0.9f * outer_op;
+                            blend_px(dst, 1.0f, 1.0f, 1.0f, hf);
+                        }
                     }
                 }
             }
@@ -1098,27 +1387,7 @@ void rasterize_command_list(const CommandList& list, uint8_t* bgra, int width, i
             const float base_pt = 32.0f * cmd.p0 * scale;
             const float k = base_pt / 28.0f; // 28-unit Azure artboard scale
             const auto raw_st = static_cast<PointerState>(cmd.i0);
-            const bool clicking = (raw_st == PointerState::Clicking);
             const float pulse = std::clamp(cmd.p1, 0.0f, 1.0f);
-
-            // Click spark ring (expanding halo behind wing)
-            if (clicking) {
-                const float ring_r = (8.0f + pulse * 18.0f) * cmd.p0 * scale;
-                const int rx0 = std::max<int>(clip.left, static_cast<int>(std::floor(tx - ring_r - 4)));
-                const int ry0 = std::max<int>(clip.top, static_cast<int>(std::floor(ty - ring_r - 4)));
-                const int rx1 = std::min<int>(clip.right, static_cast<int>(std::ceil(tx + ring_r + 4)));
-                const int ry1 = std::min<int>(clip.bottom, static_cast<int>(std::ceil(ty + ring_r + 4)));
-                for (int y = ry0; y < ry1; ++y) {
-                    uint8_t* row = bgra + static_cast<size_t>(y) * stride;
-                    const float dy = y + 0.5f - ty;
-                    for (int x = rx0; x < rx1; ++x) {
-                        const float dx = x + 0.5f - tx;
-                        const float rd = std::fabs(std::sqrt(dx * dx + dy * dy) - ring_r);
-                        const float ra = (1.0f - smoothstep(1.0f * k, 2.5f * k, rd)) * (1.0f - pulse) * 0.72f;
-                        if (ra > 0.01f) blend_px(row + x * 4, 0.35f, 0.90f, 1.0f, ra);
-                    }
-                }
-            }
 
             const int side = std::max(1, static_cast<int>(std::ceil(36.0f * k)));
             const float pad = 4.0f * k;

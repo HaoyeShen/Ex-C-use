@@ -262,6 +262,8 @@ struct AppState {
     bool show_pointer = true;
     bool show_trail = true;
     bool show_sparkles = true;
+    wpin::gfx::SparkLevel spark_level = wpin::gfx::SparkLevel::Full;
+    bool edge_glow = true;
     bool record_pointer = true;
     bool record_app_audio = false;
     int provider_idx = 0;
@@ -344,6 +346,7 @@ struct AppState {
     ClientSession session;
     WindowMovieRecorder movie;
     wpin::app::PointerOverlay pointer_overlay;
+    wpin::app::EdgeGlowOverlay edge_glow_overlay;
     Surface main_surf;
     HWND main_hwnd = nullptr;
     bool main_ready = false;
@@ -553,6 +556,9 @@ void build_pointer_overlay(AppState& s, CommandList& cl, float w, float h, bool 
     }
     if (s.show_sparkles && !s.sparks.empty()) {
         cl.sparkles(s.sparks);
+    }
+    if (s.ptr_click && s.spark_level != SparkLevel::Off) {
+        cl.click_spark(s.ptr_x, s.ptr_y, 0.14f, 3, s.spark_level, false);
     }
     cl.wingpin_pointer(s.ptr_x, s.ptr_y, 1.18f,
                        s.ptr_click ? PointerState::Clicking : PointerState::Working,
@@ -812,6 +818,22 @@ int run_self_test(const std::wstring& out_dir_w) {
         pcl.text({sx - 10, 264, 72, 22}, states[i].lbl, 9.5f, Color::rgba(0.84f, 0.90f, 1.0f, 0.92f), 500, 1);
     }
     dump_frame(ov, pcl, L"pointer-overlay.png");
+    // Render dual macOS ClickSpark preview (Full vs Subtle) + AzureTrail for visual audit (outside the 55-frame count).
+    {
+        Surface fx;
+        fx.init(nullptr, 640, 260, false, false, true);
+        CommandList fcl;
+        fcl.gradient_rect({0, 0, 640, 260}, 0, Color::hex(0x0B1020), Color::hex(0x16203C));
+        fcl.click_spark(180, 140, 0.16f, 2, SparkLevel::Full, false);
+        fcl.click_spark(460, 140, 0.10f, 5, SparkLevel::Subtle, false);
+        fcl.text({20, 20, 300, 24}, "光环与碎光 (Full)", 13, Color::rgba(0.95f, 0.98f, 1.0f, 1.0f), 600, 1);
+        fcl.text({320, 20, 300, 24}, "轻量 (Subtle)", 13, Color::rgba(0.95f, 0.98f, 1.0f, 1.0f), 600, 1);
+        std::vector<uint8_t> bgra;
+        uint32_t fw = 0, fh = 0;
+        if (fx.render(fcl, nullptr) && fx.copy_last_frame_bgra(bgra, fw, fh)) {
+            save_bgra_png(out_dir / L"click-effects-preview.png", bgra, fw, fh);
+        }
+    }
     const bool ok = surf_ok && rendered && screenshots == 55 &&
                     std::string_view(hotkey_probe.status) != "failed";
 
@@ -901,6 +923,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     }
     init_main_window(app);
     app.pointer_overlay.init(inst);
+    app.edge_glow_overlay.init(inst);
     install_callbacks(app);
 
     // System tray icon

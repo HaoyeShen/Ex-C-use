@@ -2,6 +2,8 @@
 
 #include "wpin_capture.hpp"
 
+#include <vector>
+
 #ifdef _WIN32
 namespace wpin::client {
 
@@ -16,6 +18,7 @@ public:
     void set_max_edge(int pixels);
     void set_jpeg_quality(float quality);
     void set_decorative_pointer_overlay(HWND hwnd);
+    void set_decorative_overlays(const std::vector<HWND>& hwnds);
     bool capture_frame(CapturedFrame& out, bool encode_jpeg = true, bool keep_bgra = false);
     void release_capture_resources();
     bool target_bounds(RECT& out) const;

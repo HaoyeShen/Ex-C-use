@@ -188,13 +188,19 @@ void draw_dashboard_experience(AppState& s, CommandList& cl, const ThemePalette&
 
     if (s.experience_deck == 1) {
         dashboard_switch_tile(s, cl, p, {x0, 135, tile_w, 94}, "≋", tr(L, "滑动尾迹", "Pointer trail"), s.show_trail, 411);
-        dashboard_switch_tile(s, cl, p, {x1, 135, tile_w, 94}, "✧", tr(L, "点击特效", "Click effects"), s.show_sparkles, 412);
-        const Rect retry{x2, 135, tile_w, 94};
-        dashboard_page_card(cl, p, retry);
-        dashboard_card_heading(cl, p, retry, "↻", tr(L, "连续失败上限", "Failure limit"));
-        draw_pill(cl, s, p, {retry.x + 13, 186, 35, 29}, "−", false, 321);
-        cl.text({retry.x + 53, 186, 48, 29}, std::to_string(s.max_refusals), 14, p.textPrimary, 650, 1);
-        draw_pill(cl, s, p, {retry.x + 106, 186, 35, 29}, "+", false, 322);
+        const Rect sparks{x1, 135, tile_w * 2 + 10, 94};
+        dashboard_page_card(cl, p, sparks);
+        dashboard_card_heading(cl, p, sparks, "✧", tr(L, "点击特效", "Click effects"));
+        const char* spark_labels[] = {
+            tr(L, "光环与碎光", "Ring & sparks"),
+            tr(L, "轻量", "Subtle"),
+            tr(L, "关闭", "Off"),
+        };
+        const float sw = (sparks.w - 38) / 3;
+        for (int i = 0; i < 3; ++i) {
+            draw_pill(cl, s, p, {sparks.x + 13 + i * (sw + 6), 184, sw, 32},
+                      spark_labels[i], static_cast<int>(s.spark_level) == i, 415 + i);
+        }
 
         const Rect modes{x0, 241, content_w, 66};
         dashboard_page_card(cl, p, modes);
@@ -216,20 +222,26 @@ void draw_dashboard_experience(AppState& s, CommandList& cl, const ThemePalette&
                       s.display_scope ? 0 : 210 + i);
         }
 
-        const Rect shortcut{x0, 319, 128, 59};
-        dashboard_page_card(cl, p, shortcut);
-        cl.text({shortcut.x + 12, shortcut.y + 5, shortcut.w - 24, 22},
-                tr(L, "快速停止", "Quick stop"), 13, p.textPrimary, 650);
-        cl.text({shortcut.x + 12, shortcut.y + 29, shortcut.w - 24, 20},
-                "Esc × 2", 13, dashboard_page_accent(p), 600);
+        const Rect edge{x0, 319, 174, 59};
+        dashboard_page_card(cl, p, edge);
+        draw_toggle(cl, s, p, {edge.x + 11, edge.y + 14, edge.w - 22, 31},
+                    tr(L, "渐变屏幕边缘", "Gradient edge"), s.edge_glow, 414);
 
-        const Rect latency{shortcut.x + shortcut.w + 10, 319, content_w - shortcut.w - 10, 59};
+        const Rect retry{x0 + 184, 319, 146, 59};
+        dashboard_page_card(cl, p, retry);
+        cl.text({retry.x + 12, retry.y + 5, retry.w - 24, 20},
+                tr(L, "连续失败上限", "Failure limit"), 12, p.textPrimary, 650);
+        draw_pill(cl, s, p, {retry.x + 12, retry.y + 28, 34, 24}, "−", false, 321);
+        cl.text({retry.x + 50, retry.y + 28, 46, 24}, std::to_string(s.max_refusals), 13.5f, p.textPrimary, 650, 1);
+        draw_pill(cl, s, p, {retry.x + 100, retry.y + 28, 34, 24}, "+", false, 322);
+
+        const Rect latency{x0 + 340, 319, content_w - 340, 59};
         dashboard_page_card(cl, p, latency);
-        draw_toggle(cl, s, p, {latency.x + 13, latency.y + 3, latency.w - 26, 31},
-                    tr(L, "低延迟单窗口", "Low-latency window capture"), s.low_latency_window, kToggleLowLatencyWindow);
-        cl.text({latency.x + 13, latency.y + 34, latency.w - 26, 19},
-                tr(L, "旧版抓帧的边框可能有差异，下次单窗口共享生效。",
-                      "Legacy capture may show different borders. Applies to the next window share."),
+        draw_toggle(cl, s, p, {latency.x + 11, latency.y + 3, latency.w - 22, 30},
+                    tr(L, "低延迟单窗口", "Low-latency window"), s.low_latency_window, kToggleLowLatencyWindow);
+        cl.text({latency.x + 11, latency.y + 34, latency.w - 22, 19},
+                tr(L, "下次单窗生效 · Esc×2 急停",
+                      "Next window share · Esc×2 stops"),
                 11, p.textSecondary, 500);
         return;
     }

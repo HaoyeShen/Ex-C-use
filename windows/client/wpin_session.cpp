@@ -1412,6 +1412,10 @@ void ClientSession::set_decorative_pointer_overlay(HWND hwnd) {
     impl_->display_capturer.set_decorative_pointer_overlay(hwnd);
 }
 
+void ClientSession::set_decorative_overlays(const std::vector<HWND>& hwnds) {
+    impl_->display_capturer.set_decorative_overlays(hwnds);
+}
+
 void ClientSession::set_confirmations(bool enabled) {
     std::lock_guard lock(impl_->mu);
     impl_->cfg.confirmations = enabled;

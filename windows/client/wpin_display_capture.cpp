@@ -15,6 +15,7 @@
 #include <cstring>
 #include <cwchar>
 #include <functional>
+#include <mutex>
 #include <tuple>
 
 namespace wpin::client {
@@ -241,7 +242,7 @@ struct WindowScan {
     const RECT& display;
     std::vector<Window>& windows;
     DWORD own_pid;
-    HWND pointer_overlay;
+    const std::vector<HWND>& decorative_overlays;
 };
 
 RECT bounded_mask(const RECT& display, const RECT& base, MaskRect relative, int padding) {
@@ -260,7 +261,8 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM lp) {
     if (!thread || !pid || !GetWindowRect(hwnd, &bounds)) return FALSE;
     if (bounds.left >= bounds.right || bounds.top >= bounds.bottom) return TRUE;
     const bool owned = pid == scan.own_pid;
-    if (owned && scan.pointer_overlay && hwnd == scan.pointer_overlay) {
+    if (owned && !scan.decorative_overlays.empty() &&
+        std::find(scan.decorative_overlays.begin(), scan.decorative_overlays.end(), hwnd) != scan.decorative_overlays.end()) {
         const LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         constexpr LONG_PTR kRequired = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
         if ((ex & kRequired) == kRequired) return TRUE;
@@ -278,10 +280,10 @@ BOOL CALLBACK collect_window(HWND hwnd, LPARAM lp) {
     return TRUE;
 }
 
-bool collect(const RECT& display, std::vector<Window>& windows, HWND pointer_overlay) {
+bool collect(const RECT& display, std::vector<Window>& windows, const std::vector<HWND>& decorative_overlays) {
     windows.clear();
     windows.reserve(window_limit);
-    WindowScan scan{display, windows, GetCurrentProcessId(), pointer_overlay};
+    WindowScan scan{display, windows, GetCurrentProcessId(), decorative_overlays};
     return EnumWindows(collect_window, reinterpret_cast<LPARAM>(&scan)) != FALSE;
 }
 
@@ -404,7 +406,8 @@ struct SingleDisplayCapturer::Impl {
     uint32_t sequence = 0;
     int max_edge = 1280;
     float jpeg_quality = 0.72f;
-    std::atomic<HWND> decorative_overlay{nullptr};
+    std::mutex overlay_mu;
+    std::vector<HWND> decorative_overlays;
 };
 
 SingleDisplayCapturer::SingleDisplayCapturer() : impl_(std::make_unique<Impl>()) {}
@@ -465,7 +468,18 @@ void SingleDisplayCapturer::set_jpeg_quality(float quality) {
 }
 
 void SingleDisplayCapturer::set_decorative_pointer_overlay(HWND hwnd) {
-    impl_->decorative_overlay.store(hwnd);
+    std::lock_guard lock(impl_->overlay_mu);
+    impl_->decorative_overlays.clear();
+    if (hwnd) impl_->decorative_overlays.push_back(hwnd);
+}
+
+void SingleDisplayCapturer::set_decorative_overlays(const std::vector<HWND>& hwnds) {
+    std::lock_guard lock(impl_->overlay_mu);
+    impl_->decorative_overlays.clear();
+    impl_->decorative_overlays.reserve(hwnds.size());
+    for (HWND h : hwnds) {
+        if (h) impl_->decorative_overlays.push_back(h);
+    }
 }
 
 void SingleDisplayCapturer::release_capture_resources() {
@@ -516,13 +530,17 @@ bool SingleDisplayCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, 
     const char* race_reason = nullptr;
     for (int attempt = 0; attempt < 3; ++attempt) {
         race_reason = nullptr;
-        const HWND overlay = impl_->decorative_overlay.load();
-        if (!collect(display, initial, overlay)) return hold("display_window_enumeration_failed");
+        std::vector<HWND> overlays;
+        {
+            std::lock_guard lock(impl_->overlay_mu);
+            overlays = impl_->decorative_overlays;
+        }
+        if (!collect(display, initial, overlays)) return hold("display_window_enumeration_failed");
         if (!gather_masks(display, initial, masks)) return hold("display_window_privacy_check_failed");
         RECT checked{};
         if (const auto* reason = target_failure(checked)) return hold(reason);
         if (!EqualRect(&display, &checked)) return hold("display_monitor_geometry_changed");
-        if (!collect(display, before_pixels, overlay)) return hold("display_pre_capture_window_enumeration_failed");
+        if (!collect(display, before_pixels, overlays)) return hold("display_pre_capture_window_enumeration_failed");
         if (const auto* reason = window_change_reason(window_change(initial, before_pixels), WindowCheck::before_pixels)) {
             race_reason = reason;
         } else {
@@ -531,7 +549,7 @@ bool SingleDisplayCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, 
             captured_s = 0.0;
             if (!impl_->bitmap.copy(display, captured_s)) return hold("display_capture_failed");
             pixels_finished = capture_detail::Clock::now();
-            if (!collect(display, observed, overlay)) return hold("display_post_capture_window_enumeration_failed");
+            if (!collect(display, observed, overlays)) return hold("display_post_capture_window_enumeration_failed");
             if (const auto* reason = window_change_reason(window_change(initial, observed), WindowCheck::after_pixels)) {
                 race_reason = reason;
             } else {
@@ -540,7 +558,7 @@ bool SingleDisplayCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, 
                 if (const auto* reason = target_failure(checked)) return hold(reason);
                 if (!EqualRect(&display, &checked)) return hold("display_monitor_geometry_changed");
                 if (!gather_masks(display, observed, observed_masks)) return hold("display_post_capture_window_privacy_check_failed");
-                if (!collect(display, observed, overlay)) return hold("display_post_mask_window_enumeration_failed");
+                if (!collect(display, observed, overlays)) return hold("display_post_mask_window_enumeration_failed");
                 if (const auto* reason = window_change_reason(window_change(initial, observed), WindowCheck::after_masks)) {
                     race_reason = reason;
                 } else if (!std::ranges::equal(masks, observed_masks, [](const auto& a, const auto& b) { return EqualRect(&a, &b); })) {

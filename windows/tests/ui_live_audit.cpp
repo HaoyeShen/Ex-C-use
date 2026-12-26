@@ -346,15 +346,35 @@ int wmain(int argc, wchar_t** argv) {
         // 高级设置 tab (tabs_x=113, i=1 -> x=268, y=104)
         click_client(main_h, 268, 104);
         Sleep(250);
-        // 失败上限 + (x2=427.33, + is at 427+106+17=550, y=200)
-        click_client(main_h, 550, 200);
+        // 点击特效: 轻量 (x=422, y=200) -> 关闭 (x=549, y=200) -> 光环与碎光 (x=296, y=200)
+        click_client(main_h, 422, 200);
+        Sleep(180);
+        std::string p_sp_sub = read_file(prefs);
+        bool spark_subtle_ok = has_pref(p_sp_sub, "\"spark_level\": \"subtle\"") || has_pref(p_sp_sub, "\"spark_level\":\"subtle\"");
+        click_client(main_h, 549, 200);
+        Sleep(180);
+        std::string p_sp_off = read_file(prefs);
+        bool spark_off_ok = has_pref(p_sp_off, "\"spark_level\": \"off\"") || has_pref(p_sp_off, "\"spark_level\":\"off\"");
+        click_client(main_h, 296, 200);
+        Sleep(180);
+        // 渐变屏幕边缘 toggle (x=105, y=348)
+        click_client(main_h, 105, 348);
+        Sleep(180);
+        // 失败上限 + (retry.x=202, + center x=319, y=359)
+        click_client(main_h, 319, 359);
         Sleep(200);
-        // 低延迟单窗口 toggle (x=400, y=337)
-        click_client(main_h, 400, 337);
+        // 低延迟单窗口 toggle (x=490, y=337)
+        click_client(main_h, 490, 337);
         Sleep(200);
         std::string p_adv = read_file(prefs);
+        bool edge_ok = has_pref(p_adv, "\"edge_glow\": false") || has_pref(p_adv, "\"edge_glow\":false");
+        bool spark_full_ok = has_pref(p_adv, "\"spark_level\": \"full\"") || has_pref(p_adv, "\"spark_level\":\"full\"");
         bool refusals_ok = has_pref(p_adv, "\"max_refusals\": 4") || has_pref(p_adv, "\"max_refusals\":4");
         bool lowlat_ok = has_pref(p_adv, "\"low_latency_window\": true") || has_pref(p_adv, "\"low_latency_window\":true");
+        add_bool("experience_spark_subtle_ok", spark_subtle_ok);
+        add_bool("experience_spark_off_ok", spark_off_ok);
+        add_bool("experience_spark_full_ok", spark_full_ok);
+        add_bool("experience_edge_glow_toggle_ok", edge_ok);
         add_bool("experience_refusals_plus_ok", refusals_ok);
         add_bool("experience_low_latency_toggle_ok", lowlat_ok);
         // Back <
@@ -385,7 +405,8 @@ int wmain(int argc, wchar_t** argv) {
         all_ok = pop_ok && theme_toggled && lang_toggled && m_vis && tk_vis && lk_vis &&
                  prov_ok && m_foc && (mtxt == "deepseek-chat") && model_saved &&
                  lk_foc && (lk_len == 15) && tab_ok && (tk_len == 12) && menu_ok &&
-                 cat_h && q_ok && refusals_ok && lowlat_ok && h_vis && (htxt == "demo") && h_clr;
+                 cat_h && q_ok && spark_subtle_ok && spark_off_ok && spark_full_ok && edge_ok &&
+                 refusals_ok && lowlat_ok && h_vis && (htxt == "demo") && h_clr;
     } else {
         TerminateProcess(pi.hProcess, 1);
     }
