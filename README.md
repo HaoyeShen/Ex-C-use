@@ -2,7 +2,7 @@
 
 **Wingpin（WPin）** 是面向 **macOS（Apple Silicon，macOS 14 及以上）** 与 **Windows x64** 的原生桌面助手，不再仅面向 Apple Silicon Mac。输入任务、按住快捷键说话，或从 MCP 客户端发出指令。你选择共享的应用或显示器，Wingpin 观察当前画面、执行动作，再用新画面核对结果。
 
-- **Windows x64（安装包 · `1.3.23.25` / R25）**：**[下载 Setup EXE（6.4 MB）](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r25/Wingpin-1.3.23.25-Setup-x64.exe)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r25/Wingpin-1.3.23.25-Setup-x64.exe.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23-windows-r25)　[Windows 源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
+- **Windows x64（安装包 · `1.3.23.26` / R26）**：**[下载 Setup EXE（6.4 MB）](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r26/Wingpin-1.3.23.26-Setup-x64.exe)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r26/Wingpin-1.3.23.26-Setup-x64.exe.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23-windows-r26)　[Windows 源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
 - **macOS（Apple Silicon · 构建 27）**：**[下载 DMG（22.6 MB）](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg)**　[SHA-256 校验文件](https://raw.githubusercontent.com/HaoyeShen/Wingpin/3543db9102a2942e17e60c34beecb3148816e8b1/v1.3.23/Wingpin-1.3.23-macOS-arm64.dmg.sha256)　[发行说明](https://github.com/HaoyeShen/Wingpin/releases/tag/v1.3.23)
 
 macOS 端采用 Swift 原生客户端、自研 C++20 后端与 WebRTC 实时视觉通道；Windows x64 端采用自研 `WPinGfx`、Win32/UIA 原生客户端、WebRTC 与同一套 C++20 后端。两端运行时均无需 Python。
@@ -60,16 +60,16 @@ shasum -a 256 -c Wingpin-1.3.23-macOS-arm64.dmg.sha256
 
 </details>
 
-### Windows x64（安装包 · `1.3.23.25` / R25）
+### Windows x64（安装包 · `1.3.23.26` / R26）
 
-1. 下载 [Wingpin-1.3.23.25-Setup-x64.exe](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r25/Wingpin-1.3.23.25-Setup-x64.exe) 与 `.sha256` 文件并核对校验值（`d7b83047d61b9ca3bf3d8fd8d32abc8257ece4bfd2ea9a34c5dfbb68da113c74`）：
+1. 下载 [Wingpin-1.3.23.26-Setup-x64.exe](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r26/Wingpin-1.3.23.26-Setup-x64.exe) 与 `.sha256` 文件并核对校验值（`45515b74d5514999b368d163bd6fa566ef10ddbd1e7612cf506656383b7a07ba`）：
 
 ```powershell
-Get-FileHash .\Wingpin-1.3.23.25-Setup-x64.exe -Algorithm SHA256
+Get-FileHash .\Wingpin-1.3.23.26-Setup-x64.exe -Algorithm SHA256
 ```
 
 2. 双击运行原生安装向导（默认安装至 `%LOCALAPPDATA%\Programs\Wingpin`，无需管理员权限，自动保留原有配置与 API 密钥，支持在「应用与功能」中卸载）。安装包暂未经过代码签名，Windows SmartScreen 可能会提示，请先核对来源与校验值。连按两次 `Esc` 可全局急停。
-3. 本版新增复刻 macOS 的两种点击特效（`光环与碎光` / `轻量` / `关闭`）、8 色循环屏幕渐变边框与平滑贝塞尔 `AzureTrail` 尾迹。当前原生验收平台为 Windows Server 2012 R2 Datacenter x64（`self-test` 55/55、`ui_live_audit` 37/37、`shell_input_test` 全绿、非模型延迟 `39/40 < 50 ms`）；Windows 10 / 11 待实机验收。更多说明与构建方式见 [`codex/windows-1.3.23`](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)。
+3. 本版修复操作后新画面丢失暂停、全屏（F11 / 无边框视频 / 最大化）共享中断与首次启动偏慢问题，同时保留 R25 的 macOS 点击特效、屏幕渐变边框与平滑贝塞尔 `AzureTrail` 尾迹。当前原生验收平台为 Windows Server 2012 R2 Datacenter x64（`self-test` 55/55、`ui_live_audit` 37/37、`test_ecu_hub_mcp` 与 `shell_input_test` 全绿、无边框全屏 `12/12` 不断连、非模型延迟 `40/40 < 50 ms`）；Windows 10 / 11 待实机验收。更多说明与构建方式见 [`codex/windows-1.3.23`](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)。
 
 ## 第一次使用
 
