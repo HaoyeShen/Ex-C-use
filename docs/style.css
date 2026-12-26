@@ -128,31 +128,13 @@ h1 span { color: var(--blue); }
 .preview img { display: block; width: 100%; height: auto; border-radius: 17px; }
 .preview figcaption { margin-top: 0.85rem; color: var(--muted); font-size: 0.78rem; text-align: center; }
 
-.features {
+.site-footer {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.7rem 2rem;
-  margin: 0;
-  padding: 1rem 0;
+  gap: 1.45rem;
+  padding-block: 1.35rem 2rem;
   border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  list-style: none;
-  color: var(--muted);
-  font-size: 0.86rem;
-  font-weight: 600;
 }
-
-.features li::before {
-  content: "";
-  display: inline-block;
-  width: 0.35rem;
-  height: 0.35rem;
-  margin: 0 0.55rem 0.13rem 0;
-  background: var(--blue);
-  border-radius: 50%;
-}
-
-.site-footer { display: flex; flex-wrap: wrap; gap: 1.45rem; padding-block: 1.35rem 2rem; }
 
 @media (max-width: 800px) {
   .shell { width: calc(100% - 44px); }
@@ -187,4 +169,22 @@ h1 span { color: var(--blue); }
 
 @media (prefers-reduced-motion: reduce) {
   .button { transition: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-content { animation: rise-in 460ms ease-out both; }
+  .preview { animation: rise-in 520ms 70ms ease-out both; }
+  .button span { transition: transform 160ms ease; }
+  .button:focus-visible span { transform: translateY(2px); }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .preview picture { transition: transform 200ms ease; }
+  .preview:hover picture { transform: translateY(-3px); }
+  .button:hover span { transform: translateY(2px); }
+}
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
 }
