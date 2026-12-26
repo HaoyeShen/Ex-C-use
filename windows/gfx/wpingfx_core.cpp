@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <tuple>
 #include <unordered_map>
@@ -209,15 +210,38 @@ D2D1_RENDER_TARGET_PROPERTIES wic_target_properties() {
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
 }
 
+// Shared per-process factories released automatically before CoUninitialize().
+struct SharedGfxFactories {
+    ComPtr<IDWriteFactory> dw;
+    ComPtr<ID2D1Factory> d2d;
+    ComPtr<IWICImagingFactory> wic;
+};
+
+std::shared_ptr<SharedGfxFactories> acquire_shared_factories() {
+    static std::mutex mu;
+    static std::weak_ptr<SharedGfxFactories> weak;
+    std::lock_guard lock(mu);
+    if (auto sp = weak.lock()) return sp;
+    auto sp = std::make_shared<SharedGfxFactories>();
+    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                        reinterpret_cast<IUnknown**>(sp->dw.GetAddressOf()));
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, sp->d2d.GetAddressOf());
+    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(sp->wic.GetAddressOf()));
+    weak = sp;
+    return sp;
+}
+
 // Rasterizes UTF-8 text with DirectWrite and caches the occupied glyph coverage.
 class TextRasterizer {
 public:
     TextRasterizer() {
         com_initialized_ = SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED));
-        DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                            reinterpret_cast<IUnknown**>(dw_.GetAddressOf()));
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_.GetAddressOf());
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(wic_.GetAddressOf()));
+        shared_ = acquire_shared_factories();
+        if (shared_) {
+            dw_ = shared_->dw;
+            d2d_ = shared_->d2d;
+            wic_ = shared_->wic;
+        }
     }
 
     ~TextRasterizer() {
@@ -226,6 +250,7 @@ public:
         wic_.Reset();
         d2d_.Reset();
         dw_.Reset();
+        shared_.reset();
         if (com_initialized_) CoUninitialize();
     }
 
@@ -389,6 +414,7 @@ private:
     }
 
     bool com_initialized_ = false;
+    std::shared_ptr<SharedGfxFactories> shared_;
     ComPtr<IDWriteFactory> dw_;
     ComPtr<ID2D1Factory> d2d_;
     ComPtr<IWICImagingFactory> wic_;

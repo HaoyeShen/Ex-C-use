@@ -146,6 +146,7 @@ struct ClientSession::Impl {
     std::atomic_bool connected{false};
     std::atomic_bool paused{false};
     std::atomic_bool refresh_now{false};
+    std::atomic_bool pending_forced_frame{false};
     std::atomic_bool stop_pending{false};
     std::atomic_bool display_frame_held{true};
     int transient_hold_streak = 0;
@@ -279,7 +280,7 @@ struct ClientSession::Impl {
 
         // An instance-specific receipt is written only after the endpoint is published.
         std::error_code remove_error;
-        for (int i = 0; i < 60; ++i) {
+        for (int i = 0; i < 375; ++i) {
             if (WaitForSingleObject(hub_proc, 0) == WAIT_OBJECT_0) break;
             if (has_start_receipt(ready)) {
                 fs::remove(ready, remove_error);
@@ -294,7 +295,7 @@ struct ClientSession::Impl {
                 }
                 break;
             }
-            Sleep(50);
+            Sleep(8);
         }
         fs::remove(ready, remove_error);
         err = "等待 ecu-hub 监听端口超时";
@@ -400,6 +401,7 @@ struct ClientSession::Impl {
 
     void request_frame() {
         std::lock_guard lock(capture_wait_mu);
+        pending_forced_frame.store(true);
         refresh_now.store(true);
         capture_wake.notify_one();
     }
@@ -613,7 +615,7 @@ struct ClientSession::Impl {
                 reason == "display_post_mask_window_identity_changed" ||
                 reason == "display_post_mask_window_geometry_changed" ||
                 reason == "display_window_masks_changed");
-            if (transient_race && transient_hold_streak < 2) {
+            if (transient_race && transient_hold_streak < 30) {
                 ++transient_hold_streak;
                 return;
             }
@@ -671,7 +673,9 @@ struct ClientSession::Impl {
             send_env("client.state", std::move(st));
             force = true;
         }
-        if (force || f.changed || display_gate_changed) send_captured_frame(f);
+        if (force || f.changed || display_gate_changed) {
+            if (send_captured_frame(f)) pending_forced_frame.store(false);
+        }
     }
 
     bool send_captured_frame(const CapturedFrame& f) {
@@ -738,7 +742,10 @@ struct ClientSession::Impl {
         if (!IntersectRect(&overlap, &bounds, &display_bounds)) return false;
         if (bounds.left >= display_bounds.left && bounds.top >= display_bounds.top &&
             bounds.right <= display_bounds.right && bounds.bottom <= display_bounds.bottom) return true;
-        if (!root || !IsZoomed(root)) return false;
+        if (!root) return false;
+        const bool covers_monitor = bounds.left <= display_bounds.left && bounds.top <= display_bounds.top &&
+                                    bounds.right >= display_bounds.right && bounds.bottom >= display_bounds.bottom;
+        if (!IsZoomed(root) && !covers_monitor) return false;
         if (display && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != display) return false;
         const int pad = std::max(16, GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) + 12);
         return bounds.left >= display_bounds.left - pad && bounds.top >= display_bounds.top - pad &&
@@ -1208,6 +1215,7 @@ bool ClientSession::start_scope(HWND target, HMONITOR monitor, const SessionConf
     }
     impl_->stop_pending.store(false);
     impl_->refresh_now.store(false);
+    impl_->pending_forced_frame.store(true);
     impl_->running.store(true);
     impl_->paused.store(false);
     impl_->arbiter.start([this](const char* why) { emergency_stop(why); });
@@ -1284,7 +1292,7 @@ bool ClientSession::start_scope(HWND target, HMONITOR monitor, const SessionConf
 #endif
             const bool refresh = impl_->refresh_now.exchange(false);
             if (refresh || Clock::now() >= next_capture) {
-                impl_->push_frame(refresh, capture_apartment);
+                impl_->push_frame(refresh || impl_->pending_forced_frame.load(), capture_apartment);
                 next_capture = Clock::now() + std::chrono::milliseconds(33);
             }
 #ifdef WPIN_HAS_RTC
@@ -1387,6 +1395,7 @@ void ClientSession::stop() {
     impl_->hub_port = 0;
     impl_->last_controls = {};
     impl_->transient_hold_streak = 0;
+    impl_->pending_forced_frame.store(false);
     impl_->paused.store(false);
 #ifdef WPIN_HAS_RTC
     impl_->visual_note.clear();

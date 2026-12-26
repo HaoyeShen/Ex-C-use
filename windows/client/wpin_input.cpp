@@ -151,7 +151,10 @@ bool within_display_bounds(HWND root, const RECT& rect, const RECT& display_boun
     RECT overlap{};
     if (!IntersectRect(&overlap, &rect, &display_bounds)) return false;
     if (contains_rect(display_bounds, rect)) return true;
-    if (!root || !IsZoomed(root)) return false;
+    if (!root) return false;
+    const bool covers_monitor = rect.left <= display_bounds.left && rect.top <= display_bounds.top &&
+                                rect.right >= display_bounds.right && rect.bottom >= display_bounds.bottom;
+    if (!IsZoomed(root) && !covers_monitor) return false;
     if (display_scope && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) != display_scope) return false;
     const int pad = std::max(16, GetSystemMetrics(SM_CXSIZEFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER) + 12);
     return rect.left >= display_bounds.left - pad && rect.top >= display_bounds.top - pad &&

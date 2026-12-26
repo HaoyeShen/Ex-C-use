@@ -528,7 +528,7 @@ bool SingleDisplayCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, 
     std::chrono::steady_clock::time_point pixels_started{};
     std::chrono::steady_clock::time_point pixels_finished{};
     const char* race_reason = nullptr;
-    for (int attempt = 0; attempt < 3; ++attempt) {
+    for (int attempt = 0; attempt < 6; ++attempt) {
         race_reason = nullptr;
         std::vector<HWND> overlays;
         {
@@ -572,8 +572,8 @@ bool SingleDisplayCapturer::capture_frame(CapturedFrame& out, bool encode_jpeg, 
                 }
             }
         }
-        if (race_reason && is_transient_display_race(race_reason) && attempt < 2) {
-            Sleep(12);
+        if (race_reason && is_transient_display_race(race_reason) && attempt < 5) {
+            Sleep(16);
             continue;
         }
         return hold(race_reason ? race_reason : "display_window_validation_failed");

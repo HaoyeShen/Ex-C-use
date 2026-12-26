@@ -139,6 +139,8 @@ constexpr auto default_shortcuts() {
 }
 
 constexpr UINT kSessionEvent = WM_APP + 43;
+constexpr UINT kStartupDeferred = WM_APP + 45;
+constexpr UINT kStartupLoaded = WM_APP + 46;
 constexpr int kWinW = 640;
 constexpr int kWinH = 398;
 constexpr int kPopoverW = 360;
@@ -319,6 +321,12 @@ struct AppState {
     std::vector<HitBox> popover_hits, reply_hits;
     std::mutex events_mutex;
     std::deque<UiEvent> events;
+    std::mutex startup_mu;
+    std::vector<ClientStatus> pending_clients;
+    std::vector<WindowInfo> pending_windows;
+    std::thread startup_worker;
+    std::atomic_bool startup_stop{false};
+    bool deferred_init_done = false;
 
     std::vector<ClientStatus> clients;
     std::vector<std::string> history;
@@ -901,9 +909,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     AppState app;
     g_app = &app;
     load_preferences(app);
-    refresh_credentials(app);
-    app.windows = enumerate_windows();
-    refresh_clients(app);
 
     WNDCLASSW wc{};
     wc.lpfnWndProc = main_wnd_proc;
@@ -922,11 +927,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 1;
     }
     init_main_window(app);
-    app.pointer_overlay.init(inst);
-    app.edge_glow_overlay.init(inst);
-    install_callbacks(app);
 
-    // System tray icon
+    // Show & paint the first Dashboard frame immediately before slow discovery or overlay setup!
+    ShowWindow(app.main_hwnd, SW_SHOW);
+    render_main(app);
+    UpdateWindow(app.main_hwnd);
+
+    // System tray icon & animation timer
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd = app.main_hwnd;
@@ -937,9 +944,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wcscpy_s(nid.szTip, L"Wingpin");
     Shell_NotifyIconW(NIM_ADD, &nid);
 
-    ShowWindow(app.main_hwnd, SW_SHOW);
     SetTimer(app.main_hwnd, kAnimTimer, 16, nullptr);
-    render_main(app);
+    PostMessageW(app.main_hwnd, kStartupDeferred, 0, 0);
+    app.startup_worker = std::thread([&app, mcp_exe = ecu::win::utf8((ecu::win::executable_dir() / L"ecu-mcp.exe").native())] {
+        auto clients = discover_clients(mcp_exe);
+        if (app.startup_stop.load()) return;
+        auto windows = enumerate_windows();
+        if (app.startup_stop.load()) return;
+        {
+            std::lock_guard lock(app.startup_mu);
+            app.pending_clients = std::move(clients);
+            app.pending_windows = std::move(windows);
+        }
+        PostMessageW(app.main_hwnd, kStartupLoaded, 0, 0);
+    });
 
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

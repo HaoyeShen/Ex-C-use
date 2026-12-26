@@ -2033,6 +2033,31 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (HIWORD(wp) == EN_KILLFOCUS && LOWORD(wp) == kEditModel) save_preferences(s);
             return 0;
         case kSessionEvent: apply_events(s); return 0;
+        case kStartupDeferred: {
+            if (!s.deferred_init_done) {
+                s.deferred_init_done = true;
+                const auto inst = GetModuleHandleW(nullptr);
+                refresh_credentials(s);
+                s.pointer_overlay.init(inst);
+                s.edge_glow_overlay.init(inst);
+                install_callbacks(s);
+                render_main(s);
+            }
+            return 0;
+        }
+        case kStartupLoaded: {
+            std::vector<ClientStatus> clients;
+            std::vector<WindowInfo> windows;
+            {
+                std::lock_guard lock(s.startup_mu);
+                clients.swap(s.pending_clients);
+                windows.swap(s.pending_windows);
+            }
+            if (!clients.empty()) s.clients = std::move(clients);
+            if (!windows.empty() && s.selected_win < 0 && !s.active_target) s.windows = std::move(windows);
+            render_main(s);
+            return 0;
+        }
         case WM_INPUT:
             if (GET_RAWINPUT_CODE_WPARAM(wp) == RIM_INPUT) read_shortcut_input(s, reinterpret_cast<HRAWINPUT>(lp));
             return DefWindowProcW(hwnd, msg, wp, lp);
@@ -2204,6 +2229,8 @@ LRESULT CALLBACK main_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_DESTROY: {
+            s.startup_stop.store(true);
+            if (s.startup_worker.joinable()) s.startup_worker.join();
             KillTimer(hwnd, kAnimTimer);
             shutdown_model_catalog(s);
             cancel_shortcut_edit(s);

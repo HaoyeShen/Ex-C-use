@@ -2563,9 +2563,19 @@ std::optional<ecu::planner::FrameSnapshot> Hub::observe_snapshot(
                (!after_seq || f.seq > *after_seq) && f.captured_after(captured_after);
     };
     if (wait_for_frame && !ready() && !s->privacy_blocked_locked()) {
-        s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(1500)), [&] {
+        s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(1200)), [&] {
             return ready() || s->privacy_blocked_locked() || stopped();
         });
+        if (!ready() && !s->privacy_blocked_locked() && !stopped() && steady_clock::now() < deadline) {
+            lock.unlock();
+            s->send_envelope("media.frame.refresh", json::Value::object());
+            lock.lock();
+            if (!ready() && !s->privacy_blocked_locked() && !stopped() && steady_clock::now() < deadline) {
+                s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(2300)), [&] {
+                    return ready() || s->privacy_blocked_locked() || stopped();
+                });
+            }
+        }
     }
     if (!wait_for_frame && !s->privacy_blocked_locked() && !s->ring.empty() &&
         (s->ring.back().width == 0 || s->ring.back().height == 0)) {
@@ -2578,6 +2588,16 @@ std::optional<ecu::planner::FrameSnapshot> Hub::observe_snapshot(
         s->state_cv.wait_until(lock, privacy_deadline, [&] {
             return !s->privacy_blocked_locked() || stopped();
         });
+        if (!s->privacy_blocked_locked() && !ready() && !stopped() && steady_clock::now() < deadline) {
+            lock.unlock();
+            s->send_envelope("media.frame.refresh", json::Value::object());
+            lock.lock();
+            if (!s->privacy_blocked_locked() && !ready() && !stopped() && steady_clock::now() < deadline) {
+                s->state_cv.wait_until(lock, std::min(deadline, steady_clock::now() + milliseconds(1500)), [&] {
+                    return ready() || s->privacy_blocked_locked() || stopped();
+                });
+            }
+        }
     }
     if (stopped()) return fail("操作已停止。");
     if (steady_clock::now() >= deadline) return fail("任务已达到超时上限。");

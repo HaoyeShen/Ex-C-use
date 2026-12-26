@@ -143,8 +143,11 @@ void remove_user_data() {
 }
 
 void schedule_self_delete(const fs::path& self_exe, const fs::path& root) {
-    std::wstring cmd = L"cmd.exe /c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + self_exe.wstring() +
-                       L"\" >nul 2>&1 & rd \"" + root.wstring() + L"\" >nul 2>&1";
+    std::wstring cmd =
+        L"cmd.exe /c for /L %i in (1,1,8) do @(del /f /q \"" + self_exe.wstring() +
+        L"\" >nul 2>&1 & rd \"" + root.wstring() +
+        L"\" >nul 2>&1 & if not exist \"" + root.wstring() +
+        L"\" exit /b 0 & ping 127.0.0.1 -n 2 >nul)";
     std::vector<wchar_t> mut(cmd.begin(), cmd.end());
     mut.push_back(L'\0');
     wchar_t tmp[MAX_PATH * 2]{};
