@@ -1,6 +1,6 @@
 # Wingpin 1.3.23（macOS & Windows x64）
 
-Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 **Windows x64（安装版 `1.3.23.26` / R26）**，不再仅面向 Apple Silicon Mac。两端均基于自研 C++20 后端与原生客户端，运行时无需另装 Python。
+Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 **Windows x64（安装版 `1.3.23.27` / R27）**，不再仅面向 Apple Silicon Mac。两端均基于自研 C++20 后端与原生客户端，运行时无需另装 Python。
 
 ## macOS（Apple Silicon · 构建 27）
 
@@ -8,13 +8,13 @@ Wingpin（WPin）现已支持 **Apple Silicon Mac（macOS 14 及以上）** 与 
 
 本版修复了确认删除任务记录时的点击问题。新增控制台共享预览，改进多指针显示、浏览器操作与实时协作。
 
-## Windows x64（安装包 · `1.3.23.26` / 修订 R26）
+## Windows x64（安装包 · `1.3.23.27` / 修订 R27）
 
 原生 Win32 C++20 自解压安装程序（不再发布便携压缩包），默认安装至 `%LOCALAPPDATA%\Programs\Wingpin`（无需管理员权限），自动创建桌面与开始菜单快捷方式并注册「应用与功能」卸载项，升级时保留原有偏好与已保存的 API 密钥。内含自研 `WPinGfx`、隐私遮罩、Win32/UIA 客户端、WebRTC 实时视觉通道与 C++20 后端，无需另装 Python。
 
-**[下载 Wingpin 1.3.23.26 Windows x64 安装包 · 6.4 MB](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r26/Wingpin-1.3.23.26-Setup-x64.exe)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r26/Wingpin-1.3.23.26-Setup-x64.exe.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
+**[下载 Wingpin 1.3.23.27 Windows x64 安装包 · 6.5 MB](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r27/Wingpin-1.3.23.27-Setup-x64.exe)**　[SHA-256 校验文件](https://github.com/HaoyeShen/Wingpin/releases/download/v1.3.23-windows-r27/Wingpin-1.3.23.27-Setup-x64.exe.sha256)　[Windows 说明与验收范围](v1.3.23-windows/)　[对应源码分支](https://github.com/HaoyeShen/Wingpin/tree/codex/windows-1.3.23)
 
-SHA-256：`45515b74d5514999b368d163bd6fa566ef10ddbd1e7612cf506656383b7a07ba`。已完成 Windows Server 2012 R2 Datacenter x64 原生验收（`self-test` 55/55、`ui_live_audit` 37/37、`test_ecu_hub_mcp` 与 `shell_input_test` 全绿、无边框全屏 `12/12` 不断连、非模型延迟 `40/40 < 50 ms`）；Windows 10 / 11 待实机验收。
+SHA-256：`74c2ac3d9b888f6bc7aed7dc0a91f98de1c85e3f01d1f67547c378c30acce8be`。已完成 Windows 10 Pro 22H2（Build 19045）实机验收：`--screen` 整屏双窗/遮罩/急停通过、隔离卸载目录完全清除（`iso_removed=true`）、非模型延迟 `80/80 = 100% < 50 ms`（后台 `17.15/24.45 ms`，WebRTC `26.14/39.13 ms`；低延迟单窗 `16.78/20.33 ms` 与 `25.96/36.48 ms`），并保留前端 60fps 动效、冷启动加速与 WGC/PrintWindow 实测选型。Windows 11 待实机验收；Build 19045 不支持单应用音频隔离。
 
 ## 安装与升级（macOS）
 
